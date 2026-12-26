@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.core import state, behavior, perception, initiative
+from backend.core.emotion_state import project_mood_value
 from backend.core.userdb import db
 
 
@@ -30,16 +31,20 @@ def test_state_machine() -> int:
 
     # 状态演化
     db.ensure_user(uid)
-    db.set_mood(uid, 60)
+    db.set_mood(uid, 60)  # Slice B：这只是只读镜像，load_state 不再读它
     db.set_affection_absolute(uid, 20)
     s = state.load_state(uid)
-    passed += _ok("初始状态可读", s.emotion == 60 and s.stage == "初识")
+    passed += _ok(
+        "初始状态可读",
+        s.emotion == project_mood_value([], energy=s.energy, tension=s.tension)
+        and s.stage == "初识",
+    )
 
     s2 = state.apply_impulse(
         uid, emotion_delta=10, affection_delta=2,
         affection_reason="测试", emotional_hit="被夸了", emotional_weight=1.0,
     )
-    passed += _ok("情绪冲击后情绪上升", s2.emotion == 70)
+    passed += _ok("情绪冲击后情绪上升", s2.emotion > s.emotion)
     passed += _ok("好感度累加", s2.affection == 22)
     passed += _ok("情绪记忆残留", len(state.pending_emotion_hits(uid)) >= 1)
 

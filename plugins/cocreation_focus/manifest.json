@@ -1,0 +1,41 @@
+{
+  "name": "共创专注态",
+  "version": "1.0.0",
+  "description": "自动识别日常陪伴与共创专注态，在深度协作时收敛表达节奏并沉淀共创默契",
+  "author": "builtin",
+  "entry": "plugin.py",
+  "config_schema": {
+    "enabled": {
+      "type": "boolean",
+      "default": true,
+      "label": "启用共创专注态自动识别",
+      "description": "关闭后始终保持日常陪伴态，不注入共创专注提示"
+    },
+    "focus_ttl_minutes": {
+      "type": "number",
+      "default": 45,
+      "min": 5,
+      "max": 240,
+      "step": 5,
+      "label": "专注态自动回落时长（分钟）"
+    },
+    "enter_streak": {
+      "type": "number",
+      "default": 2,
+      "min": 1,
+      "max": 5,
+      "step": 1,
+      "label": "进入专注态所需连续共创轮数"
+    },
+    "tone_style": {
+      "type": "select",
+      "default": "balanced",
+      "label": "共创回复节奏",
+      "options": [
+        {"value": "balanced", "label": "平衡陪伴与推进"},
+        {"value": "concise", "label": "极简结论优先"},
+        {"value": "warm", "label": "温和陪伴导向"}
+      ]
+    }
+  }
+}

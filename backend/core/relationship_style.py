@@ -17,12 +17,22 @@
 """
 from __future__ import annotations
 
-import json
 import math
 from datetime import datetime, timedelta
 
+# 数据访问只走两条权威路径之一（网关）。本模块此前用 ``_db().conn`` 直连并手写
+# commit，绕过了事务深度计数；现在三处读写全部走 ``gateway.read()`` /
+# ``gateway.transaction()``，``_db()`` 那座「函数内 import userdb」的便桥已删除。
+from ..storage.db_gateway import gateway
 from .deferred import module as _deferred_module
+
+# ``features`` / ``user_preferences`` 提到模块级：两者都只依赖 config / L1
+# repositories，不认识本模块（无环），此前藏在函数内的 4 处 import 纯属历史
+# 遗留的函数内导入——留着只会让「core 内部导入水位」虚高，也让 patch 目标
+# 更难看清。唯一的按名取仍留给 affection（``_deferred_module``）。
+from .features import flag
 from .log import logger
+from .user_preferences import _upsert, list_preferences, revoke_preference
 
 STYLES: tuple[str, ...] = ("companion", "playful", "confidant", "growth", "romantic")
 
@@ -49,6 +59,9 @@ _EVENT_STYLE_MAP = {
     "focus_finished": ("companion",),
     "memory_corrected": ("confidant",),
     "important_date": ("romantic",),
+    # Slice C：共创专注态插件投喂的「一段连续共创协作完成」→ 共同成长。
+    # 插件只负责投喂事实；气质是否成立仍由本模块的窗口+半衰期+distinct days 判定。
+    "cocreation_milestone": ("growth",),
 }
 
 _ROMANTIC_MIN_STAGE = "恋人"
@@ -95,23 +108,17 @@ def record_evidence(user_id: str, event_id: int, event_type: str, *,
                 return []
     occurred = occurred_at or datetime.now().isoformat(timespec="seconds")
     recorded: list[str] = []
-    with _db()._lock:
+    # 走网关事务：写入的锁、提交与异常回滚都由 L1 统一负责（不再手写 commit）。
+    with gateway.transaction() as conn:
         for style in styles:
-            cur = _db().conn.execute(
+            cur = conn.execute(
                 "INSERT OR IGNORE INTO relationship_style_evidence "
                 "(user_id, event_id, style, weight, occurred_at) VALUES (?, ?, ?, 1.0, ?)",
                 (user_id, int(event_id), style, occurred),
             )
             if cur.rowcount:
                 recorded.append(style)
-        _db().conn.commit()
     return recorded
-
-
-def _db():
-    from .userdb import db
-
-    return db
 
 
 # ---- 推导 ----
@@ -129,19 +136,18 @@ def derive_style(user_id: str, now: datetime | None = None) -> dict:
     - 最高两类权重差 <10% 可并存（顺序按权重，分数不出 UI）；
     - 屏蔽（user_preferences category=style）的气质直接排除。
     """
-    from .features import flag
-
     if not flag("relationship_style_enabled"):
         return {"style_ids": [], "forming": True, "reasons": [], "valid_until": ""}
     now = now or datetime.now()
     cutoff = (now - timedelta(days=_WINDOW_DAYS)).isoformat(timespec="seconds")
     blocked = _blocked_styles(user_id)
 
-    rows = _db().conn.execute(
-        "SELECT id, style, occurred_at FROM relationship_style_evidence "
-        "WHERE user_id = ? AND occurred_at >= ?",
-        (user_id, cutoff),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT id, style, occurred_at FROM relationship_style_evidence "
+            "WHERE user_id = ? AND occurred_at >= ?",
+            (user_id, cutoff),
+        ).fetchall()
 
     weights: dict[str, float] = {}
     days_by_style: dict[str, set[str]] = {}
@@ -192,8 +198,6 @@ def derive_style(user_id: str, now: datetime | None = None) -> dict:
 
 def _blocked_styles(user_id: str) -> set[str]:
     try:
-        from .user_preferences import list_preferences
-
         rows = list_preferences(user_id)
         blocked = set()
         for r in rows:
@@ -211,8 +215,6 @@ def block_style(user_id: str, style: str, source_message_id: int | None = None) 
     """「不要这种气质」：走 P2-02 偏好屏蔽（category=style，直接 active——明确指令）。"""
     if style not in STYLES:
         raise RelationshipStyleError(f"未知气质: {style}")
-    from .user_preferences import _upsert
-
     row = _upsert(
         user_id, category="style", value={"style": style},
         origin="user_teaching", source_message_id=source_message_id,
@@ -225,8 +227,6 @@ def block_style(user_id: str, style: str, source_message_id: int | None = None) 
 
 def unblock_style(user_id: str, style: str) -> bool:
     """撤销屏蔽：找 active 的该气质屏蔽行，revoke。"""
-    from .user_preferences import list_preferences, revoke_preference
-
     for row in list_preferences(user_id):
         value = row.get("value") or {}
         if (row.get("category") == "style" and row.get("status") == "active"
@@ -260,10 +260,9 @@ def behavior_hint(style_ids: list[str]) -> dict[str, float]:
 
 def forget_for_source(user_id: str, event_id: int) -> int:
     """源事件删除时清对应证据（即时重算：derive_style 每次现算，无需缓存失效）。"""
-    with _db()._lock:
-        cur = _db().conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "DELETE FROM relationship_style_evidence WHERE user_id=? AND event_id=?",
             (user_id, int(event_id)),
         )
-        _db().conn.commit()
     return cur.rowcount

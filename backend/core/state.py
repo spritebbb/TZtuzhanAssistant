@@ -22,7 +22,13 @@ import re
 from typing import Any
 
 from .config import config
-from .emotion_state import attitude_summary
+from .emotion_state import (
+    active_emotions_map,
+    apply_emotion,
+    attitude_summary,
+    impulse_to_emotion,
+    project_mood_value,
+)
 from .emotion_state import load_emotions as _load_emotions
 from .log import logger
 from .mood import today_weather
@@ -270,11 +276,12 @@ def repair_tension(user_id: str, text: str) -> dict:
         "last_repair": kind,
     })
     _save_json_state(user_id, _TENSION_KEY, data)
+    # 心情不做手工加数：张力降下来之后，情绪值由离散情绪单向投影自然回升
+    # （投影里的张力上限随 level 下降自动放松）。这里只同步只读镜像。
     try:
-        mood, _ = db.get_mood(user_id)
-        db.set_mood(user_id, min(100, mood + max(3, amount // 6)))
+        db.set_mood(user_id, load_state(user_id).emotion)
     except Exception:
-        logger.exception("[state] 修复关系时更新心情失败")
+        logger.exception("[state] 修复关系时同步心情镜像失败")
     return data
 
 
@@ -345,6 +352,10 @@ def load_state(user_id: str, *, create_if_missing: bool = True) -> AgentState:
 
     ``create_if_missing=False`` 用于临时对话等只读路径，避免一次读取隐式创建
     users/mood_log 记录。不存在的用户按初始状态构造，但不落盘。
+
+    **情绪的唯一真相源是离散情绪（``state:emotions``）**：``emotion`` 由
+    ``project_mood_value`` 单向投影得出，绝不回退读 ``db.get_mood`` 的历史镜像
+    ——否则离散情绪按半衰期归零之后，心情会卡死在最后一次写入的旧值上。
     """
     user = db.ensure_user(user_id) if create_if_missing else db.get_user(user_id)
     affection = int(user["affection"] or 0) if user is not None else 0
@@ -354,7 +365,9 @@ def load_state(user_id: str, *, create_if_missing: bool = True) -> AgentState:
     else:
         trust = intimacy = affection
     affection = min(trust, intimacy)
-    emotion, updated = db.get_mood(user_id)
+    # 镜像里的更新时间仍要读：它是「上次聊天到现在多久」的能源推导锚点
+    # （只取时间戳，不取心情值）。
+    _, updated = db.get_mood(user_id)
 
     # 精力：从「上次聊天到现在」的时长推疲惫度（越久越没聊 → 越累/越闷）
     energy, resting, rest_until = _derive_energy_details(user_id, updated)
@@ -362,20 +375,16 @@ def load_state(user_id: str, *, create_if_missing: bool = True) -> AgentState:
     memory = _decay_emotion_memory(_load_emotion_memory(user_id), datetime.now())
     tension_state = _load_tension(user_id)
     tension = int(tension_state.get("level", 0) or 0)
-    # 普通 mood 漂移仍可运行，但有未修复冲突时，外显心情不会自动瞬间恢复。
-    if tension >= 70:
-        emotion = min(emotion, 24)
-    elif tension >= 40:
-        emotion = min(emotion, 34)
-    elif tension > 0:
-        emotion = min(emotion, 44)
 
-    # P1-03 离散情绪投影（只读，失败静默回退空——不影响旧路径）
+    # P1-03 离散情绪投影（只读，失败静默回退空——退回冷静基准，不读旧镜像）
     discrete: list[dict] = []
     try:
         discrete = [asdict(i) for i in _load_emotions(user_id)]
     except Exception:
         discrete = []
+
+    # 情绪值 = 离散情绪的唯一投影（张力硬上限也在投影内部施加）
+    emotion = project_mood_value(discrete, energy=energy, tension=tension)
 
     return AgentState(
         emotion=emotion,
@@ -490,7 +499,10 @@ def apply_impulse(
 ) -> AgentState:
     """应用一次「情绪冲击」：由 perception 计算出的各维度 delta 驱动状态演化。
 
-    情绪 delta 落到 users.mood_value；好感度 delta 仅 legacy 留痕
+    情绪不再直接写进 ``users.mood_value``：``emotion_delta`` 先经
+    ``impulse_to_emotion`` 映射成一条**离散情绪**，心情值再由 ``load_state``
+    的 ``project_mood_value`` 单向投影得出，``db.set_mood`` 只写回只读镜像
+    （维持 mood_log 趋势点与旧读取方）。好感度 delta 仅 legacy 留痕
     （update_affection 只写 affection_log，不改 users 数值——P2-01/M9）；
     若命中情绪冲击（emotional_hit 非空），追加进情绪记忆（让她短期记得这次情绪），
     同时按强度把「事件级记忆（带原文）」写入长期（让她能精确记得这件事）。
@@ -498,23 +510,19 @@ def apply_impulse(
     """
     db.ensure_user(user_id)
 
-    # 情绪：读取当前值（带漂移），叠加 delta 后写回
-    if emotion_delta != 0:
-        emotion, _ = db.get_mood(user_id)
-        new_emotion = max(0, min(100, emotion + emotion_delta))
-        db.set_mood(user_id, new_emotion)
-
     # 好感度：仅记 legacy 流水（P2-01 起 update_affection 不再改 users 数值，
     # 也无 clamp——affection_delta 的数值副作用只剩 valence 定向与张力触发）
     if affection_delta != 0:
         db.update_affection(user_id, affection_delta, affection_reason or "拟人状态演化")
 
     # 情绪记忆：记录一次冲击（让她短期「还记得刚刚的情绪」）
+    fresh_hit = False
     if emotional_hit:
         # DF-8：同一句原文当日只做一次情绪事件入账（情绪记忆/长期档案/事件级
         # 记忆/张力）。重发「再说一遍」不该把同一件事反复记成新的冲击——此前
         # 连点「重新生成」可以无限刷 mood、把同一段原文反复灌进情绪档案。
-        # mood delta 不在此限：每轮±15 是她对这句话当下的反应，语义上成立。
+        # 情绪本体不在此限：每轮的情绪反应是她对这句话当下的反应，语义上成立
+        # （与改造前「mood delta 每轮生效」完全一致）。
         # 键为固定名 + 值内带日期自轮转（kv 行本身按 user 隔离，键名不拼
         # user_id/日期——按天拼键会每天泄漏一个永不清理的新行）。
         today = datetime.now().strftime("%Y%m%d")
@@ -533,55 +541,87 @@ def apply_impulse(
             # 照常累积——「同一句话反复说，每次都更伤」是 M4 既有契约（连续
             # 冒犯张力封顶 100），且张力高是双输，无刷分价值。
             logger.debug("[state] 情绪事件当日已入账，仅跳过记忆写入：{}", emotional_hit)
-            _apply_tension(user_id, emotion_delta, affection_delta, emotional_hit, emotional_weight)
-            return load_state(user_id)
-        fingerprints.add(fp)
-        try:
-            kv_set(user_id, "state:emo_hit_seen", json.dumps(
-                {"date": today, "fps": sorted(fingerprints)[-80:]},
-                ensure_ascii=False))
-        except Exception:
-            pass  # 去重记账失败不阻断情绪演化本体
+        else:
+            fresh_hit = True
+            fingerprints.add(fp)
+            try:
+                kv_set(user_id, "state:emo_hit_seen", json.dumps(
+                    {"date": today, "fps": sorted(fingerprints)[-80:]},
+                    ensure_ascii=False))
+            except Exception:
+                pass  # 去重记账失败不阻断情绪演化本体
 
-        memory = _decay_emotion_memory(_load_emotion_memory(user_id), datetime.now())
-        memory.append({
-            "ts": datetime.now().isoformat(timespec="seconds"),
-            "hit": emotional_hit,
-            "weight": round(emotional_weight, 3),
-        })
-        memory = memory[-_EMOTION_MEMORY_MAX:]
-        _save_emotion_memory(user_id, memory)
+        if fresh_hit:
+            memory = _decay_emotion_memory(_load_emotion_memory(user_id), datetime.now())
+            memory.append({
+                "ts": datetime.now().isoformat(timespec="seconds"),
+                "hit": emotional_hit,
+                "weight": round(emotional_weight, 3),
+            })
+            memory = memory[-_EMOTION_MEMORY_MAX:]
+            _save_emotion_memory(user_id, memory)
 
-        # 长期情绪档案：按主题聚合，让「上周被冒犯/总被夸」这类长期情感积累可召回。
-        # valence 由情绪/好感 delta 方向推断（正=正向情绪，负=负向情绪）。
-        try:
-            valence = 1 if (emotion_delta + affection_delta) >= 0 else -1
-            record_emotion_archive(
-                user_id,
-                topic=emotional_hit,
-                valence=valence,
-                weight=max(0.1, float(emotional_weight)),
-            )
-        except Exception:
-            logger.exception("[state] 长期情绪档案写入失败")
+            # 长期情绪档案：按主题聚合，让「上周被冒犯/总被夸」这类长期情感积累可召回。
+            # valence 由情绪/好感 delta 方向推断（正=正向情绪，负=负向情绪）。
+            try:
+                valence = 1 if (emotion_delta + affection_delta) >= 0 else -1
+                record_emotion_archive(
+                    user_id,
+                    topic=emotional_hit,
+                    valence=valence,
+                    weight=max(0.1, float(emotional_weight)),
+                )
+            except Exception:
+                logger.exception("[state] 长期情绪档案写入失败")
 
-        # 事件级长期记忆：足够强的冲击才带原文记下（让她能精确引用这件事）。
-        try:
-            valence = 1 if (emotion_delta + affection_delta) >= 0 else -1
-            record_event_memory(
-                user_id,
-                text=text,
-                reply=reply,
-                valence=valence,
-                weight=float(emotional_weight),
-            )
-        except Exception:
-            logger.exception("[state] 事件级记忆写入失败")
+            # 事件级长期记忆：足够强的冲击才带原文记下（让她能精确引用这件事）。
+            try:
+                valence = 1 if (emotion_delta + affection_delta) >= 0 else -1
+                record_event_memory(
+                    user_id,
+                    text=text,
+                    reply=reply,
+                    valence=valence,
+                    weight=float(emotional_weight),
+                )
+            except Exception:
+                logger.exception("[state] 事件级记忆写入失败")
 
         # 冲突形成独立的关系张力（当日重复入账也累积——见 _apply_tension 注释）
         _apply_tension(user_id, emotion_delta, affection_delta, emotional_hit, emotional_weight)
 
-    return load_state(user_id)
+    # 情绪本体：一次冲击映射成一条离散情绪（情绪真相源）。同情绪重复入账时
+    # 强度按步长单调递增并饱和在 1.0——「同一句夸奖连说两遍，第二遍仍然更受用」，
+    # 但不改 ``apply_emotion`` 自身的「取较大者」契约。
+    mapped = impulse_to_emotion(emotion_delta, emotional_hit or "", emotional_weight)
+    if mapped is not None:
+        emotion_name, base_intensity = mapped
+        try:
+            current = active_emotions_map(user_id)
+            step = max(0.12, abs(int(emotion_delta)) / 36.0)
+            if emotion_name in current:
+                intensity = min(1.0, max(base_intensity, float(current[emotion_name]) + step))
+            else:
+                intensity = base_intensity
+            apply_emotion(
+                user_id,
+                emotion_name,
+                intensity,
+                cause_type="impulse",
+                cause_id=(emotional_hit or "delta")[:40],
+                target="relation" if affection_delta != 0 else "diffuse",
+            )
+        except Exception:
+            logger.exception("[state] 离散情绪入账失败")
+
+    st = load_state(user_id)
+    # 只读镜像：mood_log 趋势点与旧读取方（贴纸/表达范文）继续有值可读；
+    # 它的值 100% 来自上面的投影，不允许反向成为情绪来源。
+    try:
+        db.set_mood(user_id, st.emotion)
+    except Exception:
+        logger.exception("[state] 心情镜像写回失败")
+    return st
 
 
 def _apply_tension(

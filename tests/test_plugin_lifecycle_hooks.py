@@ -62,12 +62,25 @@ _TOOL_SEQ = itertools.count(1)
 
 
 @pytest.fixture
-def plugin_ctx():
+def plugin_ctx(monkeypatch):
     """一个干净的 ``PluginContext``；无论用例怎么退出都会 ``cleanup_plugin``。
 
     进夹具先清一次：上一个用例若在中途崩掉、没走到 finally，残留钩子会污染本轮
     （after_turn 尤其隐蔽——它会安静地多跑一次，断言却看不出是谁跑的）。
+
+    **三张生命周期注册表整体换成空字典**（不是只删本插件那一组）：``pytest -n auto``
+    下同一个 worker 会先后跑多个用例文件，而 ``test_plugin_context_v3`` 的
+    ``load_all_plugins()`` 会把常驻的内置插件（``plugins/cocreation_focus/``，它
+    注册 after_turn 钩子）真实加载进全局注册表。不隔离的话，本文件里
+    ``has_after_turn_hooks() is False`` 与「只多派发一条 after_turn」这两条断言会
+    跟着别人的插件走，变成随执行顺序漂移的假红/假绿——这两条测的是**注册表的语义**，
+    就该喂给它们一张只含本用例插件的表。
+
+    monkeypatch 负责收尾还原（同一函数作用域内与用例共享同一实例，故本文件其它用例
+    不要再对该实例调 ``undo()``，见 ``test_cleanup_all_plugins_clears_lifecycle_registries``）。
     """
+    for registry in ("_AFTER_TURN_HOOKS", "_BEFORE_TOOL_HOOKS", "_AFTER_TOOL_HOOKS"):
+        monkeypatch.setattr(plugctx, registry, {})
     plugctx.cleanup_plugin(_SANDBOX_PLUGIN)
     try:
         yield plugctx.PluginContext(_SANDBOX_PLUGIN, None)
@@ -613,7 +626,15 @@ def test_cleanup_all_plugins_clears_lifecycle_registries(monkeypatch) -> None:
         assert _SANDBOX_PLUGIN in cleaned, f"{attribute} 没被 cleanup_all_plugins 遍历：{cleaned}"
         assert getattr(plugctx, attribute) == {}, f"{attribute} 应已清空"
         monkeypatch.undo()
-    assert plugctx.has_after_turn_hooks() is False
+    # 收尾只看「本用例塞进去的钩子被清掉了」，不断言 ``has_after_turn_hooks() is False``：
+    # 上面 undo() 已把真实注册表还原，而 ``plugins/cocreation_focus/`` 这类常驻插件
+    # 会正常注册 after_turn 钩子（那是产品行为，不是本用例的残留）。全局为假只说明
+    # 「没装任何插件」，与本用例要验证的遍历语义无关。
+    assert all(
+        registry.get(_SANDBOX_PLUGIN) is None
+        for registry in (plugctx._AFTER_TURN_HOOKS, plugctx._BEFORE_TOOL_HOOKS,
+                         plugctx._AFTER_TOOL_HOOKS)
+    ), "本用例注册的钩子没被 cleanup_all_plugins 清干净"
 
 
 if __name__ == "__main__":  # pragma: no cover - 手工单跑入口（pytest 原生收集才是主路径）

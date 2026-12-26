@@ -294,6 +294,26 @@ class RelationshipRepo:
             return (str(row["user_id"]), str(row["owner"]))
         return None
 
+    # ================= relationship_dimension_ledger =================
+
+    def dimension_totals_for_day(self, user_id: str, day: str) -> tuple[int, int, int, int]:
+        """当天有效（未撤销）入账的两维合计 → ``(t_pos, t_neg, i_pos, i_neg)``。
+
+        只做 SQL 聚合：**每日上限多少、超限怎么截断是 core 的判断**
+        （``affection`` 的 ``_DAILY_POSITIVE_CAP`` / ``_DAILY_NEGATIVE_CAP``），
+        仓储只回答「今天已经记了多少」，不碰业务口径。
+        """
+        with self._gateway.read() as conn:
+            rows = conn.execute(
+                "SELECT trust_delta, intimacy_delta FROM relationship_dimension_ledger "
+                "WHERE user_id = ? AND occurred_at LIKE ? AND reverted_at IS NULL",
+                (user_id, f"{day}%"),
+            ).fetchall()
+        t = [int(r["trust_delta"]) for r in rows]
+        i = [int(r["intimacy_delta"]) for r in rows]
+        return (sum(v for v in t if v > 0), sum(v for v in t if v < 0),
+                sum(v for v in i if v > 0), sum(v for v in i if v < 0))
+
 
 # 模块级单例：与 userdb 共享全局网关。
 relationship_repo = RelationshipRepo()

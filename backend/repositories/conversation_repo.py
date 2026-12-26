@@ -175,6 +175,19 @@ class ConversationRepo:
             ).fetchone()
         return row["ts"] if row is not None else None
 
+    def earliest_message_day(self, user_id: str) -> str | None:
+        """该用户最早一条消息的 ``YYYY-MM-DD``（无消息返回 None）。
+
+        跨天补跑用它替代「从最后已处理日往回扫」：老库可能一天批处理都没跑过，
+        只能从最早消息日起算（``affection.on_message`` 的补跑区间下界）。
+        """
+        with self._gateway.read() as conn:
+            row = conn.execute(
+                "SELECT MIN(substr(ts, 1, 10)) AS day FROM messages WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        return (row["day"] or None) if row is not None else None
+
     def last_assistant_message(self, user_id: str) -> str | None:
         with self._gateway.read() as conn:
             row = conn.execute(

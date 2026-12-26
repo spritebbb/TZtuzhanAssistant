@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+from .emotion_state import attitude_instruction, emotion_hint
 from .state import AgentState
 
 
@@ -244,9 +245,8 @@ def _event_line(s: AgentState) -> str:
     # 自然时间描述（粗略：几天前/上周/前阵子）
     time_desc = ""
     try:
-        from datetime import datetime as _dt
-        dt = _dt.fromisoformat(ts)
-        days = (_dt.now() - dt).days
+        dt = datetime.fromisoformat(ts)
+        days = (datetime.now() - dt).days
         time_desc = (
             "刚刚" if days < 1
             else f"{days} 天前" if days < 7
@@ -275,8 +275,6 @@ def _emotion_line(s: AgentState, emotions: list | None = None,
 
     无离散情绪时返回空串，行为帧完全按旧逻辑（兼容承诺）。
     """
-    from .emotion_state import attitude_instruction, emotion_hint
-
     items = emotions if emotions is not None else getattr(s, "discrete_emotions", None)
     if not items:
         return ""

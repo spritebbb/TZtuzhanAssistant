@@ -9,7 +9,6 @@ from fastapi.responses import JSONResponse
 
 from ..core.config import config
 from ..core.effect_ledger import effect_stats
-from ..core.mood import current_mood
 from ..core.persona_profiles import active_profile, active_user_id
 from ..plugins.loader import ui_capabilities
 from ..tools.base import ToolRegistry
@@ -85,17 +84,18 @@ async def api_meta(session_id: str = ""):
     from ..api.chat import _user_id
     from ..core.presence import visual_state
     from ..core.search import last_error as search_last_error
+    from ..core.state import load_state
 
     from ..core.affection import display as affection_display
 
     uid = _user_id(session_id) if session_id else active_user_id()
-    # P1-7：心情基线在天气缓存未命中时会同步 urlopen 多个天气引擎（单引擎
-    # 超时 10-25s + wttr 兜底 8s）——此前直接跑在事件循环上，把全部请求与
-    # SSE 心跳冻结半分钟以上。挪进线程池；本端点是前端主轮询，每天首次
-    # 访问（缓存过期/重启后）必踩这条路径。
-    mood_val, mood_label = await asyncio.to_thread(
-        current_mood, uid, city=config.mood_city
-    )
+    # 情绪单一真相源（Slice B）：一次 load_state 取到投影后的情绪值，mood /
+    # negative_mood / visual_state 全部由它派生，四处 100% 同源。
+    # 同时也必须挪进线程池：load_state 里的精力推导会在天气缓存未命中时同步
+    # urlopen（单引擎超时 10-25s + wttr 兜底 8s），跑在事件循环上会冻结全部
+    # 请求与 SSE 心跳。
+    st = await asyncio.to_thread(load_state, uid, create_if_missing=False)
+    mood_val, mood_label = int(st.emotion), st.emotion_name
     # 心情 emoji 映射
     if mood_val >= 85:
         mood_emoji = "🤩"
@@ -120,7 +120,8 @@ async def api_meta(session_id: str = ""):
         "negative_mood": _negative_mood(uid),
         "affection": affection_display(uid),
         "persona": active_profile(),
-        "visual_state": visual_state(uid),
+        # 复用同一次 load_state 的结果：visual_state 不再自己再读一遍库。
+        "visual_state": visual_state(uid, state=st),
         # Phase 1 Slice 1.4 界面能力面：由已加载且未禁用的插件 PLUGIN_META 现算。
         # 前端据此决定露不露「桌面感知」这类入口；插件启停后立刻反映，不做缓存。
         "ui_capabilities": ui_capabilities(),

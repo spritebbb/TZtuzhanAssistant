@@ -19,7 +19,8 @@ import math
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
-from .userdb import db
+from . import persona_profiles as _persona_profiles
+from .userdb import db, kv_get, kv_set
 
 KV_EMOTIONS = "state:emotions"
 KV_REPAIRS = "state:emotion_repairs"
@@ -113,8 +114,6 @@ def advance_emotions(items: list[EmotionItem], now: datetime) -> list[EmotionIte
 # ---- kv 读写（kv_store 为 (user_id, key) 二元组模型，走 userdb 权威入口）----
 
 def _kv_get_json(user_id: str, key: str) -> dict | None:
-    from .userdb import kv_get
-
     raw = kv_get(user_id, key)
     if raw is None:
         return None
@@ -126,8 +125,6 @@ def _kv_get_json(user_id: str, key: str) -> dict | None:
 
 
 def _kv_set_json(user_id: str, key: str, value: dict) -> None:
-    from .userdb import kv_set
-
     kv_set(user_id, key, json.dumps(value, ensure_ascii=False))
 
 
@@ -245,6 +242,143 @@ def active_emotions_map(user_id: str, *, now: datetime | None = None) -> dict[st
     return {i.emotion: i.intensity for i in load_emotions(user_id, now=now)}
 
 
+# ---- 单一真相源：离散情绪 → 旧 mood 0-100 的单向投影（Slice B）----
+#
+# 情绪的唯一权威来源是 ``state:emotions``（离散情绪）。旧 ``users.mood_value``
+# 只剩**只读镜像**：任何消费方都不许再"回退读镜像"当情绪值，否则离散情绪随
+# 半衰期归零之后会卡死在最后一次写入的历史值上（永远好不起来）。
+EMOTION_MOOD_WEIGHTS: dict[str, float] = {
+    "joy": 36.0,
+    "tenderness": 22.0,
+    "anxiety": -22.0,
+    "sadness": -25.0,
+    "hurt": -30.0,
+    "anger": -38.0,
+}
+
+#: 冷静基准的锚点：精力 60 时基准 58（慵懒档 45–64 的中间偏上）。
+_MOOD_CALM_BASE = 58
+_MOOD_CALM_ENERGY = 60
+_MOOD_CALM_ENERGY_SLOPE = 0.15
+
+
+def _emotion_intensity_pairs(items) -> list[tuple[str, float]]:
+    """把三种宽容的入参形态统一成 ``[(emotion, intensity), ...]``。
+
+    支持 ``list[EmotionItem]``、``list[dict]``、``dict[str, float]``；坏行跳过。
+    """
+    pairs: list[tuple[str, float]] = []
+    if isinstance(items, dict):
+        for name, intensity in items.items():
+            try:
+                pairs.append((str(name), float(intensity)))
+            except (TypeError, ValueError):
+                continue
+        return pairs
+    for raw in items or ():
+        if isinstance(raw, dict):
+            name = str(raw.get("emotion", ""))
+            value = raw.get("intensity", 0)
+        else:
+            name = str(getattr(raw, "emotion", ""))
+            value = getattr(raw, "intensity", 0)
+        try:
+            pairs.append((name, float(value or 0)))
+        except (TypeError, ValueError):
+            continue
+    return pairs
+
+
+def project_mood_value(items, *, energy: int = 60, tension: int = 0) -> int:
+    """离散情绪 → 0-100 心情值的**纯函数**投影（单一真相源）。
+
+    - 冷静基准随精力微调（精力 35..91 → 基准 54..63，始终落在慵懒档 45–64）；
+    - 每条离散情绪的权重见 ``EMOTION_MOOD_WEIGHTS``，按强度线性叠加；
+    - 关系张力给外显心情一个硬上限（语义与改造前 ``state.load_state`` 一致）：
+      未修复冲突还在时，她不会"看起来心情很好"。
+    """
+    try:
+        energy_value = max(0, min(100, int(energy)))
+    except (TypeError, ValueError):
+        energy_value = _MOOD_CALM_ENERGY
+    base = _MOOD_CALM_BASE + round(
+        (energy_value - _MOOD_CALM_ENERGY) * _MOOD_CALM_ENERGY_SLOPE
+    )
+
+    delta = 0.0
+    for name, intensity in _emotion_intensity_pairs(items):
+        weight = EMOTION_MOOD_WEIGHTS.get(name)
+        if weight is None:  # 不在投影表里的情绪（含 calm）不计分
+            continue
+        delta += weight * intensity
+
+    value = max(0, min(100, round(base + delta)))
+
+    try:
+        tension_level = int(tension)
+    except (TypeError, ValueError):
+        tension_level = 0
+    if tension_level >= 70:
+        value = min(value, 24)
+    elif tension_level >= 40:
+        value = min(value, 34)
+    elif tension_level > 0:
+        value = min(value, 44)
+    return int(value)
+
+
+#: 负向 hit 关键词 → 离散情绪（关键词优先，符号兜底）
+_ANGER_HINTS = ("冒犯", "侮辱", "生气", "过早表白")
+_HURT_HINTS = ("委屈", "冷落", "轻视", "伤害")
+_ANXIETY_HINTS = ("担心", "不安", "焦虑")
+_SADNESS_HINTS = ("难过", "失望", "伤心")
+_TENDERNESS_HINTS = ("关心", "心事", "感动", "温柔", "安慰")
+
+
+def impulse_to_emotion(
+    emotion_delta: int, emotional_hit: str = "", emotional_weight: float = 0.0,
+) -> tuple[str, float] | None:
+    """一次情绪冲击 → (离散情绪名, 初始强度)；无需入账时返回 ``None``。
+
+    ``emotion_delta == 0`` 且没有 hit 文本（典型：纯道歉/安抚轮把心情调平）时
+    返回 ``None``——道歉不该顺手写出一条新情绪，那是修复路径的活。
+    """
+    hit = (emotional_hit or "").strip()
+    try:
+        delta = int(emotion_delta)
+    except (TypeError, ValueError):
+        delta = 0
+    if delta == 0 and not hit:
+        return None
+
+    negative = delta < 0 or any(
+        word in hit
+        for word in _ANGER_HINTS + _HURT_HINTS + _ANXIETY_HINTS + _SADNESS_HINTS
+    )
+    if negative:
+        if any(word in hit for word in _ANGER_HINTS):
+            name = "anger"
+        elif any(word in hit for word in _HURT_HINTS):
+            name = "hurt"
+        elif any(word in hit for word in _ANXIETY_HINTS):
+            name = "anxiety"
+        elif any(word in hit for word in _SADNESS_HINTS):
+            name = "sadness"
+        else:
+            name = "hurt" if delta <= -8 else "sadness"
+    elif any(word in hit for word in _TENDERNESS_HINTS):
+        name = "tenderness"
+    else:
+        name = "joy"
+
+    try:
+        weight = float(emotional_weight)
+    except (TypeError, ValueError):
+        weight = 0.0
+    base_intensity = max(0.25, min(0.95, max(abs(delta) / 22.0, weight * 0.50)))
+    return name, round(base_intensity, 4)
+
+
 # ---- 态度摘要（P3-01 种子；本切片保证确定性可测）----
 
 def attitude_summary(
@@ -333,9 +467,8 @@ def attitude_instruction(
     if float(intimacy) < 50:
         clauses.append("关心保持当前关系分寸，不使用越级昵称或暧昧承诺")
     # 风格兜底条款与默认人格（菟菚）的口吻绑定；其他人格交给各自人格卡的说话风格。
-    from .persona_profiles import DEFAULT_PERSONA_ID, active_id
-
-    if active_id() == DEFAULT_PERSONA_ID:
+    # 运行时按名取模块（``_persona_profiles.xxx``），保留 ``patch`` 兼容性。
+    if _persona_profiles.active_id() == _persona_profiles.DEFAULT_PERSONA_ID:
         clauses.append("始终保留菟菚直白、克制又会具体关心人的说话方式")
     else:
         clauses.append("始终贴合当前人格卡设定的说话方式")

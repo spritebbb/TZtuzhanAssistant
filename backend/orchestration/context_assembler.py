@@ -8,6 +8,12 @@
 - :mod:`backend.core.turn_prompt` —— 每个 system 注入点（时间/关系/记忆/活动/约束…）；
 - :mod:`backend.plugins.context` —— 插件语境 provider（``plugin_context_providers``）。
 
+插件语境 provider 的**调用点**就在这里（状态机重塑 Slice C）：``_inject_prompt`` 取一次
+快照放进 ``turn.plugin_providers``，再在语境注册表之后把各 provider 的非空产出拼成
+一条 system 注入。provider 是本层唯一的「插件决定这一轮该知道什么」的接口，
+所以调用契约也定在这一层：鸭子类型调度（``provide`` 对象 → 直接可调用 → 静默跳过）、
+任何异常只记 ``logger.debug`` 并跳过——插件语境是增量，永远不许阻塞主回复。
+
 三条硬规则（照抄原实现的理由，改之前先读）：
 
 1. **顺序即语义**：压缩 → 意图 → 生图 → 行为帧 → 人格 → 时间/关系注入 →
@@ -18,6 +24,8 @@
 3. **降级不阻塞**：任何一路注入失败都只是「这一轮少一点背景」，回复照常生成。
 """
 from __future__ import annotations
+
+from typing import Any
 
 from ..core import affection
 from ..core.config import config
@@ -151,6 +159,64 @@ class UnifiedContextAssembler:
             logger.debug("[orchestration] 插件语境 provider 读取失败（按无 provider 继续）")
             return []
 
+    @staticmethod
+    def _call_provider(provider: Any, *, user_id: str, text: str) -> Any:
+        """按鸭子类型调用一个语境 provider，返回它的原始产出（失败一律 None）。
+
+        本层不解释 provider 的内容（插件基建层只负责登记与卸载归属），只认三种
+        常见形态，按「更具体的签名优先」排序：
+
+        1. 对象带 ``provide``（推荐形态）：先 ``provide(user_id=..., text=...)``，
+           签名不匹配（``TypeError``）时退化成位置调用 ``provide(user_id, text)``——
+           插件按老签名写的 provider 不该因为这次接线升级而失效；
+        2. 直接可调用对象：``provider(user_id, text)``，``TypeError`` 时退化 ``provider()``；
+        3. 都不是（例如 ``tests/test_plugin_context_v3.py`` 里登记的纯探针
+           ``object()``／dict）：静默跳过，连日志都不打——那不是故障。
+
+        外层再兜一层 ``except Exception``：provider 是插件代码，任何异常都只降级为
+        「这一轮少一段语境」，绝不冒泡到装配/生成路径。
+        """
+        try:
+            provide = getattr(provider, "provide", None)
+            if callable(provide):
+                try:
+                    return provide(user_id=user_id, text=text)
+                except TypeError:
+                    return provide(user_id, text)
+            if callable(provider):
+                try:
+                    return provider(user_id, text)
+                except TypeError:
+                    return provider()
+        except Exception:
+            logger.debug(
+                "[orchestration] 插件语境 provider {} 调用失败（本轮跳过）",
+                type(provider).__name__,
+            )
+        return None
+
+    def _inject_plugin_provider_context(self, turn: TurnContext) -> None:
+        """把 ``turn.plugin_providers`` 的非空产出拼成一条 system 注入。
+
+        - 只在**非临时轮**注入：临时轮按契约不接插件上下文（``_plugin_context_providers``
+          已返回空表，这里再挡一次，避免别处手工塞 provider 绕过那条守卫）；
+        - 没有 provider 时零开销直接返回（绝大多数轮次走这条）；
+        - 单条而非逐条：provider 产出是「这一轮的语境补充」，合成一段让模型当整体读，
+          也避免多条 system 消息把 user 与人格挤得更远。
+        """
+        if turn.ephemeral:
+            return
+        providers = turn.plugin_providers
+        if not providers:
+            return
+        parts: list[str] = []
+        for provider in list(providers):
+            out = self._call_provider(provider, user_id=turn.user_id, text=turn.text)
+            if isinstance(out, str) and out.strip():
+                parts.append(out.strip())
+        if parts:
+            turn.messages.append({"role": "system", "content": "\n\n".join(parts)})
+
     # ---- 生图 ----
     async def _maybe_draw(self, turn: TurnContext) -> None:
         """意图命中「要画」且前端能收图时，先生成一张，结果交给 image_cb。"""
@@ -278,6 +344,10 @@ class UnifiedContextAssembler:
         # 语境注册表（Prune-1 后只剩观点/心事/项目上下文三源）
         if gathered["list_ctx"]:
             messages.append({"role": "system", "content": gathered["list_ctx"]})
+        # Slice C：插件语境 provider 的产出紧接语境注册表落地（临时轮内部自行跳过）。
+        # 放在这里而不是更后面：它和 list_ctx 同属「这一轮该知道的背景」，
+        # 而后面那批注入（了解/约束/行程/搜索/技能）各有一票否决式的强语义。
+        self._inject_plugin_provider_context(turn)
         turn.pending_unlock = inject_pending_unlock(messages, user_id, ephemeral=ephemeral)
 
         # 4.2 / 4.2b / 杂项：对对方的了解、硬约束、行程、唤醒、搜索求证

@@ -9,12 +9,16 @@
 所有可调规则（心情阈值/天气基线/互动增减量/好感度倍率/触发词）集中在
 mood_rules 模块，可用 data/mood_rules.json 覆盖，无需改代码。
 """
+import json
 import random
 import re
 import threading
-from datetime import date, datetime, timedelta
+import urllib.parse
+import urllib.request
+from datetime import date, datetime
 
-from .log import logger
+from .emotion_state import load_emotions, project_mood_value
+from .log import logger  # noqa: F401 —— 兼容旧引用
 from .mood_rules import (
     bad_re,
     bonus_multiplier as get_bonus_multiplier,
@@ -25,9 +29,14 @@ from .mood_rules import (
     delta_good_news,
     idle_params,
     mood_levels as get_mood_levels,
-    special_day_bonus,
     weather_base as get_weather_base,
 )
+from .search import web_search
+from .userdb import db, kv_get
+
+#: 关系张力在 kv_store 里的键（与 ``state._TENSION_KEY`` 同名）。mood **不能**
+#: import state（那是模块级导入环），因此只读这一个键时自持常量。
+TENSION_KEY = "state:relationship_tension"
 
 # ---- 天气 → 心情基线映射（可配置）----
 # 不再在 import 时固化：每次读取都走 mood_rules 的实时加载（带 mtime 缓存），
@@ -53,12 +62,14 @@ def weather_baseline(weather: str) -> int:
     return None
 
 
-# ---- 小时波动：向基线回归 + 随机扰动 ----
+# ---- 小时波动（纯函数，保留给旧调用方；心情的权威值已改为离散情绪投影）----
 def _drift(mood: int, baseline: int, hours_since_update: float) -> int:
-    """按经过的小时数让心情向基线回归，并加一点随机扰动。"""
-    # 回归力度：每小时向基线靠 8%（越久越靠拢）
+    """按经过的小时数让心情向基线回归，并加一点随机扰动。
+
+    Slice B 起**不再**用于心情计算，也绝不写库：心情值只由 ``emotion_state``
+    的离散情绪投影得出。保留本函数只为向后兼容旧调用方/旧用例。
+    """
     pull = (baseline - mood) * min(1.0, 0.08 * hours_since_update)
-    # 随机扰动：每小时 ±3，随时间累积
     noise = random.uniform(-3, 3) * min(1.0, hours_since_update)
     new_mood = mood + pull + noise
     return max(0, min(100, round(new_mood)))
@@ -137,8 +148,6 @@ def _weather_via_search(city: str) -> str | None:
         return False
 
     try:
-        from .search import web_search
-
         results = web_search(f"{city} 今天 天气", max_results=3)
         for r in results:
             text = (r.get("snippet") or "") + " " + (r.get("title") or "")
@@ -161,9 +170,6 @@ def _weather_via_search(city: str) -> str | None:
 def _weather_via_wttr(city: str) -> str | None:
     """备用：用免费 wttr.in 天气 API 拉当日天气（无需 key）。"""
     try:
-        import urllib.parse
-        import urllib.request
-
         url = f"https://wttr.in/{urllib.parse.quote(city)}?format=3&lang=zh"
         req = urllib.request.Request(url, headers={"User-Agent": "curl/7.68"})
         with urllib.request.urlopen(req, timeout=8) as resp:
@@ -248,65 +254,43 @@ def _baseline_for(city: str, user_id: str = "") -> int:
     return max(0, min(100, base))
 
 
-def current_mood(user_id: str, *, city: str = "") -> tuple[int, str]:
-    """读取用户当前心情（应用小时漂移 + 日程时段切换校正 + 特殊日子加成后），返回 (心情值, 状态名)。
-
-    自动按上次更新时间做漂移回归；若跨了日程时段（如下午→晚上），
-    按时段情绪差即时校正心情；今日有特殊日子（生日/纪念日）且上次心情
-    更新不在今天时，一次性加上当日加成——让"日程影响心情"立即可感。
-    """
-    from .userdb import db
-
-    mood, updated = db.get_mood(user_id)
-    baseline = _baseline_for(city, user_id) if city else 60
-
-    # 特殊日子当日加成：今日有特殊日子（生日/纪念日）且上次心情更新不是今天 → 一次性加上
+def _relationship_tension(user_id: str) -> int:
+    """读关系张力档位（0-100）；没有/坏数据按 0（纯只读，不写库）。"""
     try:
-        from .userdb import get_today_important_dates
+        raw = kv_get(user_id, TENSION_KEY)
+        data = json.loads(raw) if raw else {}
+        if isinstance(data, dict):
+            return max(0, min(100, int(data.get("level", 0) or 0)))
+    except Exception:  # noqa: BLE001 - 读张力失败不该让心情不可用
+        return 0
+    return 0
 
-        special_dates = get_today_important_dates(user_id)
-        if special_dates:
-            bonus = special_day_bonus()  # 特殊日子当日加成（可配置）
-            last_date = None
-            if updated:
-                try:
-                    last_date = datetime.fromisoformat(updated).date()
-                except Exception:
-                    pass
-            if last_date != date.today():
-                mood = max(0, min(100, mood + bonus))
-                db.set_mood(user_id, mood)
-                # 加成已刷新库内时间戳；同步局部 updated，避免 drift 按
-                # 昨天的时间差把加成全额拉回基线
-                updated = datetime.now().isoformat(timespec="seconds")
-    except Exception:
-        pass
 
-    if updated:
-        try:
-            last = datetime.fromisoformat(updated)
-            now = datetime.now()
-            hours = (now - last).total_seconds() / 3600
+def current_mood(user_id: str, *, city: str = "") -> tuple[int, str]:
+    """读取用户当前心情，返回 (心情值, 状态名)。
 
-            # 日程时段切换校正已移除（日程模块被砍）
+    **纯只读投影**（Slice B）：心情值 = ``project_mood_value(离散情绪, energy=60,
+    tension=关系张力)``。这里既不读 ``users.mood_value`` 镜像，也不做漂移写库、
+    不加特殊日子加成——读心情不再是写库动作（调用前后 SQLite 一字不改），
+    情绪真相源只有 ``state:emotions`` 一处。
 
-            if hours > 0.25:  # 超过 15 分钟才漂移
-                new_mood = _drift(mood, baseline, hours)
-                # 漂移结果与当前值相同则跳过写库，避免「读心情」高频触发无意义的
-                # SQLite 写（on_message 链路里 current_mood 可能被多次调用）。
-                if new_mood != mood:
-                    mood = new_mood
-                    db.set_mood(user_id, mood)
-        except Exception:
-            pass
-    label, _ = mood_label(mood)
-    return mood, label
+    ``city`` 仅为签名兼容保留（天气已改为只提供精力/天气说明，不再抬心情值）。
+    """
+    try:
+        emotions = load_emotions(user_id)
+    except Exception:  # noqa: BLE001 - 读不到情绪就按冷静基准
+        emotions = []
+    value = project_mood_value(emotions, energy=60, tension=_relationship_tension(user_id))
+    label, _ = mood_label(value)
+    return value, label
 
 
 def update_mood(user_id: str, delta: int, *, city: str = "") -> int:
-    """按互动结果增减心情值，返回更新后的心情值。"""
-    from .userdb import db
+    """按互动结果增减心情值，返回更新后的心情值。
 
+    Slice B 起心情的权威值来自离散情绪投影，本函数只保留旧入口的**镜像写回**
+    语义（下一次 ``load_state`` 会按真实情绪重新投影覆盖它）。
+    """
     mood, _ = current_mood(user_id, city=city)
     new_mood = max(0, min(100, mood + delta))
     db.set_mood(user_id, new_mood)
@@ -321,8 +305,6 @@ def idle_decay_if_due(user_id: str, *, city: str = "") -> int:
     语义感知负责（感知失败时由 perception 内部用 mood_delta_from_text 兜底），
     这里不再重复检测，避免一句话被新旧两套逻辑各算一次心情。
     """
-    from .userdb import db
-
     try:
         last_ts = db.last_message_ts(user_id)
         if last_ts:
@@ -346,8 +328,6 @@ def on_user_message(user_id: str, text: str, *, city: str = "") -> int:
     独立入口 / 兼容旧调用方。
     """
     # 冷落衰减：距上次消息超过 12 小时开始掉心情
-    from .userdb import db
-
     try:
         last_ts = db.last_message_ts(user_id)
         if last_ts:
@@ -363,8 +343,6 @@ def on_user_message(user_id: str, text: str, *, city: str = "") -> int:
 
 def describe(user_id: str, *, city: str = "") -> str:
     """返回心情状态描述（含天气基线说明），供 /心情 命令与调试。"""
-    from .userdb import db
-
     mood, _ = current_mood(user_id, city=city)
     label, desc = mood_label(mood)
     weather = ""

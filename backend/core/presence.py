@@ -58,14 +58,20 @@ def current_presence(
 
 
 def visual_state(user_id: str, *, now: datetime | None = None,
-                 persona_id: str | None = None, profile: dict | None = None) -> dict:
-    """Build the UI state without creating events or exposing prompt material."""
+                 persona_id: str | None = None, profile: dict | None = None,
+                 state=None) -> dict:
+    """Build the UI state without creating events or exposing prompt material.
+
+    ``state`` 允许调用方传入已经读好的 ``AgentState``：``/api/meta`` 一次
+    ``load_state`` 就能让 mood / negative_mood / visual_state 四处同源，
+    既不重复读库，也不在事件循环里阻塞。
+    """
     instant = now or datetime.now().astimezone()
     activity = schedule.current_activity(user_id, now=instant)
-    state = load_state(user_id, create_if_missing=False)
+    current_state = state if state is not None else load_state(user_id, create_if_missing=False)
     current_profile = profile or active_profile()
     current_persona = persona_id or str(current_profile.get("id") or active_id())
-    presence = _presence(user_id, activity, state, now=instant)
+    presence = _presence(user_id, activity, current_state, now=instant)
     presence = _with_wake_override(user_id, presence, now=instant)
     trust, intimacy = dimensions_of(user_id)
     stage = dimensions_stage(trust, intimacy)
@@ -75,9 +81,9 @@ def visual_state(user_id: str, *, now: datetime | None = None,
     return {
         "persona_id": current_persona,
         "revision": int(instant.timestamp() * 1_000_000),
-        "mood_label": state.emotion_name,
+        "mood_label": current_state.emotion_name,
         "bond_label": bond or stage,
-        "energy_band": _energy_band(int(state.energy)),
+        "energy_band": _energy_band(int(current_state.energy)),
         "activity_kind": str(activity.get("activity") or "unknown"),
         "presence": presence if presence in {"home", "mobile", "announced_offline", "rest", "focus"} else "home",
         "quiet": presence == "focus" or not motion_enabled,
