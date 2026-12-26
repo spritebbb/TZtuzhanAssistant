@@ -440,135 +440,23 @@ async def poll_for(user_id: str) -> str | None:
 # M3.2 拍板不占额度、不经此闸门。
 
 
-async def _arbited_proactive(
-    user_id: str,
-    *,
-    source: str,
-    idle_minutes: int,
-    done_today: Callable[[], bool],
-    produce: Callable[[], Awaitable[str | None]],
-    on_delivered: Callable[[], None] | None = None,
-    on_failed: Callable[[], None] | None = None,
-    necessity: dict | None = None,
-) -> str | None:
-    """统一闸门：所有主动源共用一次原子占位、一份每日额度、一处失败冷却。
+# ---- 统一仲裁层（已迁到 initiative_arbiter，刀 3）----
+# 导入放在原仲裁区位置：门面此时已完成上半部分定义；实现运行时经 _facade() 读门面，
+# 加载期不反向依赖。
+from . import initiative_arbiter as _arbiter
 
-    produce() 只做文案生成（due 条件检查由调用方在闸门前完成，条件成立但
-    生成失败/为空/投递失败都会留下失败冷却）。返回投递的文本或 None。
+# 直接别名：`_arbited_proactive` 有 8 个业务入参（1 位置 + 7 仅关键字），包一层就重新打开
+# 「实现按 N 参调、门面按 M 参接」的失配面（刀 1 踩过）。
+_arbited_proactive = _arbiter._arbited_proactive
 
-    §17.1：调用方可附 necessity 评分（expression_policy.score_necessity）；
-    未附时按来源与真实状态自动算分（necessity_for_source），未达 0.6 的
-    候选在本闸门前静默淘汰（用户消息永不门控，只作用于主动源）。
-    """
-    from .reset import reset_in_progress
-
-    if reset_in_progress():
-        return None
-    if necessity is None:
-        try:
-            from .expression_policy import necessity_for_source
-
-            necessity = necessity_for_source(
-                user_id, source, idle_minutes=idle_minutes
-            )
-        except Exception:
-            logger.exception("[主动仲裁] necessity 默认评分异常，按放行处理")
-            necessity = None
-    if necessity is not None:
-        try:
-            from .cost_guard import necessity_bump
-            from .expression_policy import (
-                NECESSITY_THRESHOLD,
-                gate_proactive_candidate,
-            )
-
-            # D10：soft 档非紧急主动更挑剔（阈值 +0.15）；hard/extreme 在下方成本闸整体暂停。
-            # 38项#31 软勿扰：本轮 tick 桌面感知到 IDE+输入密集时同型抬升（少打扰≠不打扰）。
-            threshold = NECESSITY_THRESHOLD + necessity_bump() + _soft_focus_bump()
-            if not gate_proactive_candidate(necessity, threshold=threshold):
-                logger.info("[主动仲裁] {} necessity {:.2f} 未达 {:.2f}，淘汰",
-                            source, float(necessity["necessity"]), threshold)
-                return None
-        except Exception:
-            logger.exception("[主动仲裁] necessity 评分异常，按放行处理")
-    # D10 成本闸：hard/extreme 档自主主动整体暂停（叙事面走行为帧，不在此弹话）；
-    # 用户直接对话不经本闸门。
-    try:
-        from .cost_guard import check as _cost_ok
-
-        if not _cost_ok("initiative"):
-            return None
-    except Exception:
-        logger.exception("[主动仲裁] 成本闸异常，按放行处理")
-    # D12 意愿 roll：值得说（necessity）之后，再问一次「她此刻想不想说」。
-    # 硬规则源（约定到点）不掷骰；掷骰结果可复现并落想念补偿计数。
-    try:
-        from .expression_policy import (
-            note_willingness_outcome,
-            willingness_decision,
-        )
-
-        speak, decision = willingness_decision(user_id, source=source)
-        if not speak:
-            logger.info("[主动仲裁] {} 意愿未中（p={:.2f} roll={:.2f} 压抑={:.2f}），这轮她没想说",
-                        source, float(decision.get("p", 0)), float(decision.get("roll", 0)),
-                        float(decision.get("suppression", 0)))
-            note_willingness_outcome(user_id, decision)
-            return None
-    except Exception:
-        logger.exception("[主动仲裁] 意愿 roll 异常，按放行处理")
-    last = _last_chat_ts(user_id)
-    if last is not None and time.time() - last < idle_minutes * 60:
-        return None
-    try:
-        from .focus import focus_in_progress
-
-        if focus_in_progress(user_id):
-            return None
-    except Exception:
-        pass
-    if done_today():
-        return None
-    from .proactive_policy import finish_active_claim, try_claim_active
-
-    token = try_claim_active(user_id, source)
-    if not token:
-        return None
-
-    def _fail() -> None:
-        if on_failed:
-            try:
-                on_failed()
-            except Exception:
-                logger.exception("[主动仲裁] {} 失败回调异常", source)
-        finish_active_claim(user_id, token, success=False, source=source)
-
-    try:
-        text = await produce()
-    except Exception as e:
-        logger.warning("[主动仲裁] {} 生成失败: {}", source, e)
-        _fail()
-        return None
-    text = (text or "").strip()[:200]
-    if not text:
-        _fail()
-        return None
-    if not await enqueue_proactive(user_id, text):
-        _fail()
-        return None
-    finish_active_claim(user_id, token, success=True, source=source)
-    try:
-        from .expression_policy import note_source_delivered
-
-        note_source_delivered(user_id, source)
-    except Exception:
-        logger.exception("[主动仲裁] 来源投递登记失败（不影响投递）")
-    if on_delivered:
-        try:
-            on_delivered()
-        except Exception:
-            logger.exception("[主动仲裁] {} 交付回调异常", source)
-    return text
+# 原 _arbitrate_secondary 内部的 6 个闭包，已提升为新模块的模块级函数，这里同名导出，
+# 使它们可被单独替换/审查。
+_maybe_interest_share = _arbiter._maybe_interest_share
+_maybe_activity_invite = _arbiter._maybe_activity_invite
+_maybe_surprise = _arbiter._maybe_surprise
+_maybe_outing_note = _arbiter._maybe_outing_note
+_maybe_companion_request = _arbiter._maybe_companion_request
+_maybe_watch_change = _arbiter._maybe_watch_change
 
 
 async def _arbitrate_secondary(user_id: str) -> bool:
@@ -578,185 +466,13 @@ async def _arbitrate_secondary(user_id: str) -> bool:
     > 归档建议（工具性提醒）> 惊喜编排（低频、只基于真实共同产物）。
     通用闲聊式主动仍走 _eligible_users 兜底，
     与次级源共享同一份每日额度——额度用尽后自然全部静默。
+
+    ⚠️ 组链必须发生在**调用时**：`patch.object(initiative, "_maybe_rhythm_followup", ...)`
+    只改门面属性，若在导入期构造常量元组，元组会继续持有原函数、补丁静默失效。
+    真实顺序以本表为准（不是上面那段简化优先级，也不是某行注释的暗示）：
+    interest_share 第 9、activity_invite 第 10、surprise 第 11。
     """
-    async def _maybe_interest_share(uid: str) -> str | None:
-        """38项#22 兴趣源分享：授权源拉到的新鲜素材 → 说一句（走统一仲裁）。
-
-        necessity 门槛用次级源里偏高的 0.42（外部分享是低频点缀，不与心事/
-        约定抢额度优先级）；出牌后 mark_feed_item_used；无素材零动作。
-        """
-        from .features import flag
-        from .interest_feed import PULL_INTERVAL_HOURS  # noqa: F401（契约引用）
-        from .userdb import db
-
-        if not flag("interest_feeds_enabled"):
-            return None
-        try:
-            items = db.unused_feed_items(uid, limit=1)
-        except Exception:
-            logger.exception("[兴趣源] 素材查询失败（跳过本轮）")
-            return None
-        if not items:
-            return None
-        item = items[0]
-        item_id, content = int(item["id"]), str(item["content"])
-
-        from .expression_policy import score_necessity
-
-        # 低必要性是设计：外部分享 relevance/relationship_value 都只给中低分，
-        # 让统一仲裁的 NECESSITY_THRESHOLD 自然把它排在心事/约定之后。
-        necessity = score_necessity(
-            relevance=0.5, novelty=0.8, relationship_value=0.2, interruption_cost=0.2,
-        )
-
-        async def produce() -> str:
-            return content
-
-        return await _arbited_proactive(
-            uid,
-            source="initiative:interest_share",
-            idle_minutes=240,
-            done_today=lambda: False,
-            produce=produce,
-            necessity=necessity,
-            on_delivered=lambda: db.mark_feed_item_used(uid, item_id),
-        )
-
-    async def _maybe_activity_invite(uid: str) -> str | None:
-        """38项#28 玩法发起权：兴趣源有新鲜素材时，她主动发起「要不要一起」。
-
-        7 天一次（kv activity_invite:last）；邀请文案走小 LLM（batch_other，
-        失败静默本轮放弃）；用户口头应下后由既有 activity_drafts 的邀请识别
-        自然接住（_INVITE_RE 匹配「一起/要不要」类回应），零前端改动。
-        """
-        import time as _time
-
-        from .features import flag
-        from .userdb import kv_get, kv_set
-        from .userdb import db
-
-        if not flag("interest_feeds_enabled"):
-            return None
-        try:
-            last = kv_get(uid, "activity_invite:last") or ""
-            if last and (_time.time() - float(last)) < 7 * 86400:
-                return None
-            items = db.unused_feed_items(uid, limit=1)
-        except Exception:
-            logger.exception("[玩法发起] 前置检查失败（跳过本轮）")
-            return None
-        if not items:
-            return None
-        material = str(items[0]["content"])
-        topic_kw = str(items[0]["keywords"])
-
-        async def produce() -> str | None:
-            from .llm import chat
-
-            try:
-                return await chat(
-                    [
-                        {"role": "system", "content": (
-                            "用菟菚的口吻（干脆、不黏、无句号、句尾无语气词、一到两截短消息）"
-                            "把一条外部资讯变成对网友的玩法邀请：提到素材里最值得一起搞的点，"
-                            "以「要不要一起」式收尾，≤50字。只输出消息本身。"
-                        )},
-                        {"role": "user", "content": f"兴趣源：{topic_kw}\n素材：{material}"},
-                    ],
-                    temperature=0.7,
-                    max_tokens=80,
-                    task="batch_other",
-                    thinking=False,
-                )
-            except Exception:
-                return None
-
-        def _mark() -> None:
-            try:
-                kv_set(uid, "activity_invite:last", str(_time.time()))
-            except Exception:
-                logger.exception("[玩法发起] 去重键写入失败（可能下次重复发起）")
-
-        from .expression_policy import score_necessity
-
-        necessity = score_necessity(
-            relevance=0.5, novelty=0.8, relationship_value=0.3, interruption_cost=0.25,
-        )
-        return await _arbited_proactive(
-            uid,
-            source="initiative:activity_invite",
-            idle_minutes=300,
-            done_today=lambda: False,
-            produce=produce,
-            necessity=necessity,
-            on_delivered=_mark,
-        )
-
-    async def _maybe_surprise(uid: str) -> str | None:
-        from .surprise import maybe_orchestrate_surprise
-
-        return await maybe_orchestrate_surprise(uid)
-
-    async def _maybe_outing_note(uid: str) -> str | None:
-        """L06 外出归来候选（拍板 #9）：今日有外出事件且未汇报过 → 说一句。
-
-        候选生成不提前写去重键；只有统一仲裁器确认实际投递后才登记。
-        """
-        from .life_templates import (
-            mark_outing_expressed,
-            maybe_express_outing,
-            outing_expressed_today,
-        )
-
-        candidate = maybe_express_outing(uid, mark=False)
-        if not candidate:
-            return None
-
-        async def produce() -> str:
-            return candidate
-
-        return await _arbited_proactive(
-            uid,
-            source="initiative:outing_note",
-            idle_minutes=120,
-            done_today=lambda: outing_expressed_today(uid),
-            produce=produce,
-            on_delivered=lambda: mark_outing_expressed(uid),
-        )
-
-    async def _maybe_companion_request(uid: str) -> str | None:
-        """G04 她的求助：门槛达标时请对方帮个小忙，投递成功才置 offered。"""
-        return await _produce_companion_request(uid)
-
-    async def _maybe_watch_change(uid: str) -> str | None:
-        """监控 Agent：盯着的页面有变化 → 说一句（消耗共享主动额度）。"""
-        try:
-            from .watchers import acknowledge_changes, check_due_watches
-
-            changes = await asyncio.to_thread(check_due_watches, uid)
-        except Exception:
-            logger.exception("[主动仲裁] 监视检查失败")
-            return None
-        if not changes:
-            return None
-        names = "、".join((c.get("label") or c["url"]) for c in changes[:2])
-        tail = f"等 {len(changes)} 处" if len(changes) > 2 else ""
-        candidate = f"我盯着的「{names}」{tail}有更新了，要我去看看吗？"
-        watch_ids = [int(c["watch_id"]) for c in changes]
-
-        async def produce() -> str:
-            return candidate
-
-        return await _arbited_proactive(
-            uid,
-            source="initiative:watch_change",
-            idle_minutes=0,
-            done_today=lambda: False,
-            produce=produce,
-            on_delivered=lambda: acknowledge_changes(uid, watch_ids),
-        )
-
-    for proposer in (
+    proposers = (
         _maybe_rhythm_followup,
         maybe_prepare_then_remind,
         maybe_follow_up_promise,
@@ -765,14 +481,11 @@ async def _arbitrate_secondary(user_id: str) -> bool:
         _maybe_outing_note,
         _maybe_watch_change,
         _maybe_companion_request,
-        _maybe_interest_share,   # 38项#22：排惊喜前（新素材分享让位给惊喜的仪式感）
-        _maybe_activity_invite,  # 38项#28：玩法发起（7 天一次，比分享更高关系价值）
+        _maybe_interest_share,
+        _maybe_activity_invite,
         _maybe_surprise,
-    ):
-        text = await proposer(user_id)
-        if text:
-            return True
-    return False
+    )
+    return await _arbiter._arbitrate_secondary(user_id, proposers=proposers)
 
 
 
