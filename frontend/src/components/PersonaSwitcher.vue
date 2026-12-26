@@ -25,7 +25,6 @@ const stInput = ref<HTMLInputElement | null>(null)
 const name = ref('')
 const subtitle = ref('')
 const theme = ref<'dark' | 'light'>('dark')
-const voice = ref('zh-CN-XiaoxiaoNeural')
 const genOpen = ref(false)
 const brief = ref('')
 const genBusy = ref(false)
@@ -37,7 +36,6 @@ function fillForm(profile: PersonaProfile) {
   name.value = profile.name
   subtitle.value = profile.subtitle || ''
   theme.value = profile.theme || 'dark'
-  voice.value = profile.voice || 'zh-CN-XiaoxiaoNeural'
 }
 
 async function load() {
@@ -157,7 +155,6 @@ async function saveSettings() {
       name: name.value,
       subtitle: subtitle.value,
       theme: theme.value,
-      voice: voice.value,
     })
     await load()
     emit('switched', next)
@@ -255,7 +252,6 @@ watch(() => props.show, value => { if (value) void load() })
               <span>主题背景</span>
               <select v-model="theme"><option value="dark">月夜暗色</option><option value="light">日间亮色</option></select>
             </label>
-            <label><span>Edge TTS 音色</span><input v-model="voice" maxlength="120" /></label>
             <button class="save" :disabled="!!busy" @click="saveSettings">{{ busy === 'save' ? '保存中…' : '保存当前人格设置' }}</button>
           </div>
           <p v-if="disabled" class="warning">正在生成回复，结束后才能安全切换人格。</p>

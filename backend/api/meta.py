@@ -122,8 +122,7 @@ async def api_meta(session_id: str = ""):
         "persona": active_profile(),
         "visual_state": visual_state(uid),
         # Phase 1 Slice 1.4 界面能力面：由已加载且未禁用的插件 PLUGIN_META 现算。
-        # 前端据此决定露不露「陪伴工坊 / 角落收藏 / 酒馆桥 / 世界资讯 / 本地语音」
-        # 这些入口；插件启停后立刻反映，不做缓存。
+        # 前端据此决定露不露「桌面感知」这类入口；插件启停后立刻反映，不做缓存。
         "ui_capabilities": ui_capabilities(),
         # 旁路副作用台账：本轮/累计被吞掉的失败（只记名称与错误类型，不记用户内容）。
         # 没有它，「回复照常」和「某路静默降级」在外部看起来完全一样。

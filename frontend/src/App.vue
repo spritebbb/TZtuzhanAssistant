@@ -30,7 +30,7 @@ const COMMANDS: CommandEntry[] = [
   { id: 'archive', label: '归档当前对话', hint: '收进侧栏历史' },
   { id: 'theme', label: '切换主题', hint: '明暗模式快切' },
   { id: 'motion', label: '切换动效', hint: '关掉她的呼吸感动作' },
-  { id: 'settings', label: '设置', hint: '模型、语音与开关' },
+  { id: 'settings', label: '设置', hint: '模型、记忆与开关' },
   { id: 'reset', label: '重新开始', hint: '让她忘记你' },
 ]
 

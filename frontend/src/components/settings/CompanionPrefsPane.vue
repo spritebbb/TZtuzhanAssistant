@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Phase 3 · Slice 3.5 —— 陪伴偏好分类面板
 // 两块内容：① 外观与主题工坊（AppearanceWorkshop 子组件，改的是 useShellStore 里的
-// 外观偏好）；② 陪伴与桌面设置（主动互动节奏 / 朗读 / 沉浸 / 桌面四件套 / 桌面感知 / 宠物）。
+// 外观偏好）；② 陪伴与桌面设置（主动互动节奏 / 沉浸 / 桌面四件套 / 桌面感知 / 宠物）。
 // 为什么外观工坊单独成文件：本片护栏要求每个 .vue <= 280 行，而工坊自己就有 10 套配色卡、
 // 两枚滑块、壁纸上传与挂件形态；拆出去后两块都留在可读区间（自行补充的决策）。
 import AppearanceWorkshop from './AppearanceWorkshop.vue'
@@ -48,12 +48,7 @@ const s = props.state
         :placeholder="s.config.value.mood_city || '留空不查天气'">
     </div>
 
-    <h3 class="settings-group">语音与沉浸</h3>
-    <div class="settings-row is-wide">
-      <label>自动朗读回复</label>
-      <input v-model="s.ttsAutoPlay.value" type="checkbox" aria-label="自动朗读回复" @change="s.onTtsAutoPlayChange">
-    </div>
-    <p class="settings-hint">手动朗读按钮始终显示在{{ s.displayName.value }}的消息下方；自动朗读只对新回复生效。</p>
+    <h3 class="settings-group">沉浸</h3>
     <div class="settings-row is-wide">
       <label>沉浸模式</label>
       <input v-model="s.immersionMode.value" type="checkbox" aria-label="沉浸模式" @change="s.onImmersionChange">

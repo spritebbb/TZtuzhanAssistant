@@ -1,9 +1,7 @@
 <script setup lang="ts">
 // Phase 3 · Slice 3.3 —— 高透毛玻璃悬浮输入岛（449 行 → 只留输入与工具入口）
-// props/emits 与原文件 100% 兼容（ChatInput.test 的 15 条断言逐条不走样）；
-// 语音（STT）、连续语音对话与权限处理都在 composables/useChatInputMedia。
+// props/emits 与原文件 100% 兼容（ChatInput.test 的断言逐条不走样）。
 import { ref } from 'vue'
-import { useChatInputMedia } from '../composables/useChatInputMedia'
 
 const input = defineModel<string>('input', { required: true })
 const ephemeral = defineModel<boolean>('ephemeral', { default: false })
@@ -11,10 +9,6 @@ const emit = defineEmits<{ send: []; stop: []; file: [f: File | null] }>()
 const props = defineProps<{ busy: boolean; streaming: boolean; personaName?: string }>()
 
 const fileInput = ref<HTMLInputElement | null>(null)
-const { sttBridge, sttState, sttHint, voiceChat, micTitle, toggleMic, toggleVoiceChat } = useChatInputMedia({
-  input,
-  onAutoSend: () => emit('send'),
-})
 
 // Enter 发送（NP-01/NP-02）：中文输入法组合中的 Enter（选词/上屏）不发送，也不拦截默认行为；
 // keyCode 229 兜底旧式 IME。生成期间允许预打字，但 Enter 不发送也不产生换行。
@@ -76,11 +70,6 @@ function onFileChange(event: Event): void {
       <button class="icon-btn" :disabled="ephemeral" :title="ephemeral ? '不留痕模式不上传图片' : '识图：上传图片让' + (personaName || '助手') + '看看'" @click="fileInput?.click()">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="M21 15l-5-5L5 21" /></svg>
       </button>
-      <button class="icon-btn mic-btn" :class="{ recording: sttState === 'recording' }" :disabled="!sttBridge || busy || sttState === 'busy'" :title="micTitle" aria-label="语音输入" @click="toggleMic">
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 10v1a7 7 0 0 0 14 0v-1" /><path d="M12 18v4" /></svg>
-      </button>
-      <button v-if="sttBridge" class="voice-mode-btn" :class="{ on: voiceChat }" :aria-pressed="voiceChat" :title="voiceChat ? '语音对话中：说完自动发送，回复自动朗读。再点一次退出' : '开启语音对话：说完自动发送、回复自动朗读'" aria-label="语音对话模式" @click="toggleVoiceChat">◈</button>
-      <span v-if="sttHint" class="stt-hint">{{ sttHint }}</span>
       <textarea v-model="input" rows="1" :aria-label="'给' + (personaName || '助手') + '的消息'" :placeholder="'和' + (personaName || '助手') + '说点什么…（Enter 发送，Shift+Enter 换行）'" @keydown.enter.exact="onEnterKey"></textarea>
       <button v-if="streaming" class="btn stop" aria-label="停止生成" @click="emit('stop')">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
@@ -117,15 +106,6 @@ function onFileChange(event: Event): void {
 }
 .icon-btn:hover { background: var(--brand-soft); color: var(--text-brand); }
 .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-.mic-btn.recording { color: var(--text-brand); background: var(--brand-soft); }
-.mic-btn.recording svg { animation: micPulse 1.4s ease-in-out infinite; }
-.voice-mode-btn {
-  width: 28px; height: 36px; flex-shrink: 0; cursor: pointer; font-size: var(--font-sm);
-  border: 1px solid transparent; border-radius: var(--radius-sm); background: none; color: var(--text-muted);
-}
-.voice-mode-btn:hover { color: var(--text-brand); background: var(--brand-soft); }
-.voice-mode-btn.on { color: var(--text-brand); border-color: var(--ring-focus); background: var(--brand-soft); }
-.stt-hint { font-size: var(--font-xs); color: var(--text-muted); max-width: 160px; align-self: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 textarea {
   flex: 1; min-width: 0; background: transparent; border: none; outline: none; resize: none;
   padding: var(--space-2) 6px; color: var(--text-primary); font: inherit;
@@ -147,7 +127,7 @@ textarea::placeholder { color: var(--text-muted); }
 .foot-status { display: inline-flex; align-items: center; gap: 5px; font-size: var(--font-xs); color: var(--text-muted); }
 .foot-status .dot { width: 7px; height: 7px; border-radius: var(--radius-full); background-color: var(--brand-solid); }
 .foot-status.live { color: var(--text-brand); }
-.foot-status.live .dot { animation: micPulse 1.2s ease-in-out infinite; }
+.foot-status.live .dot { animation: dotPulse 1.2s ease-in-out infinite; }
 .shortcuts {
   position: absolute; left: var(--space-5); right: var(--space-5); bottom: calc(100% - 6px); z-index: var(--z-popover);
   border-radius: var(--radius-md); padding: var(--space-3); box-shadow: var(--shadow-glass-lg);
@@ -172,7 +152,7 @@ textarea::placeholder { color: var(--text-muted); }
 .privacy-toggle:hover { color: var(--text-secondary); border-color: var(--border-subtle); }
 .privacy-toggle.active { color: var(--text-brand); border-color: var(--ring-focus); background: var(--brand-soft); }
 .privacy-toggle:disabled { opacity: 0.55; cursor: default; }
-@keyframes micPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@keyframes dotPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 @keyframes islandIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @media (max-width: 768px) {
   .inputbar { padding: var(--space-2) 10px 10px; }
@@ -181,7 +161,7 @@ textarea::placeholder { color: var(--text-muted); }
   .shortcuts { left: 10px; right: 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .mic-btn.recording svg, .foot-status.live .dot, .shortcuts { animation: none; }
+  .foot-status.live .dot, .shortcuts { animation: none; }
   .icon-btn, .send, .sc-item, .input-box { transition: none; }
 }
 </style>

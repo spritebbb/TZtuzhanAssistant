@@ -75,7 +75,7 @@ const showStreamRow = computed(() => (
         :group-pos="groupPos[index] || 'single'"
         :is-streaming-last="streaming && index === lastIndex"
         :tool-status="streaming && index === lastIndex ? toolStatus : ''"
-        :tts-key="`${message.ts}:${index}`"
+        :panel-key="`${message.ts}:${index}`"
         :persona-name="personaName"
         :search-query="searchQuery"
         :is-match="isMatch(index)"

@@ -1911,50 +1911,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/tts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Api Tts
-         * @description 语音朗读。mood 缺省读当前人格心情（情绪声线）。
-         *
-         *     P3-03：local_tts_enabled 开且当前人格有启用声纹、能力协商成功 → GPT-SoVITS
-         *     （wav）；任何一步不满足 → 显式回退 edge-tts（mp3）。响应头 X-TTS-Provider
-         *     标明实际使用方。
-         */
-        get: operations["api_tts_api_tts_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/tts/provider": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Api Tts Provider
-         * @description 诊断：本地服务协商结果与当前人格声纹（无密钥无正文）。
-         */
-        get: operations["api_tts_provider_api_tts_provider_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/unlocks": {
         parameters: {
             query?: never;
@@ -4739,88 +4695,6 @@ export interface components {
         TruncatePayload: {
             /** Keep Count */
             keep_count: number;
-        };
-        /**
-         * TtsLocalCapabilities
-         * @description 本地 GPT-SoVITS 能力协商结果（无密钥无正文）。
-         */
-        TtsLocalCapabilities: {
-            /**
-             * Endpoint
-             * @default
-             */
-            endpoint: string;
-            /**
-             * Flag On
-             * @default false
-             */
-            flag_on: boolean;
-            /**
-             * Gpu
-             * @default false
-             */
-            gpu: boolean;
-            /**
-             * Negotiated
-             * @default false
-             */
-            negotiated: boolean;
-            /**
-             * Provider Version
-             * @default
-             */
-            provider_version: string;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
-         * TtsProviderResponse
-         * @description ``GET /api/tts/provider``：本地服务协商 + 声纹 + 回退方案。
-         */
-        TtsProviderResponse: {
-            /**
-             * Fallback
-             * @default edge-tts
-             */
-            fallback: string;
-            /**
-             * @default {
-             *       "endpoint": "",
-             *       "flag_on": false,
-             *       "gpu": false,
-             *       "negotiated": false,
-             *       "provider_version": ""
-             *     }
-             */
-            local: components["schemas"]["TtsLocalCapabilities"];
-            /**
-             * Ok
-             * @default true
-             */
-            ok: boolean;
-            voice_profile?: components["schemas"]["TtsVoiceProfile"] | null;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
-         * TtsVoiceProfile
-         * @description 当前人格的声纹摘要（profile_id 可能是 int 或 str，按存储原样透出）。
-         */
-        TtsVoiceProfile: {
-            /**
-             * Model Hash
-             * @default
-             */
-            model_hash: string;
-            /** Profile Id */
-            profile_id?: unknown;
-            /**
-             * Ref Lang
-             * @default
-             */
-            ref_lang: string;
-        } & {
-            [key: string]: unknown;
         };
         /** UnlockBody */
         UnlockBody: {
@@ -8056,57 +7930,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SituationResponse"];
-                };
-            };
-        };
-    };
-    api_tts_api_tts_get: {
-        parameters: {
-            query?: {
-                text?: string;
-                voice?: string;
-                mood?: number | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_tts_provider_api_tts_provider_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TtsProviderResponse"];
                 };
             };
         };

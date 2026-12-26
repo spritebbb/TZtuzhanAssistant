@@ -95,8 +95,6 @@ _CACHED_MODULE_PATHS: dict[str, tuple[tuple[str, str | None], ...]] = {
     "backend.tools.audit": (("_LOG_PATH", "tool_log.jsonl"),),
     "backend.tools.mcp_server": (("_PERSIST_PATH", "mcp_servers.json"),),
     "backend.api.images": (("_DATA_DIR", None),),
-    "backend.core.tts": (("_TTS_DIR", "tts_cache"),),
-    "backend.core.local_tts": (("_TTS_DIR", "tts_cache"),),
     # 维护循环把「三个库 + 生图 + 截图 + 备份」全固化成模块常量：漏掉哪一个，
     # 对应的维护动作就继续读写上一份目录（跨用例串数据，且备份/清理会删错地方）。
     "backend.maintenance.loop": (

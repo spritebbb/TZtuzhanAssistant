@@ -36,7 +36,7 @@ def main() -> None:
         # companion_atelier / corner_keepsakes / currency / watch）后实测 32 个工具，
         # 下限按实测值往下留一格——低于它就是「插件整片没加载上」。
         assert n >= 31, f"工具数应≥31: {n}"
-        # Phase 1 Slice 1.4：界面能力面随插件透出；Prune-1 后只剩桌面感知与本地语音
+        # Phase 1 Slice 1.4：界面能力面随插件透出；Prune-1 + Prune-Voice 后只剩桌面感知
         # 这一组能力面（companion_atelier / corner_keepsakes 两个插件已删）。
         caps = d.get("ui_capabilities")
         assert isinstance(caps, list) and caps, f"meta 应带 ui_capabilities: {caps}"

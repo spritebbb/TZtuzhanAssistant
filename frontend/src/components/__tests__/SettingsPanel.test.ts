@@ -39,11 +39,6 @@ vi.mock('../../api/backup', () => ({
   })),
   runBackupNow: vi.fn(async () => 'periodic-test-0001'),
 }))
-vi.mock('../../utils/tts', () => ({
-  getTtsAutoPlay: vi.fn(() => false),
-  setTtsAutoPlay: vi.fn(),
-  stopTts: vi.fn(),
-}))
 
 import SettingsPanel from '../SettingsPanel.vue'
 

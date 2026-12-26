@@ -17,7 +17,6 @@ import { getBackupStatus, runBackupNow, type BackupStatus } from '../api/backup'
 import { cleanupPlaintext, enableEncryption, getEncryptionStatus, type EncryptionStatus } from '../api/encryption'
 import { isImmersionMode, setImmersionMode } from '../utils/immersion'
 import { notify } from '../utils/notify'
-import { getTtsAutoPlay, setTtsAutoPlay, stopTts } from '../utils/tts'
 
 /** 设置表单：全部字段都是字符串（数字也按字符串编辑），布尔项单独标注 */
 export interface SettingsForm {
@@ -193,9 +192,7 @@ export interface SettingsState {
   toggleAlwaysOnTop: () => Promise<void>
   toggleLaunchAtLogin: () => Promise<void>
   onHotkeyChange: () => Promise<void>
-  /* 语音 / 沉浸 */
-  ttsAutoPlay: Ref<boolean>
-  onTtsAutoPlayChange: () => void
+  /* 沉浸 */
   immersionMode: Ref<boolean>
   onImmersionChange: () => void
   /* 桌面宠物（L10） */
@@ -254,7 +251,6 @@ export function useSettingsState(props: { show: boolean; personaName?: string })
       const d = await r.json()
       if (!r.ok || !d.ok) throw new Error(d.error || '保存失败')
       saveOk.value = true
-      setTtsAutoPlay(ttsAutoPlay.value)
       saveNote.value = '已保存并热重载。记忆/生图相关模型变更建议重启后端后生效。'
       setTimeout(() => { saveOk.value = false }, 2000)
       // 通知 ToolBar 等组件刷新工具开关状态（联网/天气/生图/识图等可能因配置变化）
@@ -419,16 +415,8 @@ export function useSettingsState(props: { show: boolean; personaName?: string })
     }
   }
 
-  /* ─────────── 语音 / 沉浸（即改即生效，不走保存按钮） ─────────── */
-  const ttsAutoPlay = ref(false)
+  /* ─────────── 沉浸（即改即生效，不走保存按钮） ─────────── */
   const immersionMode = ref(isImmersionMode())
-
-  function onTtsAutoPlayChange(): void {
-    // 立即持久化并立即生效：此前该偏好挂在「保存」按钮的全局配置 POST 之后，
-    // POST 失败或只切开关不点保存时，改动永远不会落盘（表现为「关不掉」）。
-    setTtsAutoPlay(ttsAutoPlay.value)
-    if (!ttsAutoPlay.value) stopTts()
-  }
 
   function onImmersionChange(): void {
     setImmersionMode(immersionMode.value)
@@ -445,7 +433,6 @@ export function useSettingsState(props: { show: boolean; personaName?: string })
 
   /* ─────────── 打开即加载 ─────────── */
   async function open(): Promise<void> {
-    ttsAutoPlay.value = getTtsAutoPlay()
     immersionMode.value = isImmersionMode()
     panelLoadError.value = ''
     // 首屏必看的三件事并发拉：配置 / 备份 / 加密状态互不依赖
@@ -475,7 +462,7 @@ export function useSettingsState(props: { show: boolean; personaName?: string })
     encStatus, encBusy, encMsg, encPassphrase, encRepeat, runEnableEncryption, runCleanup,
     desktopAvailable, alwaysOnTop, launchAtLogin, mainHotkey, hotkeyChoices, hotkeyNote,
     toggleAlwaysOnTop, toggleLaunchAtLogin, onHotkeyChange,
-    ttsAutoPlay, onTtsAutoPlayChange, immersionMode, onImmersionChange,
+    immersionMode, onImmersionChange,
     petAvailable, petOn, togglePet,
   }
 }

@@ -2,9 +2,9 @@
 """无代理直连（出网统一策略）：出网请求一律直连，不消费任何代理配置。
 
 背景（2026-09-27 实测）：本机环境常驻 https_proxy=http://127.0.0.1:10090 这类
-随代理软件开关而失效的变量——代理进程没开时 TTS/LLM/联网工具整批挂掉，故障
-表现随机（时好时坏）。菟菚的出网目标（微软 edge-tts、各 LLM 端点、hf-mirror
-镜像、GPT-SoVITS 本地服务）在用户网络下均可直连，故统一策略为：无视代理环境
+随代理软件开关而失效的变量——代理进程没开时 LLM/联网工具整批挂掉，故障
+表现随机（时好时坏）。菟菚的出网目标（各 LLM 端点、hf-mirror
+镜像等）在用户网络下均可直连，故统一策略为：无视代理环境
 变量与系统代理设置，永远直连。确需代理的场景走显式配置（如 LLM_PROXY 指向
 具体地址），不再从环境里捡。
 
@@ -15,8 +15,7 @@ core/config（全项目最早的共享 import）在模块级执行：
 - urllib/requests/huggingface_hub 每次请求时读环境变量，Windows 上没有环境
   变量时还会回退读系统代理（注册表）——除清环境变量外，再设 NO_PROXY=* 让
   requests 系按「所有主机绕过代理」处理，并给 urllib 装空 ProxyHandler 的
-  默认 opener 兜底；
-- edge-tts 走 aiohttp（默认不读环境变量），调用方的显式 proxy 参数已移除。
+  默认 opener 兜底。
 """
 from __future__ import annotations
 

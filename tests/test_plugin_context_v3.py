@@ -251,7 +251,7 @@ def test_default_disabled_is_system_only(isolated_data_dir) -> None:
         assert gone not in loaded, f"{gone} 已随 Prune-1 物理删除，不该出现在加载清单: {loaded}"
         assert loader.plugin_states().get(gone) is None, f"{gone} 不该有插件状态"
 
-    # 保留的插件照常加载，能力面只剩桌面感知/语音这一组
+    # 保留的插件照常加载，能力面只剩桌面感知这一组
     assert "desktop_sensory_voice" in loaded, loader.plugin_states().get("desktop_sensory_voice")
     assert loader.is_plugin_enabled("desktop_sensory_voice")
     assert loader.has_capability("desktop_sensory_voice") is True
@@ -317,7 +317,7 @@ def test_api_exposes_ui_capabilities_dynamically(isolated_data_dir) -> None:
         caps = client.get("/api/meta").json()["ui_capabilities"]
         assert isinstance(caps, list) and caps, f"/api/meta 应带 ui_capabilities: {caps}"
         assert caps == sorted(set(caps)), f"能力清单应去重且有序: {caps}"
-        assert {"desktop_awareness", "desktop_sensory_voice", "local_tts"} <= set(caps)
+        assert {"desktop_awareness", "desktop_sensory_voice"} <= set(caps)
         # Prune-1 下线的能力面不得再出现
         assert not ({"tavern", "tavern_bridge", "world_feeds", "news_digest",
                      "companion_atelier", "corner_keepsakes",
@@ -328,7 +328,7 @@ def test_api_exposes_ui_capabilities_dynamically(isolated_data_dir) -> None:
         assert data["ui_capabilities"] == caps, "两个端点的能力清单必须同源"
         per_plugin = {p["name"]: p["ui_capabilities"] for p in data["plugins"]}
         assert per_plugin["desktop_sensory_voice"] == [
-            "desktop_awareness", "desktop_sensory_voice", "local_tts"]
+            "desktop_awareness", "desktop_sensory_voice"]
 
         # 启用默认禁用的 system → 该插件（无界面能力）可查，清单不变
         assert loader.enable_plugin("system"), \

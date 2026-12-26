@@ -434,11 +434,6 @@ async def maintenance_loop() -> None:
                     backup_due, _BACKUPS, now=now, interval_sec=BACKUP_INTERVAL
                 ):
                     await asyncio.to_thread(backup)
-                try:
-                    from ..core.tts import clean_cache_async
-                    await clean_cache_async()
-                except Exception as e:
-                    logger.warning(f"[维护] TTS 缓存清理异常: {e}")
                 await asyncio.to_thread(clean_old_long_memory)
                 await asyncio.to_thread(rotate_audit_log)
                 next_ckpt = now + CHECKPOINT_INTERVAL

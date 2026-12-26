@@ -1,15 +1,13 @@
 <script setup lang="ts">
-// Phase 3 · Slice 3.3 —— 气泡底部操作条（时间 / 不留痕标记 / 溯源开关 / 朗读 / 复制 / 整轮反馈）
-// 从 MessageBubble 抽出的原因：668 行的巨石里这一条占了大半，且状态（朗读态、复制态、
+// Phase 3 · Slice 3.3 —— 气泡底部操作条（时间 / 不留痕标记 / 溯源开关 / 复制 / 整轮反馈）
+// 从 MessageBubble 抽出的原因：668 行的巨石里这一条占了大半，且状态（复制态、
 // 反馈态）与气泡正文完全无关，独立后各自可读可测。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 
-import { TTS_STATE_EVENT, playTts, stopTts, type TtsState, type TtsStatus } from '../../utils/tts'
 import type { Message } from '../../api/sessions'
 
 const props = defineProps<{
   message: Message
-  ttsKey: string
   isStreamingLast: boolean
   whyOpen: boolean
   whySummary: string
@@ -23,7 +21,6 @@ const emit = defineEmits<{
 
 const copied = ref(false)
 const copyFailed = ref(false)
-const ttsStatus = ref<TtsStatus>('idle')
 const feedbackSent = ref(false)
 const feedbackBusy = ref(false)
 const feedbackFailed = ref(false)
@@ -43,16 +40,6 @@ function formatTime(ts: number): string {
   return d.toDateString() === new Date().toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`
 }
 
-function onTtsState(event: Event): void {
-  const state = (event as CustomEvent<TtsState>).detail
-  if (!state) return
-  if (state.key === props.ttsKey) ttsStatus.value = state.status
-  else if (state.status === 'loading' || state.status === 'playing') ttsStatus.value = 'idle'
-}
-function toggleSpeech(): void {
-  if (ttsStatus.value === 'loading' || ttsStatus.value === 'playing') stopTts()
-  else void playTts(props.message.content, props.ttsKey)
-}
 async function copyText(text: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text)
@@ -80,9 +67,6 @@ async function markBadReply(): Promise<void> {
     feedbackBusy.value = false
   }
 }
-
-onMounted(() => window.addEventListener(TTS_STATE_EVENT, onTtsState))
-onBeforeUnmount(() => window.removeEventListener(TTS_STATE_EVENT, onTtsState))
 </script>
 
 <template>
@@ -90,10 +74,6 @@ onBeforeUnmount(() => window.removeEventListener(TTS_STATE_EVENT, onTtsState))
     <span class="time">{{ formatTime(message.ts) }}</span>
     <span v-if="message.ephemeral" class="ephemeral-mark" title="刷新后消失，不进入记忆或关系状态">不留痕</span>
     <button v-if="canExplain" class="whybtn" :class="{ active: whyOpen }" :aria-expanded="whyOpen" :aria-controls="whyPanelId" :title="whySummary" @click="emit('toggle-why')">{{ whySummary }}</button>
-    <button v-if="canCopy" class="ttsbtn" :class="{ active: ttsStatus === 'playing', loading: ttsStatus === 'loading', error: ttsStatus === 'error' }" :title="ttsStatus === 'playing' ? '停止朗读' : ttsStatus === 'error' ? '朗读失败，点击重试' : '朗读'" :aria-label="ttsStatus === 'playing' ? '停止朗读' : '朗读这条消息'" @click="toggleSpeech">
-      <svg v-if="ttsStatus === 'playing'" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
-      <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M18 6a8.5 8.5 0 0 1 0 12" /></svg>
-    </button>
     <button v-if="canCopy" class="copybtn" :class="{ ok: copied, fail: copyFailed }" :title="copyFailed ? '复制失败：浏览器未授权剪贴板' : '复制'" :aria-label="copied ? '已复制这条消息' : copyFailed ? '复制失败' : '复制这条消息'" @click="copyText(message.content)">
       <svg v-if="!copied" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
       <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
@@ -116,15 +96,14 @@ onBeforeUnmount(() => window.removeEventListener(TTS_STATE_EVENT, onTtsState))
   padding: 1px 6px; border: 1px solid var(--ring-focus); border-radius: var(--radius-full);
   color: var(--text-brand); background-color: var(--brand-soft); font-size: var(--font-xs);
 }
-.copybtn, .ttsbtn, .fbbtn {
+.copybtn, .fbbtn {
   display: flex; align-items: center; background: none; border: none; color: var(--text-muted);
   cursor: pointer; padding: 1px 4px; border-radius: var(--radius-xs);
   transition: color 150ms var(--ease-out-expo), background-color 150ms var(--ease-out-expo);
 }
-.copybtn:hover, .ttsbtn:hover, .fbbtn:hover:not(.sent) { color: var(--text-brand); background-color: var(--brand-soft); }
-.ttsbtn.active, .copybtn.ok { color: var(--text-brand); background-color: var(--brand-soft); }
-.ttsbtn.loading { color: var(--text-brand); animation: dotPulse 0.9s ease-in-out infinite; }
-.ttsbtn.error, .copybtn.fail, .fbbtn.fail { color: var(--status-danger); }
+.copybtn:hover, .fbbtn:hover:not(.sent) { color: var(--text-brand); background-color: var(--brand-soft); }
+.copybtn.ok { color: var(--text-brand); background-color: var(--brand-soft); }
+.copybtn.fail, .fbbtn.fail { color: var(--status-danger); }
 .fbbtn.sent { color: var(--text-muted); cursor: default; }
 .whybtn {
   border: none; background: none; color: var(--text-muted); cursor: pointer; padding: 1px 5px;
@@ -132,9 +111,7 @@ onBeforeUnmount(() => window.removeEventListener(TTS_STATE_EVENT, onTtsState))
   max-width: min(360px, 62vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .whybtn:hover, .whybtn.active { color: var(--text-brand); background-color: var(--brand-soft); }
-@keyframes dotPulse { 50% { opacity: 0.42; } }
 @media (prefers-reduced-motion: reduce) {
-  .ttsbtn.loading { animation: none; }
   .meta { transition: none; }
 }
 </style>

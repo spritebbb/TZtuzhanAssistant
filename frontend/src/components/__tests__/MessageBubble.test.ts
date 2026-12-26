@@ -34,7 +34,7 @@ describe('MessageBubble 记忆生命周期露出（G01/F07）', () => {
       props: {
         message: botMessage(baseExplanation([{ kind: '长期事实', text: '用户喜欢猫' }])),
         isStreamingLast: false,
-        ttsKey: 'summary-1',
+        panelKey: 'summary-1',
       },
     })
     const toggle = wrapper.get('.whybtn')
@@ -71,7 +71,7 @@ describe('MessageBubble 记忆生命周期露出（G01/F07）', () => {
           },
         ])),
         isStreamingLast: false,
-        ttsKey: 'k1',
+        panelKey: 'k1',
       },
     })
     await wrapper.get('.whybtn').trigger('click')
@@ -86,7 +86,7 @@ describe('MessageBubble 记忆生命周期露出（G01/F07）', () => {
       props: {
         message: botMessage(baseExplanation([{ kind: '长期事实', text: '用户喜欢猫' }])),
         isStreamingLast: false,
-        ttsKey: 'k2',
+        panelKey: 'k2',
       },
     })
     await legacy.get('.whybtn').trigger('click')
@@ -113,7 +113,7 @@ describe('MessageBubble 记忆生命周期露出（G01/F07）', () => {
           },
         ])),
         isStreamingLast: false,
-        ttsKey: 'k3',
+        panelKey: 'k3',
       },
     })
     await dated.get('.whybtn').trigger('click')
@@ -135,7 +135,7 @@ describe('MessageBubble 记忆生命周期操作（F07）', () => {
       },
     ]))
     const wrapper = mount(MessageBubble, {
-      props: { message, isStreamingLast: false, ttsKey: 'k7' },
+      props: { message, isStreamingLast: false, panelKey: 'k7' },
     })
     await wrapper.get('.whybtn').trigger('click')
     await wrapper.get('.lc-btn').trigger('click')
@@ -156,7 +156,7 @@ describe('MessageBubble 整轮反馈按钮（38项#32）', () => {
       props: {
         message: { role: 'bot', content: '这样处理试试', ts: 1757300000 },
         isStreamingLast: false,
-        ttsKey: 'fb-1',
+        panelKey: 'fb-1',
       },
     })
     const btn = wrapper.get('.fbbtn')
@@ -177,7 +177,7 @@ describe('MessageBubble 整轮反馈按钮（38项#32）', () => {
       props: {
         message: { role: 'bot', content: '不留痕回复', ephemeral: true, ts: 1757300000 },
         isStreamingLast: false,
-        ttsKey: 'fb-2',
+        panelKey: 'fb-2',
       },
     })
     expect(ephemeral.find('.fbbtn').exists()).toBe(false)
@@ -185,7 +185,7 @@ describe('MessageBubble 整轮反馈按钮（38项#32）', () => {
       props: {
         message: { role: 'bot', content: '正在写', ts: 1757300000 },
         isStreamingLast: true,
-        ttsKey: 'fb-3',
+        panelKey: 'fb-3',
       },
     })
     expect(streaming.find('.fbbtn').exists()).toBe(false)

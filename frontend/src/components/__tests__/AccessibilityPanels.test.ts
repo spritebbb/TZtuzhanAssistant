@@ -7,9 +7,6 @@ import SettingsPanel from '../SettingsPanel.vue'
 vi.mock('../../api', () => ({
   apiFetch: vi.fn(async () => ({ ok: true, json: async () => ({ ok: true }) })),
 }))
-vi.mock('../../utils/tts', () => ({
-  getTtsAutoPlay: vi.fn(() => false), setTtsAutoPlay: vi.fn(), stopTts: vi.fn(),
-}))
 
 afterEach(() => { document.body.innerHTML = '' })
 

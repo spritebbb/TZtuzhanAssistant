@@ -6,7 +6,6 @@ import { fileURLToPath } from 'url'
 import http from 'http'
 
 import { createPetWindowManager, type PetWindowManager } from './petWindow'
-import { SttHost } from './stt'
 
 // ESM 模式没有 __dirname，用 import.meta.url 推导（指向 dist-electron/ 或 electron/ 源码目录）
 const _dirname = dirname(fileURLToPath(import.meta.url))
@@ -638,31 +637,10 @@ if (!app.requestSingleInstanceLock()) {
   })
 }
 
-/** L09/L10 桌面能力接线：本地 STT worker 宿主 + 桌面宠物窗口管理器。 */
-let sttHost: SttHost | null = null
+/** L10 桌面能力接线：桌面宠物窗口管理器。 */
 let petManager: PetWindowManager | null = null
 
 function attachDesktopExtras(): void {
-  const rootDir = process.env.NODE_ENV === 'production' && _dirname.includes('resources')
-    ? resolve(_dirname, '../../')          // 打包版：resources/app.asar → 项目根
-    : resolve(_dirname, '../../')          // 开发版：dist-electron → 项目根
-  // 与 170/335 行同口径：node_modules electron（含 vite preview / electron . 直跑）都是
-  // dev 布局；只有 electron-builder 打包后才是 backend/.venv。用 VITE_DEV_SERVER_URL
-  // 判定会把「直接跑 dist 的窗口」误判成打包版，STT worker 退到 PATH python stub。
-  const isDev = !app.isPackaged
-
-  // L09：本地 STT worker（python 解释器复用后端启动器的探测链）
-  sttHost = new SttHost({
-    pythonExe: () => {
-      const launcher = resolveBackendLauncher(rootDir, isDev)
-      return launcher?.exe ?? 'python'
-    },
-    backendRoot: () => rootDir,
-    modelsDir: () => join(rootDir, 'data', 'local_stt_models'),
-    getWindow: () => mainWindow,
-  })
-  sttHost.attach()
-
   // L10：桌面宠物（前台全屏探测走后端 /api/desktop/fullscreen；失效时保守隐藏）
   const prefsFile = () => join(app.getPath('userData'), 'pet-prefs.json')
   const loadPrefs = () => {
@@ -702,7 +680,6 @@ function attachDesktopExtras(): void {
 app.on('before-quit', () => {
   isQuitting = true
   globalShortcut.unregisterAll()  // NP-10：退出时释放全局热键
-  sttHost?.dispose()      // L09：终止本地转写 worker
   petManager?.close()     // L10：宠物窗口立即关闭并释放全部订阅/定时器
   // 先归档当前会话，等归档请求结束后再停后端，避免杀进程过早导致归档丢失。
   // 若托盘退出已归档过（archiveDone），则直接停后端。

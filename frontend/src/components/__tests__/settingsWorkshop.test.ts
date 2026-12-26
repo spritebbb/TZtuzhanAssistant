@@ -23,11 +23,6 @@ vi.mock('../../api/backup', () => ({
   getBackupStatus: vi.fn(async () => ({ ok: true, has_backup: true, age_days: 0.2, verify: 'pass', file_count: 3 })),
   runBackupNow: vi.fn(async () => 'now'),
 }))
-vi.mock('../../utils/tts', () => ({
-  getTtsAutoPlay: vi.fn(() => false),
-  setTtsAutoPlay: vi.fn(),
-  stopTts: vi.fn(),
-}))
 
 import SettingsPanel from '../SettingsPanel.vue'
 import { useShellStore } from '../../stores/shell'

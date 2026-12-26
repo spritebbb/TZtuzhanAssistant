@@ -8,7 +8,6 @@ uvicorn>=0.29.0
 ddgs>=9.0.0
 Pillow>=10.0.0
 python-multipart>=0.0.9
-edge-tts>=7.2.0
 # P3-04：自带 SQLCipher 的 Python 绑定；真实数据库迁移仍由显式状态机控制。
 sqlcipher3==0.6.2
 # P3-04 C：HKDF 分域派生 + AES-GCM 分块文件容器。

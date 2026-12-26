@@ -35,7 +35,6 @@ from .api import (
     sessions,
     shared_resources,
     situation,
-    tts,
     unlocks,
     usage,
     user_reset,
@@ -267,7 +266,6 @@ def create_app() -> FastAPI:
     app.include_router(config_api.router)
     app.include_router(greeting.router)
     app.include_router(initiative.router)
-    app.include_router(tts.router)
     app.include_router(user_reset.router)
     app.include_router(mcp_servers.router)
     app.include_router(mcp_server.router)

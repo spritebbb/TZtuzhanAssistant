@@ -19,13 +19,6 @@ vi.mock('../../api', () => ({
   getApiUrl: (p: string) => p,
   apiFetch: vi.fn(async () => ({ json: async () => ({}) })),
 }))
-vi.mock('../../utils/tts', () => ({
-  TTS_STATE_EVENT: 'tztuzhan:tts-state',
-  autoPlayTts: vi.fn(),
-  playTts: vi.fn(),
-  stopTts: vi.fn(),
-}))
-
 import { streamChat, uploadVision } from '../../api/chat'
 import ChatInput from '../ChatInput.vue'
 import ChatView from '../ChatView.vue'

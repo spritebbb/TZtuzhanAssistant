@@ -23,7 +23,8 @@ const props = withDefaults(defineProps<{
   isMatch?: boolean
   isActiveMatch?: boolean
   toolStatus?: string
-  ttsKey: string
+  /** 溯源面板 id 的稳定前缀（列表按 ts+序号生成，保证 aria-controls 唯一） */
+  panelKey: string
   personaName?: string
   /** 同轮拆行组内的位置：single/lead 露角色名与 3.5px 边条，middle/tail 用 2px 弱边条 */
   groupPos?: GroupPos
@@ -57,7 +58,7 @@ const isBot = computed(() => props.message.role === 'bot')
 const showName = computed(() => isBot.value && (props.groupPos === 'single' || props.groupPos === 'lead'))
 const showStreamCursor = computed(() => isBot.value && !props.message.content && props.isStreamingLast)
 const imgSrc = computed(() => (props.message.image ? resolveImageSrc(props.message.image) : ''))
-const whyPanelId = computed(() => `why-${props.ttsKey.replace(/[^A-Za-z0-9_-]/g, '-')}`)
+const whyPanelId = computed(() => `why-${props.panelKey.replace(/[^A-Za-z0-9_-]/g, '-')}`)
 const whySummary = computed(() => {
   const explanation = props.message.explanation
   if (!explanation) return '原因与来源'
@@ -87,7 +88,6 @@ const whySummary = computed(() => {
       </button>
       <MessageActions
         :message="message"
-        :tts-key="ttsKey"
         :is-streaming-last="isStreamingLast"
         :why-open="whyOpen"
         :why-summary="whySummary"

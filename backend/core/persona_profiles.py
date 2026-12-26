@@ -300,10 +300,6 @@ def activate(profile_id: str) -> dict:
     return profile
 
 
-def active_voice() -> str:
-    return str(active_profile().get("voice") or DEFAULT_VOICE)
-
-
 def active_name() -> str:
     return str(active_profile().get("name") or "助手")
 

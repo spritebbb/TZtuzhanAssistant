@@ -21,7 +21,6 @@ import {
 } from '../api/sessions'
 import type { PendingRequest } from '../components/ConfirmPanel.vue'
 import { splitBotText, splitMessageForDisplay } from '../utils/botSplit'
-import { autoPlayTts, stopTts } from '../utils/tts'
 import { refreshVisualState } from '../state/visualState'
 import { hasAppPinia } from '../stores/piniaGuard'
 
@@ -82,7 +81,6 @@ export interface ChatSession {
   isGenerating: ComputedRef<boolean>
   showArchiveHint: ComputedRef<boolean>
   matchSummary: ComputedRef<string>
-  ttsKey: (message: Message, index: number) => string
   loadMessages: (id: string | null) => Promise<void>
   send: () => Promise<void>
   stop: () => void
@@ -151,10 +149,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
   let initiativeSource: EventSource | null = null
   // busy/streaming 期间收到的主动消息暂存，流结束后补插（避免静默丢失展示）
   let pendingProactive: ProactiveMessage[] = []
-
-  function ttsKey(message: Message, index: number): string {
-    return `${message.ts}:${index}`
-  }
 
   const groupPositions = computed(() => computeMessageGroupPositions(messages.value))
 
@@ -394,7 +388,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
           rebuildGroup(done)
           currentStream.value = done
           streaming.value = false
-          autoPlayTts(done, ttsKey(b, messages.value.length - 1))
           scrollToBottom()
         },
         onError: (err) => {
@@ -608,7 +601,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
           }
           rebuildGroup(done)
           streaming.value = false
-          autoPlayTts(done, ttsKey(b, messages.value.length - 1))
           scrollToBottom()
         },
         onError: (err) => {
@@ -658,7 +650,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
       if (seq !== loadSeq || busy.value || streaming.value) return
       const message: Message = { role: 'bot', content: d.greeting, ts: Date.now() / 1000 }
       messages.value.push(...splitMessageForDisplay(message))
-      autoPlayTts(message.content, ttsKey(messages.value[messages.value.length - 1], messages.value.length - 1))
       scrollToBottom()
     } catch {
       // 问候失败不影响主流程（不是用户操作失败，不占错误提示位）
@@ -716,7 +707,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
       role: 'bot', content: message.text, image: message.image ?? null, ts: Date.now() / 1000,
     }
     messages.value.push(...splitMessageForDisplay(botMessage))
-    autoPlayTts(botMessage.content, ttsKey(messages.value[messages.value.length - 1], messages.value.length - 1))
     scrollToBottom()
     // 桌面通知：页面隐藏时 SSE 会先消费消息，主进程轮询再取时就已空 → 通知丢失。
     // 这里主动请求一次系统通知，主进程 notify 里按 lastNotifiedText 去重，不会双弹。
@@ -797,7 +787,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
   }
 
   function dispose(): void {
-    stopTts()
     stopInitiativeStream()
     unsubscribeInitiativeIpc?.()
     unsubscribeInitiativeIpc = undefined
@@ -828,7 +817,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
     isGenerating,
     showArchiveHint,
     matchSummary,
-    ttsKey,
     loadMessages,
     send,
     stop,

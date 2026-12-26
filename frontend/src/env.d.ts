@@ -19,14 +19,6 @@ interface Window {
     getMainHotkey: () => Promise<string>
     getHotkeyChoices: () => Promise<string[]>
   }
-  /** L09 本地语音输入桥（仅桌面版注入；PWA 里为 undefined，按钮应禁用） */
-  tuzhanStt?: {
-    start: (opts: { language: string; modelRef: string }) => Promise<{ ok: boolean; error?: string }>
-    pushAudio: (chunk: Uint8Array) => void
-    stop: () => Promise<{ ok: boolean }>
-    cancel: () => Promise<{ ok: boolean }>
-    onEvent: (cb: (ev: { op: string; request_id?: string; text?: string; code?: string; message?: string }) => void) => (() => void)
-  }
   /** L10 桌面宠物桥（宠物窗口与主窗口设置页共用；PWA 里为 undefined） */
   tuzhanPet?: {
     drag: (delta: { dx: number; dy: number }) => void

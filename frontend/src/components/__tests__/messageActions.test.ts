@@ -30,12 +30,6 @@ vi.mock('../../api', () => ({
   getApiUrl: (p: string) => p,
   apiFetch: vi.fn(async () => ({ json: async () => ({}) })),
 }))
-vi.mock('../../utils/tts', () => ({
-  TTS_STATE_EVENT: 'tztuzhan:tts-state',
-  autoPlayTts: vi.fn(),
-  playTts: vi.fn(),
-  stopTts: vi.fn(),
-}))
 
 import ChatView from '../ChatView.vue'
 import type { Message } from '../../api/sessions'

@@ -278,7 +278,7 @@ class GenerationRunner:
         else:
             reply = "嗯……刚才那句没整理好，我重新听你说。"
 
-        # 最终候选用于对齐已显示正文；之后的持久化、TTS/解释等都消费同一个 reply。
+        # 最终候选用于对齐已显示正文；之后的持久化、解释等都消费同一个 reply。
         if turn.hygiene_stream is not None:
             await turn.hygiene_stream.finish(reply)
         return reply, rewrite_used

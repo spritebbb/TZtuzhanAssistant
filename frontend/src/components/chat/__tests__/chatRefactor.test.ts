@@ -78,7 +78,7 @@ describe('MessageBubble 按 groupPos 分组渲染', () => {
       props: {
         message: botMessage('升级完我哪里不一样了'),
         isStreamingLast: false,
-        ttsKey: `gp-${groupPos}`,
+        panelKey: `gp-${groupPos}`,
         personaName: '菟菚',
         groupPos,
       },
@@ -115,7 +115,7 @@ describe('MessageBubble 按 groupPos 分组渲染', () => {
 
   it('操作条是子组件根节点，父级 hover 规则真的能命中它（两个 scope id 同时在场）', () => {
     const wrapper = mount(MessageBubble, {
-      props: { message: botMessage('嗯'), isStreamingLast: false, ttsKey: 'scope-1', personaName: '菟菚' },
+      props: { message: botMessage('嗯'), isStreamingLast: false, panelKey: 'scope-1', personaName: '菟菚' },
     })
     // 气泡组件与操作条组件的 data-v-* 各一份：`.msg:hover .meta` 这类父级 scoped 选择器才成立
     const scopes = wrapper.get('.meta').element.getAttributeNames().filter(name => name.startsWith('data-v-'))

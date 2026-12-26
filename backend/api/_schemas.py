@@ -528,7 +528,7 @@ class ResetResponse(ApiBase):
 # ==========================================================================
 # Phase 2 Slice 2.2：Batch B（Prune-1 精简后的实际覆盖范围）
 # 覆盖 health / usage / lock / config / vision / encryption / backup / audit /
-# desktop / knowledge / shared / agent / mcp / plugins / tts。补完这些之后
+# desktop / knowledge / shared / agent / mcp / plugins。补完这些之后
 # ``/api/*`` 的每个 JSON 操作都有显式 ``$ref`` 或带类型信息的数组 schema
 # （``tests/arch/test_openapi_contract.py`` 会把这条底线钉死）。
 # 与 Batch A 完全同一套纪律：只声明**确定存在**的键；形状不定或仅部分分支
@@ -1062,36 +1062,6 @@ class PluginSourceResponse(ApiBase):
     source: str = ""
 
 
-# tts.py
-
-
-class TtsLocalCapabilities(ApiBase):
-    """本地 GPT-SoVITS 能力协商结果（无密钥无正文）。"""
-
-    flag_on: bool = False
-    negotiated: bool = False
-    provider_version: str = ""
-    gpu: bool = False
-    endpoint: str = ""
-
-
-class TtsVoiceProfile(ApiBase):
-    """当前人格的声纹摘要（profile_id 可能是 int 或 str，按存储原样透出）。"""
-
-    profile_id: Any = None
-    model_hash: str = ""
-    ref_lang: str = ""
-
-
-class TtsProviderResponse(ApiBase):
-    """``GET /api/tts/provider``：本地服务协商 + 声纹 + 回退方案。"""
-
-    ok: bool = True
-    local: TtsLocalCapabilities = TtsLocalCapabilities()
-    voice_profile: TtsVoiceProfile | None = None
-    fallback: str = "edge-tts"
-
-
 __all__ = [
     "ApiBase",
     "OkResponse",
@@ -1137,9 +1107,6 @@ __all__ = [
     "SharedResourceRevokeResponse",
     "TavernSessionInfo",
     "TelemetryTraceItem",
-    "TtsLocalCapabilities",
-    "TtsProviderResponse",
-    "TtsVoiceProfile",
     "UsageChannel",
     "UsageCounter",
     "UsagePrices",
