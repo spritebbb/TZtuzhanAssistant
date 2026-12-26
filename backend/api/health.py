@@ -9,6 +9,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from ..maintenance.loop import health
+from ._schemas import HealthResponse, HealthShutdownResponse
 
 router = APIRouter(prefix="/api", tags=["health"])
 
@@ -17,12 +18,12 @@ router = APIRouter(prefix="/api", tags=["health"])
 _shutdown_tasks: set[asyncio.Task] = set()
 
 
-@router.get("/health")
+@router.get("/health", response_model=HealthResponse)
 async def api_health() -> JSONResponse:
     return JSONResponse(health())
 
 
-@router.post("/health/shutdown")
+@router.post("/health/shutdown", response_model=HealthShutdownResponse)
 async def api_shutdown() -> JSONResponse:
     """优雅关闭：checkpoint + 备份后退出。
 

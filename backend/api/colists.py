@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from ..core import colists
 from ..core.activities import ActivityError
 from ..core.persona_profiles import active_user_id
+from ._schemas import CoListDetailResponse, CoListListResponse
 
 router = APIRouter(prefix="/api/lists", tags=["lists"])
 
@@ -30,13 +31,13 @@ def _error(exc: ActivityError, status_code: int = 400) -> JSONResponse:
     return JSONResponse({"ok": False, "error": str(exc)}, status_code=status_code)
 
 
-@router.get("")
+@router.get("", response_model=CoListListResponse)
 async def api_list_lists():
     rows = await asyncio.to_thread(colists.list_lists, active_user_id())
     return {"ok": True, "lists": rows}
 
 
-@router.get("/{activity_id}")
+@router.get("/{activity_id}", response_model=CoListDetailResponse)
 async def api_get_list(activity_id: int):
     row = await asyncio.to_thread(colists.get_list, active_user_id(), activity_id)
     if row is None:
@@ -44,7 +45,7 @@ async def api_get_list(activity_id: int):
     return {"ok": True, "list": row}
 
 
-@router.post("")
+@router.post("", response_model=CoListDetailResponse)
 async def api_start_list(body: StartListBody):
     try:
         row = await asyncio.to_thread(
@@ -55,7 +56,7 @@ async def api_start_list(body: StartListBody):
     return {"ok": True, "list": row}
 
 
-@router.post("/{activity_id}/items")
+@router.post("/{activity_id}/items", response_model=CoListDetailResponse)
 async def api_add_item(activity_id: int, body: ItemBody):
     try:
         row = await asyncio.to_thread(
@@ -72,7 +73,7 @@ async def api_add_item(activity_id: int, body: ItemBody):
     return {"ok": True, "list": row}
 
 
-@router.delete("/{activity_id}/items/{item_id}")
+@router.delete("/{activity_id}/items/{item_id}", response_model=CoListDetailResponse)
 async def api_remove_item(activity_id: int, item_id: int):
     try:
         row = await asyncio.to_thread(
@@ -91,22 +92,22 @@ async def _status_call(fn, activity_id: int):
     return {"ok": True, "list": row}
 
 
-@router.post("/{activity_id}/pause")
+@router.post("/{activity_id}/pause", response_model=CoListDetailResponse)
 async def api_pause_list(activity_id: int):
     return await _status_call(colists.pause_list, activity_id)
 
 
-@router.post("/{activity_id}/resume")
+@router.post("/{activity_id}/resume", response_model=CoListDetailResponse)
 async def api_resume_list(activity_id: int):
     return await _status_call(colists.resume_list, activity_id)
 
 
-@router.post("/{activity_id}/cancel")
+@router.post("/{activity_id}/cancel", response_model=CoListDetailResponse)
 async def api_cancel_list(activity_id: int):
     return await _status_call(colists.cancel_list, activity_id)
 
 
-@router.post("/{activity_id}/complete")
+@router.post("/{activity_id}/complete", response_model=CoListDetailResponse)
 async def api_complete_list(activity_id: int):
     try:
         row = await asyncio.to_thread(colists.complete_list, active_user_id(), activity_id)
@@ -115,7 +116,7 @@ async def api_complete_list(activity_id: int):
     return {"ok": True, "list": row}
 
 
-@router.get("/{activity_id}/export")
+@router.get("/{activity_id}/export", response_class=Response, response_model=None)
 async def api_export_list(activity_id: int, format: str = Query("md", pattern="^md$")):
     try:
         detail = await asyncio.to_thread(colists.get_list, active_user_id(), activity_id)

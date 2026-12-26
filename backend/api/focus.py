@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from ..core import focus
 from ..core.activities import ActivityError
 from ..core.config import config
+from ._schemas import FocusCurrentResponse, FocusListResponse, FocusSessionResponse
 
 router = APIRouter(prefix="/api/focus", tags=["focus"])
 
@@ -43,7 +44,7 @@ def _schedule_wrapup(background: BackgroundTasks, user_id: str, detail: dict) ->
         background.add_task(focus.maybe_send_wrapup, user_id, int(detail["id"]))
 
 
-@router.post("")
+@router.post("", response_model=FocusSessionResponse)
 async def api_start_focus(body: StartFocusBody, background: BackgroundTasks):
     if not config.focus_enabled:
         return _disabled()
@@ -55,13 +56,13 @@ async def api_start_focus(body: StartFocusBody, background: BackgroundTasks):
     return {"ok": True, "focus": detail}
 
 
-@router.get("")
+@router.get("", response_model=FocusListResponse)
 async def api_list_focus():
     rows = await asyncio.to_thread(focus.list_focus, _active_user_id())
     return {"ok": True, "sessions": rows}
 
 
-@router.get("/current")
+@router.get("/current", response_model=FocusCurrentResponse)
 async def api_current_focus(background: BackgroundTasks):
     """当前未结束的专注；自然到点的在此惰性结算，并按资格安排复盘。"""
     user_id = _active_user_id()
@@ -71,7 +72,7 @@ async def api_current_focus(background: BackgroundTasks):
     return {"ok": True, "focus": detail, "just_finished": just_finished}
 
 
-@router.post("/{activity_id}/pause")
+@router.post("/{activity_id}/pause", response_model=FocusSessionResponse)
 async def api_pause_focus(activity_id: int):
     try:
         detail = await asyncio.to_thread(focus.pause_focus, _active_user_id(), activity_id)
@@ -80,7 +81,7 @@ async def api_pause_focus(activity_id: int):
     return {"ok": True, "focus": detail}
 
 
-@router.post("/{activity_id}/resume")
+@router.post("/{activity_id}/resume", response_model=FocusSessionResponse)
 async def api_resume_focus(activity_id: int):
     try:
         detail = await asyncio.to_thread(focus.resume_focus, _active_user_id(), activity_id)
@@ -89,7 +90,7 @@ async def api_resume_focus(activity_id: int):
     return {"ok": True, "focus": detail}
 
 
-@router.post("/{activity_id}/complete")
+@router.post("/{activity_id}/complete", response_model=FocusSessionResponse)
 async def api_complete_focus(activity_id: int, background: BackgroundTasks):
     user_id = _active_user_id()
     try:
@@ -100,7 +101,7 @@ async def api_complete_focus(activity_id: int, background: BackgroundTasks):
     return {"ok": True, "focus": detail}
 
 
-@router.post("/{activity_id}/cancel")
+@router.post("/{activity_id}/cancel", response_model=FocusSessionResponse)
 async def api_cancel_focus(activity_id: int):
     try:
         detail = await asyncio.to_thread(focus.cancel_focus, _active_user_id(), activity_id)
@@ -109,7 +110,7 @@ async def api_cancel_focus(activity_id: int):
     return {"ok": True, "focus": detail}
 
 
-@router.get("/{activity_id}/export")
+@router.get("/{activity_id}/export", response_class=Response, response_model=None)
 async def api_export_focus(
     activity_id: int,
     format: str = Query("md", pattern="^md$"),

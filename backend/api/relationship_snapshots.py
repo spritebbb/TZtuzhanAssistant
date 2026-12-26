@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from ..core import relationship_snapshots
 from ..core.config import config
 from ..core.persona_profiles import active_user_id
+from ._schemas import OkResponse, SnapshotCreateResponse, SnapshotStateResponse
 
 router = APIRouter(prefix="/api/relationship-snapshots", tags=["relationship-snapshots"])
 
@@ -24,7 +25,7 @@ def _disabled() -> JSONResponse:
     return JSONResponse({"ok": False, "error": "关系快照未开启"}, status_code=403)
 
 
-@router.get("")
+@router.get("", response_model=SnapshotStateResponse)
 async def api_snapshot_state():
     if not config.relationship_snapshots_enabled:
         return _disabled()
@@ -33,7 +34,7 @@ async def api_snapshot_state():
     )
 
 
-@router.post("")
+@router.post("", response_model=SnapshotCreateResponse)
 async def api_create_snapshot(body: CreateSnapshotBody):
     if not config.relationship_snapshots_enabled:
         return _disabled()
@@ -46,7 +47,7 @@ async def api_create_snapshot(body: CreateSnapshotBody):
     return {"ok": True, "snapshot": snapshot}
 
 
-@router.delete("/{snapshot_days}")
+@router.delete("/{snapshot_days}", response_model=OkResponse)
 async def api_delete_snapshot(snapshot_days: int):
     if not config.relationship_snapshots_enabled:
         return _disabled()

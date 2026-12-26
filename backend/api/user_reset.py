@@ -7,11 +7,12 @@ from fastapi.responses import JSONResponse
 
 from ..core.log import logger
 from ..core import reset as reset_core
+from ._schemas import ResetResponse
 
 router = APIRouter(prefix="/api", tags=["reset"])
 
 
-@router.post("/user/reset")
+@router.post("/user/reset", response_model=ResetResponse)
 async def api_user_reset(deep: bool = False):
     """让菟菚忘记当前用户积累的一切（好感/昵称/记忆/向量/当前会话气泡）。
 

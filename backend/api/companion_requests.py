@@ -11,11 +11,12 @@ from .chat import _user_id  # noqa: F401  （保持与其余路由一致的依�
 from ..core import companion_requests as cr
 from ..core.log import logger
 from ..core.persona_profiles import active_user_id
+from ._schemas import CompanionRequestListResponse, CompanionRespondResponse
 
 router = APIRouter(prefix="/api/companion-requests", tags=["companion-requests"])
 
 
-@router.get("")
+@router.get("", response_model=CompanionRequestListResponse)
 async def api_list_requests():
     """她的请求列表（新→旧）；offer 未过期时可在此回应。"""
     uid = active_user_id()
@@ -23,7 +24,7 @@ async def api_list_requests():
     return {"ok": True, "requests": items}
 
 
-@router.post("/{request_id}/respond")
+@router.post("/{request_id}/respond", response_model=CompanionRespondResponse)
 async def api_respond(request_id: int, action: str = Body(..., embed=True)):
     """接受或拒绝一次求助；接受会写入角色虚构产物。"""
     if action not in {"accept", "decline"}:

@@ -1,5 +1,5 @@
 // NP-12 数据护栏：手动备份与恢复演习（状态校验）。
-import { apiFetch } from './index'
+import { apiGet, apiPost, reraise, type ApiEnvelope } from './client'
 
 export interface BackupStatus {
   ok: boolean
@@ -14,16 +14,18 @@ export interface BackupStatus {
   hint?: string
 }
 
+/** `GET /api/backup/status`：生成 schema 的外壳 + 视图收窄。 */
+type BackupStatusEnvelope = ApiEnvelope<'BackupStatusResponse', BackupStatus>
+
 export async function getBackupStatus(): Promise<BackupStatus> {
-  const r = await apiFetch('/api/backup/status')
-  const d = await r.json()
-  if (!r.ok || !d.ok) throw new Error(d.error || '备份状态读取失败')
-  return d as BackupStatus
+  const d = await apiGet<BackupStatusEnvelope>('/api/backup/status').catch(reraise('备份状态读取失败'))
+  if (!d.ok) throw new Error(d.error || '备份状态读取失败')
+  return d
 }
 
 export async function runBackupNow(): Promise<string> {
-  const r = await apiFetch('/api/backup/run', { method: 'POST' })
-  const d = await r.json()
-  if (!r.ok || !d.ok) throw new Error(d.error || '备份失败')
+  const d = await apiPost<ApiEnvelope<'BackupRunResponse'>>('/api/backup/run')
+    .catch(reraise('备份失败'))
+  if (!d.ok) throw new Error(d.error || '备份失败')
   return String(d.name || '')
 }

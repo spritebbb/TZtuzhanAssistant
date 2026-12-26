@@ -7,11 +7,12 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from ..core.tts import MAX_TEXT_CHARS, synth_async
 from ..core.userdb import db
+from ._schemas import TtsProviderResponse
 
 router = APIRouter(prefix="/api", tags=["tts"])
 
 
-@router.get("/tts")
+@router.get("/tts", response_class=FileResponse, response_model=None)
 async def api_tts(text: str = "", voice: str = "", mood: int | None = None):
     """语音朗读。mood 缺省读当前人格心情（情绪声线）。
 
@@ -59,7 +60,7 @@ async def api_tts(text: str = "", voice: str = "", mood: int | None = None):
                         headers={"X-TTS-Provider": "edge-tts"})
 
 
-@router.get("/tts/provider")
+@router.get("/tts/provider", response_model=TtsProviderResponse)
 async def api_tts_provider():
     """诊断：本地服务协商结果与当前人格声纹（无密钥无正文）。"""
     from ..core.local_tts import enabled_voice_profile, negotiate

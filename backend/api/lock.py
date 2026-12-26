@@ -27,6 +27,12 @@ from ..core.config import config
 from ..core.key_broker import KeyBrokerError, broker, slots_available
 from ..core.keyslots import KeySlotError, initialize
 from ..core.log import logger
+from ._schemas import (
+    LockInitializeResponse,
+    LockNowResponse,
+    LockStatusResponse,
+    LockUnlockResponse,
+)
 
 router = APIRouter(prefix="/api/lock", tags=["lock"])
 
@@ -63,7 +69,7 @@ def _recovery_rate_limited(now: float) -> float:
     return 0.0
 
 
-@router.get("")
+@router.get("", response_model=LockStatusResponse)
 async def lock_status() -> JSONResponse:
     """锁与密钥槽状态（无密钥材料）。"""
     from ..core.config import config
@@ -84,7 +90,7 @@ async def lock_status() -> JSONResponse:
     })
 
 
-@router.post("")
+@router.post("", response_model=LockNowResponse)
 async def lock_now() -> JSONResponse:
     """锁定：立即忘掉主密钥并关门（幂等）。"""
     result = broker().lock()
@@ -96,7 +102,7 @@ async def lock_now() -> JSONResponse:
     return JSONResponse({"ok": True, **result})
 
 
-@router.post("/unlock")
+@router.post("/unlock", response_model=LockUnlockResponse)
 async def unlock(body: UnlockBody) -> JSONResponse:
     now = time.time()
     method = body.method.strip()
@@ -134,7 +140,7 @@ async def unlock(body: UnlockBody) -> JSONResponse:
     return JSONResponse({"ok": False, "error": "未知解锁方式"}, status_code=400)
 
 
-@router.post("/initialize")
+@router.post("/initialize", response_model=LockInitializeResponse)
 async def initialize_keyslots(body: InitBody) -> JSONResponse:
     """首次初始化密钥槽（生成 MK；写本机槽与恢复槽）。
 

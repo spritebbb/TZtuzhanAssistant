@@ -1,4 +1,4 @@
-import { apiFetch } from './index'
+import { apiGet, reraise, type ApiEnvelope } from './client'
 
 export interface DashboardPoint {
   date: string
@@ -51,10 +51,12 @@ export interface DashboardSummary {
   }>
 }
 
+/** `GET /api/dashboard`：生成 schema 的外壳 + 视图收窄。 */
+type DashboardEnvelope = ApiEnvelope<'DashboardResponse', { dashboard?: DashboardSummary }>
+
 export async function getDashboard(days = 30): Promise<DashboardSummary> {
-  const response = await apiFetch(`/api/dashboard?days=${days}`)
-  if (!response.ok) throw new Error('成长总览读取失败')
-  const data = await response.json()
+  const data = await apiGet<DashboardEnvelope>(`/api/dashboard?days=${days}`)
+    .catch(reraise('成长总览读取失败'))
   if (!data.ok || !data.dashboard) throw new Error(data.error || '成长总览读取失败')
-  return data.dashboard as DashboardSummary
+  return data.dashboard
 }

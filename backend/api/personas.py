@@ -11,6 +11,13 @@ from fastapi.responses import JSONResponse
 
 from ..core import persona as persona_runtime
 from ..core import persona_generator, persona_profiles
+from ._schemas import (
+    PersonaConvertResponse,
+    PersonaDetailResponse,
+    PersonaGenerateResponse,
+    PersonaImportResponse,
+    PersonaListResponse,
+)
 
 router = APIRouter(prefix="/api/personas", tags=["personas"])
 
@@ -40,7 +47,7 @@ def _activate(profile_id: str) -> dict:
     return profile
 
 
-@router.get("")
+@router.get("", response_model=PersonaListResponse)
 async def api_personas_list():
     return {
         "ok": True,
@@ -49,7 +56,7 @@ async def api_personas_list():
     }
 
 
-@router.post("/generate")
+@router.post("/generate", response_model=PersonaGenerateResponse)
 async def api_personas_generate(request: Request):
     # 生成不读当前激活卡、不切库，无需 busy 守卫；生成后的导入/激活走原路径自守卫。
     try:
@@ -102,7 +109,7 @@ def _unpack_persona_pack(data: bytes) -> tuple[bytes, dict[str, bytes]]:
         return zf.read(md_name), portraits
 
 
-@router.post("/convert-stcard")
+@router.post("/convert-stcard", response_model=PersonaConvertResponse)
 async def api_personas_convert_stcard(file: UploadFile):
     """SillyTavern 角色卡 → 菟菚人格卡预览（单向转换，不入库）。
 
@@ -121,7 +128,7 @@ async def api_personas_convert_stcard(file: UploadFile):
         return JSONResponse({"ok": False, "error": f"转换失败：{exc}"}, status_code=500)
 
 
-@router.post("/import")
+@router.post("/import", response_model=PersonaImportResponse)
 async def api_personas_import(file: UploadFile):
     busy = _busy_response()
     if busy:
@@ -166,7 +173,7 @@ async def api_personas_import(file: UploadFile):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
 
-@router.post("/{profile_id}/activate")
+@router.post("/{profile_id}/activate", response_model=PersonaDetailResponse)
 async def api_personas_activate(profile_id: str):
     busy = _busy_response()
     if busy:
@@ -181,7 +188,7 @@ async def api_personas_activate(profile_id: str):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
 
 
-@router.patch("/{profile_id}")
+@router.patch("/{profile_id}", response_model=PersonaDetailResponse)
 async def api_personas_update(profile_id: str, request: Request):
     try:
         body = await request.json()

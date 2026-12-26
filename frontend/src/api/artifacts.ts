@@ -1,4 +1,4 @@
-import { apiFetch } from './index'
+import { apiGet, reraise, type ApiEnvelope } from './client'
 
 export interface ArtifactItem {
   id: number
@@ -12,9 +12,11 @@ export interface ArtifactItem {
   updated_at: string
 }
 
+/** `GET /api/artifacts`：生成 schema 的外壳 + 视图收窄。 */
+type ArtifactListEnvelope = ApiEnvelope<'ArtifactListResponse', { artifacts?: ArtifactItem[] }>
+
 export async function listArtifacts(limit = 50): Promise<ArtifactItem[]> {
-  const response = await apiFetch(`/api/artifacts?limit=${limit}`)
-  if (!response.ok) throw new Error('我们的角落读取失败')
-  const data = await response.json()
+  const data = await apiGet<ArtifactListEnvelope>(`/api/artifacts?limit=${limit}`)
+    .catch(reraise('我们的角落读取失败'))
   return Array.isArray(data.artifacts) ? data.artifacts : []
 }

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from ..core import observations
 from ..core.activities import ActivityError
 from ..core.persona_profiles import active_user_id
+from ._schemas import ObservationDetailResponse, ObservationListResponse
 
 router = APIRouter(prefix="/api/observations", tags=["observations"])
 
@@ -31,13 +32,13 @@ def _error(exc: ActivityError, status_code: int = 400) -> JSONResponse:
     return JSONResponse({"ok": False, "error": str(exc)}, status_code=status_code)
 
 
-@router.get("")
+@router.get("", response_model=ObservationListResponse)
 async def api_list():
     rows = await asyncio.to_thread(observations.list_observations, active_user_id())
     return {"ok": True, "observations": rows}
 
 
-@router.post("")
+@router.post("", response_model=ObservationDetailResponse)
 async def api_start(body: StartBody):
     try:
         row = await asyncio.to_thread(observations.start_observation, active_user_id(), body.title)
@@ -46,7 +47,7 @@ async def api_start(body: StartBody):
     return {"ok": True, "observation": row}
 
 
-@router.get("/{activity_id}")
+@router.get("/{activity_id}", response_model=ObservationDetailResponse)
 async def api_get(activity_id: int):
     row = await asyncio.to_thread(observations.get_observation, active_user_id(), activity_id)
     if row is None:
@@ -54,7 +55,7 @@ async def api_get(activity_id: int):
     return {"ok": True, "observation": row}
 
 
-@router.post("/{activity_id}/entries")
+@router.post("/{activity_id}/entries", response_model=ObservationDetailResponse)
 async def api_add_entry(activity_id: int, body: EntryBody):
     try:
         row = await asyncio.to_thread(
@@ -66,7 +67,7 @@ async def api_add_entry(activity_id: int, body: EntryBody):
     return {"ok": True, "observation": row}
 
 
-@router.post("/{activity_id}/pause")
+@router.post("/{activity_id}/pause", response_model=ObservationDetailResponse)
 async def api_pause(activity_id: int):
     try:
         return {"ok": True, "observation": await asyncio.to_thread(
@@ -75,7 +76,7 @@ async def api_pause(activity_id: int):
         return _error(exc, 404)
 
 
-@router.post("/{activity_id}/resume")
+@router.post("/{activity_id}/resume", response_model=ObservationDetailResponse)
 async def api_resume(activity_id: int):
     try:
         return {"ok": True, "observation": await asyncio.to_thread(
@@ -84,7 +85,7 @@ async def api_resume(activity_id: int):
         return _error(exc, 404)
 
 
-@router.post("/{activity_id}/cancel")
+@router.post("/{activity_id}/cancel", response_model=ObservationDetailResponse)
 async def api_cancel(activity_id: int):
     try:
         return {"ok": True, "observation": await asyncio.to_thread(
@@ -93,7 +94,7 @@ async def api_cancel(activity_id: int):
         return _error(exc, 404)
 
 
-@router.post("/{activity_id}/complete")
+@router.post("/{activity_id}/complete", response_model=ObservationDetailResponse)
 async def api_complete(activity_id: int):
     try:
         return {"ok": True, "observation": await asyncio.to_thread(

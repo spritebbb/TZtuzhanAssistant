@@ -15,6 +15,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from ..core.config import config
+from ._schemas import BackupRunResponse, BackupStatusResponse
 
 router = APIRouter(prefix="/api/backup", tags=["backup"])
 
@@ -42,7 +43,7 @@ def _latest_backup() -> tuple[Path, dict] | None:
     return max(candidates, key=lambda pair: float(pair[1].get("completed_at_epoch", 0)))
 
 
-@router.get("/status")
+@router.get("/status", response_model=BackupStatusResponse)
 async def api_backup_status():
     """最新备份概况 + 完整性校验（恢复演习的只读检查，不动任何数据）。"""
     from ..storage import runtime
@@ -96,7 +97,7 @@ async def api_backup_status():
     }
 
 
-@router.post("/run")
+@router.post("/run", response_model=BackupRunResponse)
 async def api_backup_run():
     """立即备份：走与每日维护完全相同的 backup() 入口（含加密态与轮转）。"""
     if runtime_locked():

@@ -10,6 +10,11 @@ from pydantic import BaseModel, Field
 from ..core import cowriting
 from ..core.activities import ActivityError
 from ..core.persona_profiles import active_user_id
+from ._schemas import (
+    WritingDetailResponse,
+    WritingListResponse,
+    WritingOutlineResponse,
+)
 
 router = APIRouter(prefix="/api/writings", tags=["writings"])
 
@@ -37,13 +42,13 @@ def _error(exc: ActivityError, status_code: int = 400) -> JSONResponse:
     return JSONResponse({"ok": False, "error": str(exc)}, status_code=status_code)
 
 
-@router.get("")
+@router.get("", response_model=WritingListResponse)
 async def api_list_writings():
     rows = await asyncio.to_thread(cowriting.list_writings, active_user_id())
     return {"ok": True, "writings": rows}
 
 
-@router.get("/{activity_id}")
+@router.get("/{activity_id}", response_model=WritingDetailResponse)
 async def api_get_writing(activity_id: int):
     row = await asyncio.to_thread(cowriting.get_writing, active_user_id(), activity_id)
     if row is None:
@@ -51,7 +56,7 @@ async def api_get_writing(activity_id: int):
     return {"ok": True, "writing": row}
 
 
-@router.post("")
+@router.post("", response_model=WritingDetailResponse)
 async def api_start_writing(body: StartWritingBody):
     try:
         row = await asyncio.to_thread(
@@ -63,7 +68,7 @@ async def api_start_writing(body: StartWritingBody):
     return {"ok": True, "writing": row}
 
 
-@router.post("/{activity_id}/outline-draft")
+@router.post("/{activity_id}/outline-draft", response_model=WritingOutlineResponse)
 async def api_outline_draft(activity_id: int):
     """L02 结构化大纲草稿（世界观/角色设定）。"""
     try:
@@ -74,7 +79,7 @@ async def api_outline_draft(activity_id: int):
     return {"ok": True, **draft}
 
 
-@router.put("/{activity_id}/outline")
+@router.put("/{activity_id}/outline", response_model=WritingOutlineResponse)
 async def api_confirm_outline(activity_id: int, body: OutlineBody):
     """用户确认大纲（版本化）。"""
     try:
@@ -86,7 +91,7 @@ async def api_confirm_outline(activity_id: int, body: OutlineBody):
     return {"ok": True, **saved}
 
 
-@router.post("/{activity_id}/turn")
+@router.post("/{activity_id}/turn", response_model=WritingDetailResponse)
 async def api_add_user_turn(activity_id: int, body: TurnBody):
     try:
         row = await asyncio.to_thread(
@@ -97,7 +102,7 @@ async def api_add_user_turn(activity_id: int, body: TurnBody):
     return {"ok": True, "writing": row}
 
 
-@router.post("/{activity_id}/tuzhan-turn")
+@router.post("/{activity_id}/tuzhan-turn", response_model=WritingDetailResponse)
 async def api_tuzhan_turn(activity_id: int):
     try:
         row = await cowriting.generate_tuzhan_turn(active_user_id(), activity_id)
@@ -116,22 +121,22 @@ async def _status_call(fn, activity_id: int):
     return {"ok": True, "writing": row}
 
 
-@router.post("/{activity_id}/pause")
+@router.post("/{activity_id}/pause", response_model=WritingDetailResponse)
 async def api_pause_writing(activity_id: int):
     return await _status_call(cowriting.pause_writing, activity_id)
 
 
-@router.post("/{activity_id}/resume")
+@router.post("/{activity_id}/resume", response_model=WritingDetailResponse)
 async def api_resume_writing(activity_id: int):
     return await _status_call(cowriting.resume_writing, activity_id)
 
 
-@router.post("/{activity_id}/cancel")
+@router.post("/{activity_id}/cancel", response_model=WritingDetailResponse)
 async def api_cancel_writing(activity_id: int):
     return await _status_call(cowriting.cancel_writing, activity_id)
 
 
-@router.post("/{activity_id}/complete")
+@router.post("/{activity_id}/complete", response_model=WritingDetailResponse)
 async def api_complete_writing(activity_id: int, body: CompleteBody):
     try:
         row = await asyncio.to_thread(
@@ -145,7 +150,7 @@ async def api_complete_writing(activity_id: int, body: CompleteBody):
     return {"ok": True, "writing": row}
 
 
-@router.get("/{activity_id}/export")
+@router.get("/{activity_id}/export", response_class=Response, response_model=None)
 async def api_export_writing(activity_id: int, format: str = Query("md", pattern="^md$")):
     try:
         writing = await asyncio.to_thread(cowriting.get_writing, active_user_id(), activity_id)

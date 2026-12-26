@@ -10,6 +10,17 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from ..core import activities
+from ._schemas import (
+    ActivityDetailResponse,
+    ActivityListResponse,
+    ActivityQuestionResponse,
+    ActivityViewpointDraftResponse,
+    ActivityViewpointsResponse,
+    ActivityViewpointSaveResponse,
+    ReadingBookmarkDraftResponse,
+    ReadingBookmarkResponse,
+    ReadingMapResponse,
+)
 
 router = APIRouter(prefix="/api/activities", tags=["activities"])
 
@@ -48,13 +59,13 @@ def _error(exc: activities.ActivityError, status_code: int = 400) -> JSONRespons
     return JSONResponse({"ok": False, "error": str(exc)}, status_code=status_code)
 
 
-@router.get("")
+@router.get("", response_model=ActivityListResponse)
 async def api_activity_list():
     rows = await asyncio.to_thread(activities.list_reading_activities, _active_user_id())
     return {"ok": True, "activities": rows}
 
 
-@router.get("/{activity_id}")
+@router.get("/{activity_id}", response_model=ActivityDetailResponse)
 async def api_activity_get(activity_id: int):
     row = await asyncio.to_thread(activities.get_activity, _active_user_id(), activity_id)
     if row is None:
@@ -62,7 +73,7 @@ async def api_activity_get(activity_id: int):
     return {"ok": True, "activity": row}
 
 
-@router.post("/reading")
+@router.post("/reading", response_model=ActivityDetailResponse)
 async def api_start_reading(body: StartReadingBody):
     try:
         row = await asyncio.to_thread(activities.start_reading, _active_user_id(), body.document_id)
@@ -71,7 +82,7 @@ async def api_start_reading(body: StartReadingBody):
     return {"ok": True, "activity": row}
 
 
-@router.post("/{activity_id}/resume")
+@router.post("/{activity_id}/resume", response_model=ActivityDetailResponse)
 async def api_resume_activity(activity_id: int):
     try:
         row = await asyncio.to_thread(activities.resume_activity, _active_user_id(), activity_id)
@@ -80,7 +91,7 @@ async def api_resume_activity(activity_id: int):
     return {"ok": True, "activity": row}
 
 
-@router.post("/{activity_id}/pause")
+@router.post("/{activity_id}/pause", response_model=ActivityDetailResponse)
 async def api_pause_activity(activity_id: int):
     try:
         row = await asyncio.to_thread(activities.pause_activity, _active_user_id(), activity_id)
@@ -89,7 +100,7 @@ async def api_pause_activity(activity_id: int):
     return {"ok": True, "activity": row}
 
 
-@router.post("/{activity_id}/cancel")
+@router.post("/{activity_id}/cancel", response_model=ActivityDetailResponse)
 async def api_cancel_activity(activity_id: int):
     try:
         row = await asyncio.to_thread(activities.cancel_activity, _active_user_id(), activity_id)
@@ -98,7 +109,7 @@ async def api_cancel_activity(activity_id: int):
     return {"ok": True, "activity": row}
 
 
-@router.post("/{activity_id}/question")
+@router.post("/{activity_id}/question", response_model=ActivityQuestionResponse)
 async def api_discussion_question(activity_id: int, body: QuestionBody):
     try:
         question = await activities.propose_discussion_question(
@@ -109,7 +120,7 @@ async def api_discussion_question(activity_id: int, body: QuestionBody):
     return {"ok": True, "question": question}
 
 
-@router.put("/{activity_id}/position")
+@router.put("/{activity_id}/position", response_model=ActivityDetailResponse)
 async def api_set_position(activity_id: int, body: PositionBody):
     try:
         row = await asyncio.to_thread(
@@ -120,7 +131,7 @@ async def api_set_position(activity_id: int, body: PositionBody):
     return {"ok": True, "activity": row}
 
 
-@router.put("/{activity_id}/note")
+@router.put("/{activity_id}/note", response_model=ActivityDetailResponse)
 async def api_save_note(activity_id: int, body: NoteBody):
     try:
         row = await asyncio.to_thread(
@@ -131,7 +142,7 @@ async def api_save_note(activity_id: int, body: NoteBody):
     return {"ok": True, "activity": row}
 
 
-@router.put("/{activity_id}/viewpoint")
+@router.put("/{activity_id}/viewpoint", response_model=ActivityViewpointSaveResponse)
 async def api_save_viewpoint(activity_id: int, body: ViewpointBody):
     try:
         row = await asyncio.to_thread(
@@ -149,7 +160,7 @@ async def api_save_viewpoint(activity_id: int, body: ViewpointBody):
     return row
 
 
-@router.get("/{activity_id}/viewpoints")
+@router.get("/{activity_id}/viewpoints", response_model=ActivityViewpointsResponse)
 async def api_get_viewpoints(activity_id: int):
     try:
         return await asyncio.to_thread(activities.get_viewpoints, _active_user_id(), activity_id)
@@ -157,7 +168,7 @@ async def api_get_viewpoints(activity_id: int):
         return _error(exc, 404)
 
 
-@router.post("/{activity_id}/viewpoint-draft")
+@router.post("/{activity_id}/viewpoint-draft", response_model=ActivityViewpointDraftResponse)
 async def api_viewpoint_draft(activity_id: int):
     try:
         return await activities.viewpoint_draft(_active_user_id(), activity_id)
@@ -165,7 +176,7 @@ async def api_viewpoint_draft(activity_id: int):
         return _error(exc)
 
 
-@router.post("/{activity_id}/complete")
+@router.post("/{activity_id}/complete", response_model=ActivityDetailResponse)
 async def api_complete_activity(activity_id: int):
     try:
         row = await asyncio.to_thread(
@@ -179,7 +190,7 @@ async def api_complete_activity(activity_id: int):
 # ---- F05 阅读地图与书签 ----
 
 
-@router.get("/{activity_id}/reading-map")
+@router.get("/{activity_id}/reading-map", response_model=ReadingMapResponse)
 async def api_reading_map(activity_id: int):
     from ..core import reading_map
 
@@ -191,7 +202,7 @@ async def api_reading_map(activity_id: int):
     return {"ok": True, **data}
 
 
-@router.post("/{activity_id}/segments/{index}/finish")
+@router.post("/{activity_id}/segments/{index}/finish", response_model=ReadingMapResponse)
 async def api_finish_segment(activity_id: int, index: int,
                              expected_version: str | None = Body(None, embed=True)):
     from ..core import reading_map
@@ -207,7 +218,8 @@ async def api_finish_segment(activity_id: int, index: int,
     return {"ok": True, **data}
 
 
-@router.post("/{activity_id}/segments/{segment_id}/bookmark-draft")
+@router.post("/{activity_id}/segments/{segment_id}/bookmark-draft",
+             response_model=ReadingBookmarkDraftResponse)
 async def api_bookmark_draft(activity_id: int, segment_id: int):
     from ..core import reading_map
 
@@ -219,7 +231,8 @@ async def api_bookmark_draft(activity_id: int, segment_id: int):
     return {"ok": True, "draft": draft}
 
 
-@router.put("/{activity_id}/segments/{segment_id}/bookmark")
+@router.put("/{activity_id}/segments/{segment_id}/bookmark",
+            response_model=ReadingBookmarkResponse)
 async def api_save_bookmark(activity_id: int, segment_id: int,
                             user_view: str = Body("", embed=True),
                             tuzhan_view: str = Body("", embed=True),
@@ -235,7 +248,7 @@ async def api_save_bookmark(activity_id: int, segment_id: int,
     return {"ok": True, "bookmark": saved}
 
 
-@router.get("/{activity_id}/export")
+@router.get("/{activity_id}/export", response_class=Response, response_model=None)
 async def api_export_activity(
     activity_id: int,
     format: str = Query("md", pattern="^md$"),

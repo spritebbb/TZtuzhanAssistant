@@ -10,17 +10,22 @@ from ..tools.mcp_server import (
     register_external_server,
     unregister_external_server,
 )
+from ._schemas import (
+    McpServerDeleteResponse,
+    McpServerListResponse,
+    McpServerRegisterResponse,
+)
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
 
 
-@router.get("/servers")
+@router.get("/servers", response_model=McpServerListResponse)
 async def api_mcp_list_servers():
     """列出已注册的外部 MCP 服务器及其工具数。"""
     return {"ok": True, "servers": list_external_servers()}
 
 
-@router.post("/servers")
+@router.post("/servers", response_model=McpServerRegisterResponse)
 async def api_mcp_register_server(request: Request):
     """注册一个外部 MCP 服务器。
 
@@ -42,7 +47,7 @@ async def api_mcp_register_server(request: Request):
     return {"ok": True, "server": {"name": name, "url": url, "keywords": keywords}}
 
 
-@router.delete("/servers/{name}")
+@router.delete("/servers/{name}", response_model=McpServerDeleteResponse)
 async def api_mcp_delete_server(name: str):
     """卸载已注册的 MCP 服务器。"""
     ok = unregister_external_server(name)

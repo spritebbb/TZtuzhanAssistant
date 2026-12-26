@@ -7,11 +7,12 @@ from fastapi.responses import JSONResponse
 
 from ..core import situation
 from ..core.features import flag
+from ._schemas import SituationResponse
 
 router = APIRouter(prefix="/api/situation", tags=["situation"])
 
 
-@router.get("")
+@router.get("", response_model=SituationResponse)
 async def api_situation():
     if not flag("situation_enabled"):
         return JSONResponse({"ok": False, "error": "局势档案未开启"}, status_code=403)

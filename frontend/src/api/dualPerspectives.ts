@@ -1,4 +1,4 @@
-import { apiFetch } from './index'
+import { apiGet, apiJson, apiPost, reraise, type ApiEnvelope } from './client'
 
 export interface DualPerspective {
   id: number
@@ -21,6 +21,11 @@ export interface DualAnchorCandidates {
   artifacts: { id: number; label: string }[]
 }
 
+/** `POST /api/dual-perspectives` 与 `PUT /{id}/view`：生成 schema 的外壳 + 视图收窄。 */
+type DualPerspectiveItemEnvelope = ApiEnvelope<'DualPerspectiveItemResponse', {
+  item?: DualPerspective
+}>
+
 function parseItem(data: unknown): DualPerspective {
   const item = (data ?? {}) as Record<string, unknown>
   return {
@@ -39,16 +44,16 @@ function parseItem(data: unknown): DualPerspective {
 }
 
 export async function listDualPerspectives(): Promise<DualPerspective[]> {
-  const response = await apiFetch('/api/dual-perspectives')
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '双视角读取失败')
+  const data = await apiGet<ApiEnvelope<'DualPerspectiveListResponse'>>('/api/dual-perspectives')
+    .catch(reraise('双视角读取失败'))
+  if (!data.ok) throw new Error(data.error || '双视角读取失败')
   return Array.isArray(data.items) ? data.items.map(parseItem) : []
 }
 
 export async function listDualAnchorCandidates(): Promise<DualAnchorCandidates> {
-  const response = await apiFetch('/api/dual-perspectives/anchors')
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '候选经历读取失败')
+  const data = await apiGet<ApiEnvelope<'AnchorCandidatesResponse'>>('/api/dual-perspectives/anchors')
+    .catch(reraise('候选经历读取失败'))
+  if (!data.ok) throw new Error(data.error || '候选经历读取失败')
   const pick = (value: unknown) =>
     Array.isArray(value)
       ? value.map((item) => {
@@ -71,13 +76,12 @@ export async function createDualPerspective(payload: {
   user_view?: string
   tuzhan_view?: string
 }): Promise<DualPerspective> {
-  const response = await apiFetch('/api/dual-perspectives', {
+  const data = await apiJson<DualPerspectiveItemEnvelope>('/api/dual-perspectives', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  })
-  const data = await response.json()
-  if (!response.ok || !data.ok || !data.item) throw new Error(data.error || '这一页没有建成，再试一次')
+  }).catch(reraise('这一页没有建成，再试一次'))
+  if (!data.ok || !data.item) throw new Error(data.error || '这一页没有建成，再试一次')
   return parseItem(data.item)
 }
 
@@ -87,25 +91,26 @@ export async function saveDualPerspectiveView(
   content: string,
   origin: 'llm' | 'user' = 'user',
 ): Promise<DualPerspective> {
-  const response = await apiFetch(`/api/dual-perspectives/${id}/view`, {
+  const data = await apiJson<DualPerspectiveItemEnvelope>(`/api/dual-perspectives/${id}/view`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ role, content, origin }),
-  })
-  const data = await response.json()
-  if (!response.ok || !data.ok || !data.item) throw new Error(data.error || '保存没有成功')
+  }).catch(reraise('保存没有成功'))
+  if (!data.ok || !data.item) throw new Error(data.error || '保存没有成功')
   return parseItem(data.item)
 }
 
 export async function generateTuzhanDraft(id: number): Promise<string> {
-  const response = await apiFetch(`/api/dual-perspectives/${id}/tuzhan-draft`, { method: 'POST' })
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '草稿没有生成，稍后再试或代她写下这一段')
+  const data = await apiPost<ApiEnvelope<'TuzhanDraftResponse'>>(
+    `/api/dual-perspectives/${id}/tuzhan-draft`,
+  ).catch(reraise('草稿没有生成，稍后再试或代她写下这一段'))
+  if (!data.ok) throw new Error(data.error || '草稿没有生成，稍后再试或代她写下这一段')
   return String(data.draft ?? '')
 }
 
 export async function deleteDualPerspective(id: number): Promise<void> {
-  const response = await apiFetch(`/api/dual-perspectives/${id}`, { method: 'DELETE' })
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '删除没有成功')
+  const data = await apiJson<ApiEnvelope<'OkResponse'>>(`/api/dual-perspectives/${id}`, {
+    method: 'DELETE',
+  }).catch(reraise('删除没有成功'))
+  if (!data.ok) throw new Error(data.error || '删除没有成功')
 }

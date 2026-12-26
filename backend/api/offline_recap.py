@@ -8,11 +8,12 @@ from pydantic import BaseModel, Field
 
 from ..core import offline_recap
 from ..core.features import flag
+from ._schemas import OfflineRecapAckResponse, OfflineRecapResponse
 
 router = APIRouter(prefix="/api/offline-recap", tags=["offline-recap"])
 
 
-@router.get("")
+@router.get("", response_model=OfflineRecapResponse)
 async def api_offline_recap():
     if not flag("offline_recap_enabled"):
         return JSONResponse({"ok": False, "error": "离线补算未开启"}, status_code=403)
@@ -29,7 +30,7 @@ class AckBody(BaseModel):
     action: str = Field(pattern="^(delivered|skip)$")
 
 
-@router.post("/ack")
+@router.post("/ack", response_model=OfflineRecapAckResponse)
 async def api_offline_recap_ack(body: AckBody):
     if not flag("offline_recap_enabled"):
         return JSONResponse({"ok": False, "error": "离线补算未开启"}, status_code=403)

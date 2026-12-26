@@ -17,6 +17,11 @@ from fastapi.responses import JSONResponse
 from ..core.log import logger
 from ..tools.base import ToolRegistry
 from ..tools.safety import remote_token_ok_by_peer
+from ._schemas import (
+    RemoteTaskCancelResponse,
+    RemoteTaskCreateResponse,
+    RemoteTaskStatusResponse,
+)
 
 router = APIRouter(prefix="/api/remote", tags=["remote"])
 
@@ -44,7 +49,7 @@ def _extract_token(request: Request, form_or_json: dict | None = None) -> str:
     return request.query_params.get("token", "").strip()
 
 
-@router.post("/task")
+@router.post("/task", response_model=RemoteTaskCreateResponse)
 async def api_remote_task(request: Request):
     """远程执行一次任务（通过工具循环）。
 
@@ -170,7 +175,7 @@ def _prune_remote_tasks() -> None:
             _remote_tasks.pop(tid, None)
 
 
-@router.get("/task/{task_id}")
+@router.get("/task/{task_id}", response_model=RemoteTaskStatusResponse)
 async def api_remote_task_status(task_id: str, request: Request):
     """查询远程任务状态（同样需要 token 校验，防止本地进程/网页窃读结果）。"""
     token = _extract_token(request, None)
@@ -184,7 +189,7 @@ async def api_remote_task_status(task_id: str, request: Request):
     return {"ok": True, "task_id": task_id, **info}
 
 
-@router.post("/task/{task_id}/cancel")
+@router.post("/task/{task_id}/cancel", response_model=RemoteTaskCancelResponse)
 async def api_remote_task_cancel(task_id: str, request: Request):
     """取消仍在运行的远程任务（与状态查询使用相同的来源+token 鉴权）。"""
     token = _extract_token(request, None)

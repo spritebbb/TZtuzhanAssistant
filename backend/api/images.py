@@ -20,7 +20,7 @@ _PERSONA_STATE_NAMES = {"low", "plain", "lazy", "happy", "excited"}
 router = APIRouter(tags=["images"])
 
 
-@router.get("/api/images/screenshots/{filename}")
+@router.get("/api/images/screenshots/{filename}", response_class=FileResponse, response_model=None)
 async def api_screenshot(filename: str):
     """截图文件服务（data/screenshots/ 下的图片，供前端/LLM 访问）。"""
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.(png|jpg|jpeg|gif|webp)", filename):
@@ -31,7 +31,7 @@ async def api_screenshot(filename: str):
     return FileResponse(p)
 
 
-@router.get("/api/images/{filename}")
+@router.get("/api/images/{filename}", response_class=FileResponse, response_model=None)
 async def api_image(filename: str):
     """生图结果文件服务（data/imgs/ 下的图片）。"""
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.(png|jpg|jpeg|gif|webp)", filename):
@@ -42,7 +42,7 @@ async def api_image(filename: str):
     return FileResponse(p)
 
 
-@router.get("/persona")
+@router.get("/persona", response_class=FileResponse, response_model=None)
 async def persona_image():
     """菟菚人设图。"""
     if _PERSONA_IMG.exists():
@@ -50,7 +50,7 @@ async def persona_image():
     return JSONResponse({"ok": False, "error": "人设图未找到"}, status_code=404)
 
 
-@router.get("/persona/cutout")
+@router.get("/persona/cutout", response_class=FileResponse, response_model=None)
 async def persona_cutout():
     """菟菚透明半身立绘（抠图，用于头像/侧栏）。"""
     if _PERSONA_CUTOUT.exists():
@@ -58,7 +58,7 @@ async def persona_cutout():
     return JSONResponse({"ok": False, "error": "立绘未找到"}, status_code=404)
 
 
-@router.get("/persona/full")
+@router.get("/persona/full", response_class=FileResponse, response_model=None)
 async def persona_full():
     """菟菚透明全身立绘（抠图，用于主区角色背景）。
 
@@ -86,7 +86,7 @@ def _active_portrait(state: str):
     return path if path.is_file() else None
 
 
-@router.get("/persona/full/{state}")
+@router.get("/persona/full/{state}", response_class=FileResponse, response_model=None)
 async def persona_full_state(state: str):
     """按五档心情返回差分立绘；人格包立绘优先，缺档回退包内 plain，再回退全局。"""
     if state not in _PERSONA_STATE_NAMES:
@@ -104,7 +104,7 @@ async def persona_full_state(state: str):
     return JSONResponse({"ok": False, "error": "立绘未找到"}, status_code=404)
 
 
-@router.get("/favicon.ico")
+@router.get("/favicon.ico", response_class=FileResponse, response_model=None)
 async def favicon():
     """站点图标：直接用菟菚人设图。"""
     if _PERSONA_IMG.exists():

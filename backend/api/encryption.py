@@ -31,6 +31,7 @@ from ..storage.migration import (
     migrate_data_root,
     read_journal,
 )
+from ._schemas import EncryptionJournalResponse, EncryptionStatusResponse
 
 router = APIRouter(prefix="/api/encryption", tags=["encryption"])
 
@@ -48,7 +49,7 @@ def _slot_root():
     return config.data_dir / "keyslots"
 
 
-@router.get("/status")
+@router.get("/status", response_model=EncryptionStatusResponse)
 async def encryption_status() -> JSONResponse:
     journal = read_journal(config.data_dir)
     slots = _slot_root()
@@ -62,7 +63,7 @@ async def encryption_status() -> JSONResponse:
     })
 
 
-@router.post("/enable")
+@router.post("/enable", response_model=EncryptionJournalResponse)
 async def enable_encryption(body: EnableBody) -> JSONResponse:
     if runtime.encrypted_mode():
         return JSONResponse({"ok": False, "error": "数据已是加密态"}, status_code=409)
@@ -122,7 +123,7 @@ async def _rebuild_vectors() -> None:
         logger.exception("[加密] 向量索引重建失败（可稍后手动重试；SQLite 仍为权威）")
 
 
-@router.post("/cleanup")
+@router.post("/cleanup", response_model=EncryptionJournalResponse)
 async def cleanup_plaintext() -> JSONResponse:
     """用户确认迁移成功后删除明文目录（显式动作，永不自动）。"""
     try:

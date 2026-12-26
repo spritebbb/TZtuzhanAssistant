@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from ..core import goals
 from ..core.activities import ActivityError
 from ..core.persona_profiles import active_user_id
+from ._schemas import GoalDetailResponse, GoalListResponse
 
 router = APIRouter(prefix="/api/goals", tags=["goals"])
 
@@ -43,13 +44,13 @@ def _error(exc: ActivityError, status_code: int = 400) -> JSONResponse:
     return JSONResponse({"ok": False, "error": str(exc)}, status_code=status_code)
 
 
-@router.get("")
+@router.get("", response_model=GoalListResponse)
 async def api_list_goals():
     rows = await asyncio.to_thread(goals.list_goals, active_user_id())
     return {"ok": True, "goals": rows}
 
 
-@router.get("/{activity_id}")
+@router.get("/{activity_id}", response_model=GoalDetailResponse)
 async def api_get_goal(activity_id: int):
     row = await asyncio.to_thread(goals.get_goal, active_user_id(), activity_id)
     if row is None:
@@ -57,7 +58,7 @@ async def api_get_goal(activity_id: int):
     return {"ok": True, "goal": row}
 
 
-@router.post("")
+@router.post("", response_model=GoalDetailResponse)
 async def api_start_goal(body: StartGoalBody):
     try:
         row = await asyncio.to_thread(
@@ -74,7 +75,7 @@ async def api_start_goal(body: StartGoalBody):
     return {"ok": True, "goal": row}
 
 
-@router.patch("/{activity_id}")
+@router.patch("/{activity_id}", response_model=GoalDetailResponse)
 async def api_update_goal(activity_id: int, body: UpdateGoalBody):
     try:
         row = await asyncio.to_thread(
@@ -91,7 +92,7 @@ async def api_update_goal(activity_id: int, body: UpdateGoalBody):
     return {"ok": True, "goal": row}
 
 
-@router.post("/{activity_id}/progress")
+@router.post("/{activity_id}/progress", response_model=GoalDetailResponse)
 async def api_add_progress(activity_id: int, body: ProgressBody):
     try:
         row = await asyncio.to_thread(
@@ -115,22 +116,22 @@ async def _status_call(fn, activity_id: int):
     return {"ok": True, "goal": row}
 
 
-@router.post("/{activity_id}/pause")
+@router.post("/{activity_id}/pause", response_model=GoalDetailResponse)
 async def api_pause_goal(activity_id: int):
     return await _status_call(goals.pause_goal, activity_id)
 
 
-@router.post("/{activity_id}/resume")
+@router.post("/{activity_id}/resume", response_model=GoalDetailResponse)
 async def api_resume_goal(activity_id: int):
     return await _status_call(goals.resume_goal, activity_id)
 
 
-@router.post("/{activity_id}/cancel")
+@router.post("/{activity_id}/cancel", response_model=GoalDetailResponse)
 async def api_cancel_goal(activity_id: int):
     return await _status_call(goals.cancel_goal, activity_id)
 
 
-@router.post("/{activity_id}/complete")
+@router.post("/{activity_id}/complete", response_model=GoalDetailResponse)
 async def api_complete_goal(activity_id: int, body: CompleteBody):
     try:
         row = await asyncio.to_thread(
@@ -144,7 +145,7 @@ async def api_complete_goal(activity_id: int, body: CompleteBody):
     return {"ok": True, "goal": row}
 
 
-@router.get("/{activity_id}/export")
+@router.get("/{activity_id}/export", response_class=Response, response_model=None)
 async def api_export_goal(activity_id: int, format: str = Query("md", pattern="^md$")):
     try:
         goal = await asyncio.to_thread(goals.get_goal, active_user_id(), activity_id)

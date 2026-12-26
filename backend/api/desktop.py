@@ -7,17 +7,18 @@ from fastapi.responses import JSONResponse
 
 from ..core.config import config
 from ..core.desktop_probe import probe_foreground
+from ._schemas import DesktopForegroundResponse, DesktopFullscreenResponse
 
 router = APIRouter(prefix="/api/desktop", tags=["desktop"])
 
 
-@router.get("/fullscreen")
+@router.get("/fullscreen", response_model=DesktopFullscreenResponse)
 async def api_fullscreen():
     # 探测本身永不满屏抛错——helper 失效返回 fullscreen=False（上层按未全屏继续显示）
     return JSONResponse(probe_foreground())
 
 
-@router.get("/foreground")
+@router.get("/foreground", response_model=DesktopForegroundResponse)
 async def api_desktop_foreground():
     """NP-14 桌面感知：前台应用类别（仅 DESKTOP_AWARENESS=1 时探测）。
 

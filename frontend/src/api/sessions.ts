@@ -1,5 +1,6 @@
 // 会话 API（单一会话模式 + 归档）
-import { apiFetch, getApiUrl } from './index'
+import { apiGet, apiPost, reraise, type ApiEnvelope } from './client'
+import { getApiUrl } from './index'
 
 import type { ActivityDraft } from './activityDrafts'
 
@@ -97,78 +98,113 @@ export interface ResetStats {
 // 单一会话固定 id（与后端 CURRENT_SESSION_ID 对齐）
 export const CURRENT_SESSION_ID = 'current'
 
+/** `GET /api/sessions/{id}`：**直接返回消息数组**（历史契约如此，没有外壳）。 */
 export async function getMessages(id: string): Promise<Message[]> {
-  const r = await apiFetch(`/api/sessions/${id}`)
-  if (!r.ok) return []
-  return r.json()
+  try {
+    return await apiGet<Message[]>(`/api/sessions/${id}`)
+  } catch {
+    return []
+  }
 }
 
 // ---- 归档 ----
 
+/** `POST /api/sessions/archive`：生成 schema 的外壳 + 视图收窄。 */
+type SessionArchiveEnvelope = ApiEnvelope<'SessionArchiveResponse', {
+  archive?: ArchiveInfo | null
+  archived: boolean
+}>
+/** `POST /api/user/reset`：生成 schema 的外壳 + 视图收窄。 */
+type ResetEnvelope = ApiEnvelope<'ResetResponse', { reset?: ResetStats }>
+/** `GET /api/sessions/archives`：生成 schema 的外壳 + 视图收窄。 */
+type SessionListEnvelope = ApiEnvelope<'SessionListResponse', { archives?: ArchiveInfo[] }>
+/** `GET /api/sessions/archives/{id}`：生成 schema 的外壳 + 视图收窄。 */
+type ArchiveDetailEnvelope = ApiEnvelope<'ArchiveDetailResponse', { archive?: ArchiveDetail | null }>
+/** `GET /api/sessions/archives/search`：生成 schema 的外壳 + 视图收窄。 */
+type SessionSearchEnvelope = ApiEnvelope<'SessionSearchResponse', {
+  results?: ArchiveSearchResult[]
+}>
+
 /** 结束并归档当前会话：后端打包当前消息存入归档库，清空当前会话。 */
 export async function archiveCurrent(): Promise<ArchiveInfo | null> {
-  const r = await apiFetch('/api/sessions/archive', { method: 'POST' })
-  const d = await r.json()
-  if (!r.ok || !d.archived) return null
-  return d.archive ?? null
+  try {
+    const d = await apiPost<SessionArchiveEnvelope>('/api/sessions/archive')
+    if (!d.archived) return null
+    return d.archive ?? null
+  } catch {
+    return null
+  }
 }
 
 /** 彻底重置（失忆重开）：清空菟菚积累的记忆/好感/昵称/向量 + 当前会话气泡。
  *
  * deep=true 时后端额外删除当前人格的归档、本机全部备份与语音缓存。 */
 export async function resetUser(deep = false): Promise<ResetStats> {
-  const r = await apiFetch(`/api/user/reset${deep ? '?deep=true' : ''}`, { method: 'POST' })
-  const d = await r.json()
-  if (!r.ok || !d.ok) throw new Error(d.error || '重置失败')
-  return d.reset ?? { userdb_tables: 0, vector: 0, mem0: 0, media: 0, archives: 0, backups: 0, tts_cache: 0, session_msgs: 0 }
+  const d = await apiPost<ResetEnvelope>(`/api/user/reset${deep ? '?deep=true' : ''}`)
+    .catch(reraise('重置失败'))
+  if (!d.ok) throw new Error(d.error || '重置失败')
+  return d.reset ?? {
+    userdb_tables: 0, vector: 0, mem0: 0, media: 0,
+    archives: 0, backups: 0, tts_cache: 0, session_msgs: 0,
+  }
 }
 
 /** 重命名（NP-03）：id='current' 改当前会话标题，否则改对应归档标题。 */
 export async function renameSession(id: string, title: string): Promise<boolean> {
-  const r = await apiFetch(`/api/sessions/${encodeURIComponent(id)}/rename`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title }),
-  })
-  if (!r.ok) return false
-  const d = await r.json()
-  return !!d.ok
+  try {
+    const d = await apiPost<ApiEnvelope<'SessionRenameResponse'>>(
+      `/api/sessions/${encodeURIComponent(id)}/rename`,
+      { title },
+    )
+    return Boolean(d.ok)
+  } catch {
+    return false
+  }
 }
 
 /** 截断当前会话（NP-08 重发切片）：保留前 keepCount 条，返回删除条数。 */
 export async function truncateSession(keepCount: number): Promise<number | null> {
-  const r = await apiFetch('/api/sessions/current/truncate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ keep_count: keepCount }),
-  })
-  if (!r.ok) return null
-  const d = await r.json()
-  return d.ok ? Number(d.removed) : null
+  try {
+    const d = await apiPost<ApiEnvelope<'SessionTruncateResponse'>>(
+      '/api/sessions/current/truncate',
+      { keep_count: keepCount },
+    )
+    return d.ok ? Number(d.removed) : null
+  } catch {
+    return null
+  }
 }
 
 /** 归档列表（只读回看）。 */
 export async function listArchives(): Promise<ArchiveInfo[]> {
-  const r = await apiFetch('/api/sessions/archives')
-  if (!r.ok) return []
-  const d = await r.json()
-  return d.archives ?? []
+  try {
+    const d = await apiGet<SessionListEnvelope>('/api/sessions/archives')
+    return Array.isArray(d.archives) ? d.archives : []
+  } catch {
+    return []
+  }
 }
 
 /** 单条归档详情（含完整消息）。 */
 export async function getArchive(id: string): Promise<ArchiveDetail | null> {
-  const r = await apiFetch(`/api/sessions/archives/${id}`)
-  if (!r.ok) return null
-  const d = await r.json()
-  return d.archive ?? null
+  try {
+    const d = await apiGet<ArchiveDetailEnvelope>(`/api/sessions/archives/${id}`)
+    return d.archive ?? null
+  } catch {
+    return null
+  }
 }
 
 /** 按关键词搜索归档（标题 + 内容），后端返回摘要列表（标题/条数/命中预览）。 */
 export async function searchArchives(q: string): Promise<ArchiveSearchResult[]> {
-  const r = await apiFetch(`/api/sessions/archives/search?q=${encodeURIComponent(q)}`)
-  if (!r.ok) return []
-  const d = await r.json()
-  return d.results ?? []
+  try {
+    const d = await apiGet<SessionSearchEnvelope>(
+      `/api/sessions/archives/search?q=${encodeURIComponent(q)}`,
+    )
+    return Array.isArray(d.results) ? d.results : []
+  } catch {
+    return []
+  }
 }
 
 // 菟菚主动消息 SSE 长连接：服务端后台生成主动消息时秒级推送（替代 30s 轮询）

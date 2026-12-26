@@ -27,13 +27,23 @@ from ..session.store import (
     search_archives,
     truncate_session,
 )
+from ._schemas import (
+    ArchiveDetailResponse,
+    SessionArchiveResponse,
+    SessionDetailResponse,
+    SessionListResponse,
+    SessionMessage,
+    SessionRenameResponse,
+    SessionSearchResponse,
+    SessionTruncateResponse,
+)
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
 
 # ---- 归档（单一会话模式下新增）----
 
-@router.post("/archive")
+@router.post("/archive", response_model=SessionArchiveResponse)
 async def api_sessions_archive():
     """结束并归档当前会话：打包当前所有消息存入 archives，清空当前会话。"""
     result = await archive_current()
@@ -42,13 +52,13 @@ async def api_sessions_archive():
     return {"ok": True, "archived": True, "archive": result}
 
 
-@router.get("/archives")
+@router.get("/archives", response_model=SessionListResponse)
 async def api_archives_list():
     """归档列表（只读回看）。"""
     return {"ok": True, "archives": await list_archives()}
 
 
-@router.get("/archives/search")
+@router.get("/archives/search", response_model=SessionSearchResponse)
 async def api_archives_search(q: str = ""):
     """按关键词搜索归档（标题 + 内容），返回摘要列表（标题/条数/命中预览）。
 
@@ -59,7 +69,7 @@ async def api_archives_search(q: str = ""):
     return {"ok": True, "results": results}
 
 
-@router.get("/archives/{archive_id}")
+@router.get("/archives/{archive_id}", response_model=ArchiveDetailResponse)
 async def api_archives_get(archive_id: str):
     """单条归档详情（含完整消息）。"""
     data = await get_archive(archive_id)
@@ -76,7 +86,7 @@ class TruncatePayload(BaseModel):
     keep_count: int
 
 
-@router.post("/current/truncate")
+@router.post("/current/truncate", response_model=SessionTruncateResponse)
 async def api_sessions_truncate(payload: TruncatePayload):
     """截断当前会话（NP-08 重发切片）：保留前 keep_count 条，删除其余。
 
@@ -98,7 +108,7 @@ async def api_sessions_truncate(payload: TruncatePayload):
     return {"ok": True, "removed": removed}
 
 
-@router.post("/{session_id}/rename")
+@router.post("/{session_id}/rename", response_model=SessionRenameResponse)
 async def api_sessions_rename(session_id: str, payload: RenamePayload):
     """重命名（NP-03）：'current' 改当前会话标题，其余按归档 id 改归档标题。
 
@@ -115,7 +125,7 @@ async def api_sessions_rename(session_id: str, payload: RenamePayload):
 
 # ---- 单一会话读取 / 导出 ----
 
-@router.get("/{session_id}")
+@router.get("/{session_id}", response_model=list[SessionMessage])
 async def api_sessions_get(session_id: str):
     msgs = await get_messages(session_id)
     if msgs is None:
@@ -123,9 +133,9 @@ async def api_sessions_get(session_id: str):
     return msgs
 
 
-@router.get("/{session_id}/export")
+@router.get("/{session_id}/export", response_model=SessionDetailResponse)
 async def api_sessions_export(session_id: str, fmt: str = "md"):
-    """导出会话：fmt=md（Markdown）/ json（原始消息）。"""
+    """导出会话：fmt=md（Markdown，返回 Response）/ json（原始消息，走本响应模型）。"""
     msgs = await get_messages(session_id)
     if msgs is None:
         return JSONResponse({"ok": False, "error": "会话不存在"}, status_code=404)

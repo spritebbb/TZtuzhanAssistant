@@ -1,5 +1,5 @@
 // L16 可选择共享：默认一切隔离，只有用户明确「分享给某角色」才建立授权（首期只读）。
-import { apiFetch } from './index'
+import { apiDelete, apiGet, apiPost, reraise, type ApiEnvelope } from './client'
 
 export interface ShareGrant {
   grantee: string
@@ -16,11 +16,12 @@ export interface ShareItem {
   grants: ShareGrant[]
 }
 
+/** `GET /api/shared`：生成 schema 的外壳 + 视图收窄。 */
+type SharedListEnvelope = ApiEnvelope<'SharedResourceListResponse', { shares?: ShareItem[] }>
+
 export async function listShares(): Promise<ShareItem[]> {
-  const response = await apiFetch('/api/shared')
-  if (!response.ok) throw new Error('共享清单读取失败')
-  const data = await response.json()
-  return (data.shares ?? []) as ShareItem[]
+  const data = await apiGet<SharedListEnvelope>('/api/shared').catch(reraise('共享清单读取失败'))
+  return Array.isArray(data.shares) ? data.shares : []
 }
 
 export async function shareResource(
@@ -28,16 +29,16 @@ export async function shareResource(
   resourceId: number,
   granteePersona: string,
 ): Promise<boolean> {
-  const response = await apiFetch('/api/shared', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  try {
+    await apiPost<ApiEnvelope<'SharedResourceGrantResponse'>>('/api/shared', {
       resource_type: resourceType,
       resource_id: resourceId,
       grantee_persona: granteePersona,
-    }),
-  })
-  return response.ok
+    })
+    return true
+  } catch {
+    return false
+  }
 }
 
 export async function revokeShare(
@@ -46,9 +47,12 @@ export async function revokeShare(
   granteePersona?: string,
 ): Promise<boolean> {
   const suffix = granteePersona ? `?grantee=${encodeURIComponent(granteePersona)}` : ''
-  const response = await apiFetch(
-    `/api/shared/${resourceType}/${resourceId}${suffix}`,
-    { method: 'DELETE' },
-  )
-  return response.ok
+  try {
+    await apiDelete<ApiEnvelope<'SharedResourceRevokeResponse'>>(
+      `/api/shared/${resourceType}/${resourceId}${suffix}`,
+    )
+    return true
+  } catch {
+    return false
+  }
 }

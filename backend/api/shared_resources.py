@@ -13,11 +13,16 @@ from fastapi.responses import JSONResponse
 from ..core import shared_resources as sr
 from ..core.persona_profiles import active_user_id
 from ..core.log import logger
+from ._schemas import (
+    SharedResourceGrantResponse,
+    SharedResourceListResponse,
+    SharedResourceRevokeResponse,
+)
 
 router = APIRouter(prefix="/api/shared", tags=["shared-resources"])
 
 
-@router.post("")
+@router.post("", response_model=SharedResourceGrantResponse)
 async def api_share(body: dict = Body(...)):
     """分享一件资源给另一个人格（首期只读）。
 
@@ -45,7 +50,7 @@ async def api_share(body: dict = Body(...)):
     return {"ok": True, **result}
 
 
-@router.delete("/{resource_type}/{resource_id}")
+@router.delete("/{resource_type}/{resource_id}", response_model=SharedResourceRevokeResponse)
 async def api_revoke(resource_type: str, resource_id: int,
                      grantee: str | None = None):
     """撤销共享；不带 grantee 撤销全部授权。"""
@@ -56,7 +61,7 @@ async def api_revoke(resource_type: str, resource_id: int,
     return {"ok": True, "revoked": removed}
 
 
-@router.get("")
+@router.get("", response_model=SharedResourceListResponse)
 async def api_list():
     """owner 视角：我分享出去的东西与当前授权状态。"""
     uid = active_user_id()

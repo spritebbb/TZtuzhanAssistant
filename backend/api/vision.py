@@ -8,6 +8,7 @@ from fastapi import APIRouter, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from ..core.config import config
+from ._schemas import VisionResponse
 
 router = APIRouter(prefix="/api", tags=["vision"])
 
@@ -45,7 +46,7 @@ def _is_supported_image(data: bytes) -> bool:
     )
 
 
-@router.post("/vision")
+@router.post("/vision", response_model=VisionResponse)
 async def api_vision(request: Request):
     """识图：上传图片，视觉模型描述内容。multipart 字段 file。
 

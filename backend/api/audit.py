@@ -6,11 +6,12 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from ..tools.audit import query_log, count_log, clear_log
+from ._schemas import AuditClearResponse, AuditLogResponse
 
 router = APIRouter(prefix="/api/audit", tags=["audit"])
 
 
-@router.get("/log")
+@router.get("/log", response_model=AuditLogResponse)
 async def api_audit_log(
     limit: int = 100,
     offset: int = 0,
@@ -47,7 +48,7 @@ async def api_audit_log(
     }
 
 
-@router.delete("/log")
+@router.delete("/log", response_model=AuditClearResponse)
 async def api_audit_clear():
     """清空审计日志（谨慎操作）。"""
     cleared = clear_log()

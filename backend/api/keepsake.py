@@ -116,8 +116,9 @@ def render_keepsake(
 </html>"""
 
 
-@router.get("/{archive_id}", response_class=HTMLResponse)
+@router.get("/{archive_id}", response_class=HTMLResponse, response_model=None)
 async def api_keepsake(archive_id: str):
+    """渲染纪念册 HTML；归档不存在时返回 JSON 404（Response 实例不走响应模型）。"""
     archive = await store.get_archive(archive_id)
     if not archive:
         return JSONResponse({"ok": False, "error": "这段归档不存在"}, status_code=404)

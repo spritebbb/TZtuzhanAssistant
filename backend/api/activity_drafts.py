@@ -10,11 +10,12 @@ from fastapi.responses import JSONResponse
 from ..core import activity_drafts as drafts
 from ..core.log import logger
 from ..core.persona_profiles import active_user_id
+from ._schemas import ActivityDraftConfirmResponse
 
 router = APIRouter(prefix="/api/activity-drafts", tags=["activity-drafts"])
 
 
-@router.post("/confirm")
+@router.post("/confirm", response_model=ActivityDraftConfirmResponse)
 async def api_confirm_draft(
     draft_id: str = Body(...),
     title: str | None = Body(None),

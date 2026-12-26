@@ -7,6 +7,12 @@ from fastapi.responses import JSONResponse
 
 from ..core.config import config, update_env_file
 from ..core.features import all_flags, set_flag
+from ._schemas import (
+    ConfigGetResponse,
+    ConfigSetResponse,
+    FlagSetResponse,
+    FlagsResponse,
+)
 
 router = APIRouter(prefix="/api", tags=["config"])
 
@@ -52,7 +58,7 @@ def _mask_key(key: str) -> str:
     return key[:6] + "****" + key[-4:]
 
 
-@router.get("/config")
+@router.get("/config", response_model=ConfigGetResponse)
 async def api_config_get():
     """设置面板：返回可编辑配置（密钥脱敏）。"""
     return {
@@ -86,7 +92,7 @@ async def api_config_get():
     }
 
 
-@router.post("/config")
+@router.post("/config", response_model=ConfigSetResponse)
 async def api_config_set(request: Request):
     """设置面板：写 .env 并热重载。仅接收白名单字段，密钥留空/保持脱敏值则不修改。"""
     try:
@@ -206,13 +212,13 @@ async def api_config_set(request: Request):
     return {"ok": True, "updated": updated}
 
 
-@router.get("/flags")
+@router.get("/flags", response_model=FlagsResponse)
 async def api_flags_get():
     """功能开关面板：返回全部开关当前值（含默认）与用途说明。"""
     return {"ok": True, "flags": all_flags(), "labels": _FLAG_LABELS}
 
 
-@router.post("/flags")
+@router.post("/flags", response_model=FlagSetResponse)
 async def api_flags_set(request: Request):
     """功能开关面板：写入单个开关，立即生效（pipeline 注入前动态读取）。"""
     try:

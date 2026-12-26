@@ -12,6 +12,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from ..agent import session as agent_session
 from ..core.log import logger
 from ..core.persona_profiles import active_user_id
+from ._schemas import (
+    AgentRetryResponse,
+    AgentRunResponse,
+    AgentTaskListResponse,
+    AgentTaskResponse,
+)
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
@@ -139,7 +145,7 @@ def _start_agent_task(task_id: str, *, request_epoch: int | None = None) -> asyn
     return bg
 
 
-@router.post("/tasks")
+@router.post("/tasks", response_model=AgentTaskResponse)
 async def api_agent_create(request: Request):
     """创建长任务：LLM 生成计划，返回任务与计划。
 
@@ -178,14 +184,14 @@ async def api_agent_create(request: Request):
         return JSONResponse({"ok": False, "error": f"创建失败：{e}"}, status_code=500)
 
 
-@router.get("/tasks")
+@router.get("/tasks", response_model=AgentTaskListResponse)
 async def api_agent_list(user_id: str = ""):
     """任务列表。"""
     uid = user_id or active_user_id()
     return {"ok": True, "tasks": agent_session.list_tasks(uid)}
 
 
-@router.get("/tasks/{task_id}")
+@router.get("/tasks/{task_id}", response_model=AgentTaskResponse)
 async def api_agent_get(task_id: str):
     """查询单个任务状态。"""
     task = agent_session._load(task_id)
@@ -194,7 +200,7 @@ async def api_agent_get(task_id: str):
     return {"ok": True, "task": agent_session.to_dict(task)}
 
 
-@router.post("/tasks/{task_id}/confirm-step")
+@router.post("/tasks/{task_id}/confirm-step", response_model=AgentTaskResponse)
 async def api_agent_confirm_step(task_id: str, step_index: int = -1, allow: bool = True):
     """确认/拒绝计划中的某一步（step_index 从 0 开始）。"""
     if step_index < 0:
@@ -208,7 +214,7 @@ async def api_agent_confirm_step(task_id: str, step_index: int = -1, allow: bool
     return {"ok": True, "task": agent_session.to_dict(task)}
 
 
-@router.post("/tasks/{task_id}/confirm-all")
+@router.post("/tasks/{task_id}/confirm-all", response_model=AgentTaskResponse)
 async def api_agent_confirm_all(task_id: str, allow: bool = True):
     """整体放行/拒绝计划所有步骤。"""
     task = agent_session.confirm_all(task_id, allow)
@@ -217,7 +223,7 @@ async def api_agent_confirm_all(task_id: str, allow: bool = True):
     return {"ok": True, "task": agent_session.to_dict(task)}
 
 
-@router.post("/tasks/{task_id}/run")
+@router.post("/tasks/{task_id}/run", response_model=AgentRunResponse)
 async def api_agent_run(task_id: str):
     """开始执行任务（后台）。确认事件经 GET /tasks/{id}/stream 推送。"""
     from ..core.reset import reset_epoch, reset_in_progress
@@ -238,7 +244,7 @@ async def api_agent_run(task_id: str):
 
 
 
-@router.post("/tasks/{task_id}/schedule")
+@router.post("/tasks/{task_id}/schedule", response_model=AgentTaskResponse)
 async def api_agent_schedule(task_id: str, request: Request):
     """给任务定时：body {delay_minutes: 30} 或 {at_ts: 1788900000}。
 
@@ -274,7 +280,7 @@ async def api_agent_schedule(task_id: str, request: Request):
     return {"ok": True, "task": agent_session.to_dict(updated or task)}
 
 
-@router.post("/tasks/{task_id}/retry")
+@router.post("/tasks/{task_id}/retry", response_model=AgentRetryResponse)
 async def api_agent_retry(task_id: str):
     """失败重试：重置为 planned 并立即重跑（受 max_attempts 限制）。"""
     from ..core.reset import reset_in_progress
@@ -300,7 +306,7 @@ async def api_agent_retry(task_id: str):
     return {"ok": True, "status": "running", "task": agent_session.to_dict(current)}
 
 
-@router.post("/tasks/{task_id}/cancel")
+@router.post("/tasks/{task_id}/cancel", response_model=AgentTaskResponse)
 async def api_agent_cancel(task_id: str):
     """取消任务。"""
     task = agent_session.cancel_task(task_id)
@@ -312,7 +318,7 @@ async def api_agent_cancel(task_id: str):
     return {"ok": True, "task": agent_session.to_dict(task)}
 
 
-@router.get("/tasks/{task_id}/stream")
+@router.get("/tasks/{task_id}/stream", response_class=StreamingResponse, response_model=None)
 async def api_agent_stream(task_id: str) -> StreamingResponse:
     """SSE 通道：推送该任务的确认请求与进度事件。"""
     # P2-10：不存在的任务直接 404——此前 setdefault 会为任意 id 创建一个

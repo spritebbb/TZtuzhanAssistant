@@ -1,4 +1,4 @@
-import { apiFetch } from './index'
+import { apiDelete, apiGet, apiJson, reraise, type ApiEnvelope } from './client'
 
 export type UnlockType = 'date' | 'goal' | 'event'
 export type LetterStatus = 'sealed' | 'ready' | 'opened'
@@ -37,19 +37,22 @@ export interface FutureLettersBoard {
   event_types: EventTypeOption[]
 }
 
+/** 未来信件板：生成 schema 的 `LetterListResponse` 外壳 + 视图收窄。 */
+type LetterListEnvelope = ApiEnvelope<'LetterListResponse', FutureLettersBoard>
+/** 单封信：生成 schema 的 `LetterDetailResponse` 外壳 + 视图收窄。 */
+type LetterDetailEnvelope = ApiEnvelope<'LetterDetailResponse', { letter?: FutureLetter }>
+
 async function letterRequest(path: string, init?: RequestInit): Promise<FutureLetter> {
-  const response = await apiFetch(path, init)
-  const data = await response.json()
-  if (!response.ok || !data.ok || !data.letter) {
+  const data = await apiJson<LetterDetailEnvelope>(path, init).catch(reraise('信没有寄出去，再试一次'))
+  if (!data.ok || !data.letter) {
     throw new Error(data.error || '信没有寄出去，再试一次')
   }
-  return data.letter as FutureLetter
+  return data.letter
 }
 
 export async function listFutureLetters(): Promise<FutureLettersBoard> {
-  const response = await apiFetch('/api/future-letters')
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '未来信件读取失败')
+  const data = await apiGet<LetterListEnvelope>('/api/future-letters').catch(reraise('未来信件读取失败'))
+  if (!data.ok) throw new Error(data.error || '未来信件读取失败')
   return {
     letters: Array.isArray(data.letters) ? data.letters : [],
     goal_options: Array.isArray(data.goal_options) ? data.goal_options : [],
@@ -77,7 +80,7 @@ export function openFutureLetter(letterId: number): Promise<FutureLetter> {
 }
 
 export async function deleteFutureLetter(letterId: number): Promise<void> {
-  const response = await apiFetch(`/api/future-letters/${letterId}`, { method: 'DELETE' })
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '信件删除失败')
+  const data = await apiDelete<ApiEnvelope<'OkResponse'>>(`/api/future-letters/${letterId}`)
+    .catch(reraise('信件删除失败'))
+  if (!data.ok) throw new Error(data.error || '信件删除失败')
 }

@@ -1,4 +1,4 @@
-import { apiFetch } from './index'
+import { apiDelete, apiGet, apiPost, reraise, type ApiEnvelope } from './client'
 
 export type PossibilityMode = 'dream' | 'parallel'
 
@@ -13,6 +13,11 @@ export interface PossibilityArtifact {
   created_at: string
   updated_at: string
 }
+
+/** `POST /api/possibilities/collect`：生成 schema 的外壳 + 视图收窄。 */
+type PossibilityCollectEnvelope = ApiEnvelope<'PossibilityCollectResponse', {
+  item?: PossibilityArtifact
+}>
 
 function parseItem(data: unknown): PossibilityArtifact {
   const item = (data ?? {}) as Record<string, unknown>
@@ -31,9 +36,9 @@ function parseItem(data: unknown): PossibilityArtifact {
 
 /** 轻量探针：feature flag 关闭或接口不可用时抛错，角落据此隐藏虚构创作区。 */
 export async function probePossibilities(): Promise<void> {
-  const response = await apiFetch('/api/possibilities')
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '梦境与平行可能性未开启')
+  const data = await apiGet<ApiEnvelope<'OkResponse'>>('/api/possibilities')
+    .catch(reraise('梦境与平行可能性未开启'))
+  if (!data.ok) throw new Error(data.error || '梦境与平行可能性未开启')
 }
 
 export async function generatePossibilityDraft(
@@ -41,13 +46,12 @@ export async function generatePossibilityDraft(
   title: string,
   premise: string,
 ): Promise<string> {
-  const response = await apiFetch('/api/possibilities/draft', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode, title, premise }),
-  })
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '草稿没有生成，稍后再试')
+  const data = await apiPost<ApiEnvelope<'PossibilityDraftResponse'>>('/api/possibilities/draft', {
+    mode,
+    title,
+    premise,
+  }).catch(reraise('草稿没有生成，稍后再试'))
+  if (!data.ok) throw new Error(data.error || '草稿没有生成，稍后再试')
   return String(data.draft ?? '')
 }
 
@@ -56,18 +60,17 @@ export async function collectPossibility(
   title: string,
   content: string,
 ): Promise<PossibilityArtifact> {
-  const response = await apiFetch('/api/possibilities/collect', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode, title, content }),
-  })
-  const data = await response.json()
-  if (!response.ok || !data.ok || !data.item) throw new Error(data.error || '收藏没有成功')
+  const data = await apiPost<PossibilityCollectEnvelope>('/api/possibilities/collect', {
+    mode,
+    title,
+    content,
+  }).catch(reraise('收藏没有成功'))
+  if (!data.ok || !data.item) throw new Error(data.error || '收藏没有成功')
   return parseItem(data.item)
 }
 
 export async function deletePossibility(id: number): Promise<void> {
-  const response = await apiFetch(`/api/possibilities/${id}`, { method: 'DELETE' })
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '删除没有成功')
+  const data = await apiDelete<ApiEnvelope<'OkResponse'>>(`/api/possibilities/${id}`)
+    .catch(reraise('删除没有成功'))
+  if (!data.ok) throw new Error(data.error || '删除没有成功')
 }

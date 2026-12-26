@@ -1,4 +1,5 @@
-import { apiFetch, getApiUrl } from './index'
+import { apiJson, apiGet, reraise, type ApiEnvelope } from './client'
+import { getApiUrl } from './index'
 
 export type GoalStatus = 'active' | 'paused' | 'completed' | 'cancelled'
 export type GoalSupportMode = 'companion' | 'reminder'
@@ -27,24 +28,27 @@ export interface SharedGoal {
   review: string
 }
 
+/** 单个共同目标：生成 schema 的 `GoalDetailResponse` 外壳 + 视图收窄。 */
+type GoalDetailEnvelope = ApiEnvelope<'GoalDetailResponse', { goal?: SharedGoal }>
+/** 共同目标列表：生成 schema 的 `GoalListResponse` 外壳 + 视图收窄。 */
+type GoalListEnvelope = ApiEnvelope<'GoalListResponse', { goals?: SharedGoal[] }>
+
 // P1-11：此前本模块整文件用裸 fetch（全仓唯一），丢失 apiFetch 的
 // baseUrl 与 Authorization 注入——远程 token 模式全 401、Vite dev 模式
 // 全 404、后端 423 锁定也不会触发全局锁屏。
 async function goalRequest(path: string, init?: RequestInit): Promise<SharedGoal> {
-  const response = await apiFetch(path, {
+  const data = await apiJson<GoalDetailEnvelope>(path, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-  })
-  const data = await response.json()
-  if (!response.ok || !data.ok || !data.goal) throw new Error(data.error || '共同目标更新失败')
-  return data.goal as SharedGoal
+  }).catch(reraise('共同目标更新失败'))
+  if (!data.ok || !data.goal) throw new Error(data.error || '共同目标更新失败')
+  return data.goal
 }
 
 export async function listGoals(): Promise<SharedGoal[]> {
-  const response = await apiFetch('/api/goals')
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '共同目标读取失败')
-  return data.goals as SharedGoal[]
+  const data = await apiGet<GoalListEnvelope>('/api/goals').catch(reraise('共同目标读取失败'))
+  if (!data.ok) throw new Error(data.error || '共同目标读取失败')
+  return data.goals ?? []
 }
 
 export function startGoal(payload: {

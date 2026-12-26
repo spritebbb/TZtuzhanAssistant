@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from ..core.log import logger
 from ..plugins import loader
 from ..plugins.context import dispatch_route
+from ._schemas import PluginDetailResponse, PluginListResponse, PluginSourceResponse
 
 router = APIRouter(prefix="/api", tags=["plugins"])
 
@@ -19,7 +20,7 @@ router = APIRouter(prefix="/api", tags=["plugins"])
 gateway = APIRouter(tags=["plugins"])
 
 
-@router.get("/plugins")
+@router.get("/plugins", response_model=PluginListResponse)
 async def api_plugins_list():
     """插件列表：元信息 + 状态 + 注册的能力 + 错误信息。
 
@@ -35,7 +36,7 @@ async def api_plugins_list():
     }
 
 
-@router.post("/plugins/{name}/enable")
+@router.post("/plugins/{name}/enable", response_model=PluginDetailResponse)
 async def api_plugin_enable(name: str):
     """启用插件：先加载，成功后再清除禁用标记（失败保持禁用，避免半注册状态残留）。
 
@@ -61,7 +62,7 @@ async def api_plugin_enable(name: str):
     return {"ok": True, "plugin": st}
 
 
-@router.post("/plugins/{name}/disable")
+@router.post("/plugins/{name}/disable", response_model=PluginDetailResponse)
 async def api_plugin_disable(name: str):
     """禁用插件：卸载并持久化禁用状态（重启后仍禁用）。"""
     if not loader.plugin_name_ok(name):
@@ -71,7 +72,7 @@ async def api_plugin_disable(name: str):
     return {"ok": True, "plugin": loader.plugin_states().get(name, {})}
 
 
-@router.post("/plugins/{name}/reload")
+@router.post("/plugins/{name}/reload", response_model=PluginDetailResponse)
 async def api_plugin_reload(name: str):
     """手动重载插件（禁用状态下返回 400）。"""
     if not loader.plugin_name_ok(name):
@@ -92,7 +93,7 @@ async def api_plugin_reload(name: str):
     return {"ok": True, "plugin": st}
 
 
-@router.get("/plugins/{name}/source")
+@router.get("/plugins/{name}/source", response_model=PluginSourceResponse)
 async def api_plugin_source(name: str):
     """查看插件源码（只读；仅限 plugins/ 目录内的 .py，防路径穿越）。"""
     if not loader.plugin_name_ok(name):
@@ -112,9 +113,21 @@ async def api_plugin_source(name: str):
     return {"ok": True, "name": name, "source": source[:100_000]}
 
 
-@gateway.api_route("/plugins/{plugin}/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+@gateway.api_route(
+    "/plugins/{plugin}/{path:path}",
+    methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
+    include_in_schema=False,
+)
 async def plugin_gateway(plugin: str, path: str, request: Request):
-    """插件 HTTP 路由网关：按 (插件, METHOD, /path) 分发到插件 handler。"""
+    """插件 HTTP 路由网关：按 (插件, METHOD, /path) 分发到插件 handler。
+
+    不进 OpenAPI 契约（``include_in_schema=False``）：这是一条覆盖五方法的
+    通配路由，响应形状完全由各插件的 handler 决定，无从静态声明；而同一个
+    APIRoute 多方法会产出同一个 ``operationId``，把它放进 schema 只会让
+    ``app.openapi()`` 连发四条 "Duplicate Operation ID" 警告，换不来任何有用
+    信息。插件自身的接口在插件文档里描述，不在
+    后端 OpenAPI 里冒充。
+    """
     handler = dispatch_route(plugin, request.method, "/" + path)
     if handler is None:
         return JSONResponse({"ok": False, "error": "插件路由不存在"}, status_code=404)

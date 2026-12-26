@@ -11,6 +11,11 @@ from pydantic import BaseModel, Field
 from ..core import possibilities
 from ..core.config import config
 from ..core.persona_profiles import active_user_id
+from ._schemas import (
+    OkResponse,
+    PossibilityCollectResponse,
+    PossibilityDraftResponse,
+)
 
 router = APIRouter(prefix="/api/possibilities", tags=["possibilities"])
 
@@ -31,7 +36,7 @@ class CollectBody(BaseModel):
     content: str = Field()
 
 
-@router.get("")
+@router.get("", response_model=OkResponse)
 async def api_status():
     """轻量探针：前端据此决定是否渲染虚构创作区（flag 关闭时 403，同款降级）。"""
     if not config.possibilities_enabled:
@@ -39,7 +44,7 @@ async def api_status():
     return {"ok": True}
 
 
-@router.post("/draft")
+@router.post("/draft", response_model=PossibilityDraftResponse)
 async def api_draft(body: DraftBody):
     if not config.possibilities_enabled:
         return _disabled()
@@ -51,7 +56,7 @@ async def api_draft(body: DraftBody):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
 
-@router.post("/collect")
+@router.post("/collect", response_model=PossibilityCollectResponse)
 async def api_collect(body: CollectBody):
     if not config.possibilities_enabled:
         return _disabled()
@@ -64,7 +69,7 @@ async def api_collect(body: CollectBody):
     return {"ok": True, "item": item}
 
 
-@router.delete("/{artifact_id}")
+@router.delete("/{artifact_id}", response_model=OkResponse)
 async def api_delete(artifact_id: int):
     if not config.possibilities_enabled:
         return _disabled()

@@ -1,4 +1,4 @@
-import { apiFetch } from './index'
+import { apiDelete, apiGet, apiJson, reraise, type ApiEnvelope } from './client'
 
 interface RelationshipVersionSnapshotState {
   affection: number
@@ -70,6 +70,13 @@ export interface RelationshipVersionComparison {
   numeric_deltas: Record<string, number>
   changes: RelationshipVersionChange[]
 }
+
+/** 检查点列表：生成 schema 的 `RelationshipVersionListResponse` 外壳。 */
+type RelationshipVersionListEnvelope = ApiEnvelope<'RelationshipVersionListResponse'>
+/** 新建检查点：生成 schema 的 `RelationshipVersionCreateResponse` 外壳。 */
+type RelationshipVersionCreateEnvelope = ApiEnvelope<'RelationshipVersionCreateResponse'>
+/** 版本对比：生成 schema 的 `RelationshipVersionCompareResponse` 外壳。 */
+type RelationshipVersionCompareEnvelope = ApiEnvelope<'RelationshipVersionCompareResponse'>
 
 function parseState(data: unknown): RelationshipVersionSnapshotState {
   const state = (data ?? {}) as Record<string, unknown>
@@ -170,20 +177,19 @@ function parseComparison(data: unknown): RelationshipVersionComparison {
 
 /** 列出关系版本检查点；flag 关闭或接口不可用时抛错，角落据此隐藏本区。 */
 export async function listRelationshipVersions(): Promise<RelationshipVersion[]> {
-  const response = await apiFetch('/api/relationship-versions')
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '不同版本的我们未开启')
+  const data = await apiGet<RelationshipVersionListEnvelope>('/api/relationship-versions')
+    .catch(reraise('不同版本的我们未开启'))
+  if (!data.ok) throw new Error(data.error || '不同版本的我们未开启')
   return (Array.isArray(data.versions) ? data.versions : []).map(parseVersion)
 }
 
 export async function captureRelationshipVersion(label: string): Promise<RelationshipVersion> {
-  const response = await apiFetch('/api/relationship-versions', {
+  const data = await apiJson<RelationshipVersionCreateEnvelope>('/api/relationship-versions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ label }),
-  })
-  const data = await response.json()
-  if (!response.ok || !data.ok || !data.version) throw new Error(data.error || '版本没有留下，再试一次')
+  }).catch(reraise('版本没有留下，再试一次'))
+  if (!data.ok || !data.version) throw new Error(data.error || '版本没有留下，再试一次')
   return parseVersion(data.version)
 }
 
@@ -192,14 +198,15 @@ export async function compareRelationshipVersions(
   afterId: number,
 ): Promise<RelationshipVersionComparison> {
   const query = `before_id=${encodeURIComponent(String(beforeId))}&after_id=${encodeURIComponent(String(afterId))}`
-  const response = await apiFetch(`/api/relationship-versions/compare?${query}`)
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '比较没有成功')
+  const data = await apiGet<RelationshipVersionCompareEnvelope>(
+    `/api/relationship-versions/compare?${query}`,
+  ).catch(reraise('比较没有成功'))
+  if (!data.ok) throw new Error(data.error || '比较没有成功')
   return parseComparison(data)
 }
 
 export async function deleteRelationshipVersion(id: number): Promise<void> {
-  const response = await apiFetch(`/api/relationship-versions/${id}`, { method: 'DELETE' })
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '删除没有成功')
+  const data = await apiDelete<ApiEnvelope<'OkResponse'>>(`/api/relationship-versions/${id}`)
+    .catch(reraise('删除没有成功'))
+  if (!data.ok) throw new Error(data.error || '删除没有成功')
 }

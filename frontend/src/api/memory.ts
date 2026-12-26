@@ -1,4 +1,6 @@
-import { apiFetch } from './index'
+import {
+  ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, reraise, type ApiEnvelope,
+} from './client'
 
 export interface FactItem {
   id: number
@@ -16,59 +18,51 @@ export interface FactItem {
   conflicting_content: string | null
 }
 
+/** `GET /api/memory/facts`：生成 schema 的外壳 + 视图收窄。 */
+type FactListEnvelope = ApiEnvelope<'FactListResponse', { facts?: FactItem[] }>
+
 export async function getFacts(limit = 200): Promise<FactItem[]> {
-  const response = await apiFetch(`/api/memory/facts?limit=${limit}`)
-  if (!response.ok) throw new Error('记忆读取失败')
-  const data = await response.json()
+  const data = await apiGet<FactListEnvelope>(`/api/memory/facts?limit=${limit}`)
+    .catch(reraise('记忆读取失败'))
   return Array.isArray(data.facts) ? data.facts : []
 }
 
 export async function updateFact(id: number, content: string): Promise<void> {
-  const response = await apiFetch(`/api/memory/facts/${id}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content }),
-  })
-  if (!response.ok) throw new Error('改写失败')
+  await apiPut<ApiEnvelope<'OkResponse'>>(`/api/memory/facts/${id}`, { content })
+    .catch(reraise('改写失败'))
 }
 
 export async function deleteFact(id: number, expectedVersion?: string): Promise<void> {
   const query = expectedVersion ? `?expected_version=${encodeURIComponent(expectedVersion)}` : ''
-  const response = await apiFetch(`/api/memory/facts/${id}${query}`, { method: 'DELETE' })
-  if (!response.ok) throw new Error(response.status === 404 ? '这条记忆不存在' : '删除失败')
+  try {
+    await apiDelete<ApiEnvelope<'OkResponse'>>(`/api/memory/facts/${id}${query}`)
+  } catch (error) {
+    throw new Error(error instanceof ApiError && error.status === 404 ? '这条记忆不存在' : '删除失败')
+  }
 }
 
 export async function updateFactSurfacePolicy(
   id: number,
   surfacePolicy: 'normal' | 'do_not_proactively_surface',
 ): Promise<void> {
-  const response = await apiFetch(`/api/memory/facts/${id}/surface-policy`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ surface_policy: surfacePolicy }),
-  })
-  if (!response.ok) throw new Error('呈现策略更新失败')
+  await apiPatch<ApiEnvelope<'OkResponse'>>(`/api/memory/facts/${id}/surface-policy`, {
+    surface_policy: surfacePolicy,
+  }).catch(reraise('呈现策略更新失败'))
 }
 
 export async function updateFactPinned(id: number, pinned: boolean): Promise<void> {
-  const response = await apiFetch(`/api/memory/facts/${id}/pinned`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pinned }),
-  })
-  if (!response.ok) throw new Error('固定设置更新失败')
+  await apiPatch<ApiEnvelope<'OkResponse'>>(`/api/memory/facts/${id}/pinned`, { pinned })
+    .catch(reraise('固定设置更新失败'))
 }
 
 export async function resolveFactConflict(
   id: number,
   action: 'accept_new' | 'keep_existing',
 ): Promise<void> {
-  const response = await apiFetch(`/api/memory/facts/${id}/resolve-conflict`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action }),
-  })
-  if (!response.ok) throw new Error('冲突记忆确认失败')
+  await apiPost<ApiEnvelope<'FactConflictResolutionResponse'>>(
+    `/api/memory/facts/${id}/resolve-conflict`,
+    { action },
+  ).catch(reraise('冲突记忆确认失败'))
 }
 
 export interface HerProfileSection {
@@ -77,10 +71,12 @@ export interface HerProfileSection {
   items: string[]
 }
 
+/** `GET /api/memory/her-profile`：生成 schema 的外壳 + 视图收窄。 */
+type HerProfileEnvelope = ApiEnvelope<'HerProfileResponse', { sections?: HerProfileSection[] }>
+
 export async function getHerProfile(): Promise<HerProfileSection[]> {
-  const response = await apiFetch('/api/memory/her-profile')
-  if (!response.ok) throw new Error('她的侧面读取失败')
-  const data = await response.json()
+  const data = await apiGet<HerProfileEnvelope>('/api/memory/her-profile')
+    .catch(reraise('她的侧面读取失败'))
   return Array.isArray(data.sections) ? data.sections : []
 }
 
@@ -105,10 +101,16 @@ export interface InteractionStyle {
   styleMap: StyleMapEntry[]
 }
 
+/** `GET /api/memory/interaction-style`：生成 schema 的外壳 + 视图收窄。 */
+type InteractionStyleEnvelope = ApiEnvelope<'InteractionStyleResponse', {
+  style?: string
+  terms?: UserTerm[]
+  style_map?: StyleMapEntry[]
+}>
+
 export async function getInteractionStyle(): Promise<InteractionStyle> {
-  const response = await apiFetch('/api/memory/interaction-style')
-  if (!response.ok) throw new Error('互动偏好读取失败')
-  const data = await response.json()
+  const data = await apiGet<InteractionStyleEnvelope>('/api/memory/interaction-style')
+    .catch(reraise('互动偏好读取失败'))
   return {
     style: String(data.style ?? ''),
     terms: Array.isArray(data.terms) ? data.terms : [],
@@ -117,18 +119,22 @@ export async function getInteractionStyle(): Promise<InteractionStyle> {
 }
 
 export async function resetInteractionStyle(): Promise<void> {
-  const response = await apiFetch('/api/memory/interaction-style', { method: 'DELETE' })
-  if (!response.ok) throw new Error('重置失败')
+  await apiDelete<ApiEnvelope<'OkResponse'>>('/api/memory/interaction-style')
+    .catch(reraise('重置失败'))
 }
 
 export async function deleteUserTerm(id: number): Promise<void> {
-  const response = await apiFetch(`/api/memory/terms/${id}`, { method: 'DELETE' })
-  if (!response.ok) throw new Error('删除失败')
+  await apiDelete<ApiEnvelope<'OkResponse'>>(`/api/memory/terms/${id}`).catch(reraise('删除失败'))
 }
 
 export async function deleteStyleMapEntry(id: number): Promise<void> {
-  const response = await apiFetch(`/api/memory/style-map/${id}`, { method: 'DELETE' })
-  if (!response.ok) throw new Error(response.status === 404 ? '这条表达观察不存在' : '删除失败')
+  try {
+    await apiDelete<ApiEnvelope<'OkResponse'>>(`/api/memory/style-map/${id}`)
+  } catch (error) {
+    throw new Error(
+      error instanceof ApiError && error.status === 404 ? '这条表达观察不存在' : '删除失败',
+    )
+  }
 }
 
 export interface PendingThought {
@@ -148,19 +154,24 @@ export interface PendingThoughtsData {
   stats: { total: number; pending: number; expressed: number; dismissed: number }
 }
 
+/** `GET /api/memory/pending-thoughts`：生成 schema 的外壳 + 视图收窄。 */
+type PendingThoughtsEnvelope = ApiEnvelope<'PendingThoughtsResponse', {
+  thoughts?: PendingThought[]
+  stats?: PendingThoughtsData['stats']
+}>
+
 export async function getPendingThoughts(): Promise<PendingThoughtsData> {
-  const response = await apiFetch('/api/memory/pending-thoughts')
-  if (!response.ok) throw new Error('心事读取失败')
-  const data = await response.json()
+  const data = await apiGet<PendingThoughtsEnvelope>('/api/memory/pending-thoughts')
+    .catch(reraise('心事读取失败'))
   return {
-    thoughts: (Array.isArray(data.thoughts) ? data.thoughts : []) as PendingThought[],
+    thoughts: Array.isArray(data.thoughts) ? data.thoughts : [],
     stats: data.stats ?? { total: 0, pending: 0, expressed: 0, dismissed: 0 },
   }
 }
 
 export async function dismissPendingThought(id: number): Promise<void> {
-  const response = await apiFetch(`/api/memory/pending-thoughts/${id}/dismiss`, { method: 'POST' })
-  if (!response.ok) throw new Error('放下失败')
+  await apiPost<ApiEnvelope<'OkResponse'>>(`/api/memory/pending-thoughts/${id}/dismiss`)
+    .catch(reraise('放下失败'))
 }
 
 // ---- 38项#32 反馈记录：reply_quality 学习候选的查看 / 确认 / 删除 ----
@@ -181,20 +192,32 @@ export interface LearningCandidate {
   expires_at: string | null
 }
 
+/** `GET /api/memory/learning-candidates`：生成 schema 的外壳 + 视图收窄。 */
+type LearningCandidateListEnvelope = ApiEnvelope<'LearningCandidateListResponse', {
+  items?: LearningCandidate[]
+}>
+
 export async function getLearningCandidates(includeRevoked = false): Promise<LearningCandidate[]> {
   const query = includeRevoked ? '?include_revoked=true' : ''
-  const response = await apiFetch(`/api/memory/learning-candidates${query}`)
-  if (!response.ok) throw new Error('反馈记录读取失败')
-  const data = await response.json()
+  const data = await apiGet<LearningCandidateListEnvelope>(`/api/memory/learning-candidates${query}`)
+    .catch(reraise('反馈记录读取失败'))
   return Array.isArray(data.items) ? data.items : []
 }
 
 export async function confirmLearningCandidate(id: number): Promise<void> {
-  const response = await apiFetch(`/api/memory/learning-candidates/${id}/confirm`, { method: 'POST' })
-  if (!response.ok) throw new Error('确认失败，稍后再试')
+  await apiPost<ApiEnvelope<'LearningCandidateActionResponse'>>(
+    `/api/memory/learning-candidates/${id}/confirm`,
+  ).catch(reraise('确认失败，稍后再试'))
 }
 
 export async function revokeLearningCandidate(id: number): Promise<void> {
-  const response = await apiFetch(`/api/memory/learning-candidates/${id}`, { method: 'DELETE' })
-  if (!response.ok) throw new Error(response.status === 404 ? '这条反馈不存在' : '删除失败，稍后再试')
+  try {
+    await apiDelete<ApiEnvelope<'LearningCandidateActionResponse'>>(
+      `/api/memory/learning-candidates/${id}`,
+    )
+  } catch (error) {
+    throw new Error(
+      error instanceof ApiError && error.status === 404 ? '这条反馈不存在' : '删除失败，稍后再试',
+    )
+  }
 }

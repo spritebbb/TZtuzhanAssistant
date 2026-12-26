@@ -1,4 +1,4 @@
-import { apiFetch } from './index'
+import { apiGet, reraise, type ApiEnvelope } from './client'
 
 export interface UnlockSlot {
   key: string
@@ -9,9 +9,10 @@ export interface UnlockSlot {
   content: string | null
 }
 
+/** `GET /api/unlocks`：生成 schema 的外壳 + 视图收窄。 */
+type UnlockListEnvelope = ApiEnvelope<'UnlockListResponse', { slots?: UnlockSlot[] }>
+
 export async function getUnlocks(): Promise<UnlockSlot[]> {
-  const response = await apiFetch('/api/unlocks')
-  if (!response.ok) throw new Error('收集册读取失败')
-  const data = await response.json()
+  const data = await apiGet<UnlockListEnvelope>('/api/unlocks').catch(reraise('收集册读取失败'))
   return Array.isArray(data.slots) ? data.slots : []
 }

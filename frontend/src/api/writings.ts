@@ -1,4 +1,5 @@
-import { apiFetch, getApiUrl } from './index'
+import { apiGet, apiJson, apiPost, apiPut, reraise, type ApiEnvelope } from './client'
+import { getApiUrl } from './index'
 
 export interface WritingTurn {
   id: number
@@ -23,19 +24,22 @@ export interface CoWriting {
   outline?: Record<string, string[]>
 }
 
+/** 单篇共同创作：生成 schema 的 `WritingDetailResponse` 外壳 + 视图收窄。 */
+type WritingDetailEnvelope = ApiEnvelope<'WritingDetailResponse', { writing?: CoWriting }>
+/** 共同创作列表：生成 schema 的 `WritingListResponse` 外壳 + 视图收窄。 */
+type WritingListEnvelope = ApiEnvelope<'WritingListResponse', { writings?: CoWriting[] }>
+
 async function writingRequest(path: string, init?: RequestInit): Promise<CoWriting> {
-  const response = await apiFetch(path, init)
-  const data = await response.json()
-  if (!response.ok || !data.ok || !data.writing) {
+  const data = await apiJson<WritingDetailEnvelope>(path, init).catch(reraise('故事没有记上，再试一次'))
+  if (!data.ok || !data.writing) {
     throw new Error(data.error || '故事没有记上，再试一次')
   }
-  return data.writing as CoWriting
+  return data.writing
 }
 
 export async function listWritings(): Promise<CoWriting[]> {
-  const response = await apiFetch('/api/writings')
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '故事列表读取失败')
+  const data = await apiGet<WritingListEnvelope>('/api/writings').catch(reraise('故事列表读取失败'))
+  if (!data.ok) throw new Error(data.error || '故事列表读取失败')
   return Array.isArray(data.writings) ? data.writings : []
 }
 
@@ -93,22 +97,23 @@ export interface OutlineDraft {
   version: number
 }
 
+/** 大纲草稿/确认：生成 schema 的 `WritingOutlineResponse` 外壳 + 视图收窄。 */
+type WritingOutlineEnvelope = ApiEnvelope<'WritingOutlineResponse', OutlineDraft>
+
 export async function getOutlineDraft(activityId: number): Promise<OutlineDraft> {
-  const response = await apiFetch(`/api/writings/${activityId}/outline-draft`, { method: 'POST' })
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '大纲草稿生成失败')
-  return data as OutlineDraft
+  const data = await apiPost<WritingOutlineEnvelope>(`/api/writings/${activityId}/outline-draft`)
+    .catch(reraise('大纲草稿生成失败'))
+  if (!data.ok) throw new Error(data.error || '大纲草稿生成失败')
+  return data
 }
 
 export async function confirmOutline(
   activityId: number, outline: Record<string, string[]>, expectedVersion: number,
 ): Promise<OutlineDraft> {
-  const response = await apiFetch(`/api/writings/${activityId}/outline`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ outline, expected_version: expectedVersion }),
-  })
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '大纲保存失败')
-  return data as OutlineDraft
+  const data = await apiPut<WritingOutlineEnvelope>(`/api/writings/${activityId}/outline`, {
+    outline,
+    expected_version: expectedVersion,
+  }).catch(reraise('大纲保存失败'))
+  if (!data.ok) throw new Error(data.error || '大纲保存失败')
+  return data
 }

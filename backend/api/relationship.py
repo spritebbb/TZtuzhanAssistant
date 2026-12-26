@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from ..core import relationship_export
 from ..core.persona_profiles import active_user_id
 from ..core.relationship_export import BundleError
+from ._schemas import RestorePreviewResponse, RestoreResponse
 
 router = APIRouter(prefix="/api/relationship", tags=["relationship"])
 
@@ -26,7 +27,7 @@ def _error(exc: BundleError, status_code: int = 400) -> JSONResponse:
     return JSONResponse({"ok": False, "error": str(exc)}, status_code=status_code)
 
 
-@router.get("/export")
+@router.get("/export", response_class=Response, response_model=None)
 async def api_export_relationship(categories: str | None = None):
     """导出当前人格的关系数据（JSON 下载）。categories 为逗号分隔类别。"""
     selected = [item.strip() for item in categories.split(",")] if categories else None
@@ -44,7 +45,7 @@ async def api_export_relationship(categories: str | None = None):
     )
 
 
-@router.post("/restore/preview")
+@router.post("/restore/preview", response_model=RestorePreviewResponse)
 async def api_preview_restore(body: RestoreBody):
     try:
         preview = await asyncio.to_thread(
@@ -55,7 +56,7 @@ async def api_preview_restore(body: RestoreBody):
     return {"ok": True, "preview": preview}
 
 
-@router.post("/restore")
+@router.post("/restore", response_model=RestoreResponse)
 async def api_restore_relationship(body: RestoreBody):
     try:
         result = await asyncio.to_thread(

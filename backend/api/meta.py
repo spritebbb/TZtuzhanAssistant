@@ -13,6 +13,7 @@ from ..core.mood import current_mood
 from ..core.persona_profiles import active_profile, active_user_id
 from ..plugins.loader import ui_capabilities
 from ..tools.base import ToolRegistry
+from ._schemas import MetaResponse, PresenceResponse
 
 router = APIRouter(prefix="/api", tags=["meta"])
 
@@ -76,7 +77,7 @@ def _memory_status() -> dict:
         return {"vector_enabled": False, "vector_count": 0, "embed_mode": "unknown"}
 
 
-@router.get("/meta")
+@router.get("/meta", response_model=MetaResponse)
 async def api_meta(session_id: str = ""):
     """工具开关状态 + 完整工具清单 + 基本信息 + 心情。session_id 可选：传入时按会话隔离用户身份。"""
     import asyncio
@@ -130,7 +131,7 @@ async def api_meta(session_id: str = ""):
     }
 
 
-@router.get("/presence")
+@router.get("/presence", response_model=PresenceResponse)
 async def api_presence():
     """她此刻在做什么（行程只读）+ 最近的生活事件（体验收口状态行）。
 

@@ -1,4 +1,5 @@
 // 对话 API（SSE 流式）
+import { apiJson, reraise, type ApiEnvelope } from './client'
 import { apiFetch } from './index'
 import type { MessageExplanation } from './sessions'
 import type { ActivityDraft } from './activityDrafts'
@@ -43,6 +44,7 @@ export async function streamChat(
   if (ephemeral) body.set('ephemeral', 'true')
   if (regenerate) body.set('regenerate', 'true')
 
+  // SSE：必须拿原始 Response 读流，不能走 apiJson（它会整体吞掉响应体）
   const res = await apiFetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -86,24 +88,26 @@ export interface VisionResult {
   imageUrl: string | null
 }
 
+/** `POST /api/vision`：生成 schema 的外壳 + 视图收窄。 */
+type VisionEnvelope = ApiEnvelope<'VisionResponse', { image_url?: string | null }>
+
 // 38项#32 整轮反馈：标记「这轮回答不好」→ reply_quality 学习候选
 // （整轮方案：后端自己定位最近一轮，前端不传消息 id）
 export async function sendReplyFeedback(reason?: string): Promise<{ id: number; duplicate: boolean }> {
-  const response = await apiFetch('/api/chat/feedback', {
+  const data = await apiJson<ApiEnvelope<'ChatFeedbackResponse'>>('/api/chat/feedback', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(reason ? { reason } : {}),
-  })
-  const data = await response.json().catch(() => ({}) as Record<string, unknown>)
-  if (!response.ok || !data.ok) throw new Error(String(data.error || '反馈失败，稍后再试'))
+  }).catch(reraise('反馈失败，稍后再试'))
+  if (!data.ok) throw new Error(data.error || '反馈失败，稍后再试')
   return { id: Number(data.id ?? 0), duplicate: Boolean(data.duplicate) }
 }
 
 export async function uploadVision(file: File): Promise<VisionResult> {
   const fd = new FormData()
   fd.append('file', file)
-  const r = await apiFetch('/api/vision', { method: 'POST', body: fd })
-  const d = await r.json()
-  if (!r.ok || !d.description) throw new Error(d.error || '识图失败')
+  const d = await apiJson<VisionEnvelope>('/api/vision', { method: 'POST', body: fd })
+    .catch(reraise('识图失败'))
+  if (!d.description) throw new Error(d.error || '识图失败')
   return { description: d.description, imageUrl: d.image_url ?? null }
 }

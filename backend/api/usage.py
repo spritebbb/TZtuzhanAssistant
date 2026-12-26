@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query
 from ..core.config import config
 from ..core.userdb import usage_summary
 from ..core.persona_profiles import active_user_id
+from ._schemas import UsageSummaryResponse
 
 router = APIRouter(prefix="/api/usage", tags=["usage"])
 
@@ -18,7 +19,7 @@ def _cost(prompt: int, completion: int) -> float:
     )
 
 
-@router.get("/summary")
+@router.get("/summary", response_model=UsageSummaryResponse)
 async def api_usage_summary(days: int = Query(7, ge=1, le=90)):
     data = usage_summary(active_user_id(), days)
     data["today"]["cost"] = _cost(data["today"]["prompt"], data["today"]["completion"])

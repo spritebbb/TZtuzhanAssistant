@@ -1,4 +1,4 @@
-import { apiFetch } from './index'
+import { apiDelete, apiGet, apiPost, reraise, type ApiEnvelope } from './client'
 
 export interface SnapshotMilestone {
   days: number
@@ -34,10 +34,20 @@ export interface RelationshipSnapshotsBoard {
   snapshots: RelationshipSnapshot[]
 }
 
+/** 纪念页状态：生成 schema 的 `SnapshotStateResponse` 外壳 + 视图收窄。 */
+type SnapshotStateEnvelope = ApiEnvelope<'SnapshotStateResponse', {
+  milestones?: SnapshotMilestone[]
+  snapshots?: RelationshipSnapshot[]
+}>
+/** 新建纪念页：生成 schema 的 `SnapshotCreateResponse` 外壳 + 视图收窄。 */
+type SnapshotCreateEnvelope = ApiEnvelope<'SnapshotCreateResponse', {
+  snapshot?: RelationshipSnapshot
+}>
+
 export async function listRelationshipSnapshots(): Promise<RelationshipSnapshotsBoard> {
-  const response = await apiFetch('/api/relationship-snapshots')
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '纪念页读取失败')
+  const data = await apiGet<SnapshotStateEnvelope>('/api/relationship-snapshots')
+    .catch(reraise('纪念页读取失败'))
+  if (!data.ok) throw new Error(data.error || '纪念页读取失败')
   return {
     start_date: data.start_date ?? null,
     today: typeof data.today === 'string' ? data.today : '',
@@ -48,20 +58,17 @@ export async function listRelationshipSnapshots(): Promise<RelationshipSnapshots
 }
 
 export async function createRelationshipSnapshot(days: number): Promise<RelationshipSnapshot> {
-  const response = await apiFetch('/api/relationship-snapshots', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ snapshot_days: days }),
-  })
-  const data = await response.json()
-  if (!response.ok || !data.ok || !data.snapshot) {
+  const data = await apiPost<SnapshotCreateEnvelope>('/api/relationship-snapshots', {
+    snapshot_days: days,
+  }).catch(reraise('这一页没有整理好，再试一次'))
+  if (!data.ok || !data.snapshot) {
     throw new Error(data.error || '这一页没有整理好，再试一次')
   }
-  return data.snapshot as RelationshipSnapshot
+  return data.snapshot
 }
 
 export async function deleteRelationshipSnapshot(days: number): Promise<void> {
-  const response = await apiFetch(`/api/relationship-snapshots/${days}`, { method: 'DELETE' })
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '删除没有成功')
+  const data = await apiDelete<ApiEnvelope<'OkResponse'>>(`/api/relationship-snapshots/${days}`)
+    .catch(reraise('删除没有成功'))
+  if (!data.ok) throw new Error(data.error || '删除没有成功')
 }

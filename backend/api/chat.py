@@ -15,6 +15,7 @@ from ..core.log import logger
 from ..core.pipeline import process
 from ..core.current_user import current_user_id
 from ..session.store import CURRENT_SESSION_ID, append_messages, get_messages
+from ._schemas import ChatFeedbackResponse, OkResponse
 
 # 公共会话 id 保持 current；数据层按当前人格映射到独立用户命名空间。
 def _user_id(session_id: str) -> str:
@@ -38,7 +39,7 @@ def _sse(obj: dict) -> str:
     return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
 
 
-@router.post("/chat")
+@router.post("/chat", response_class=StreamingResponse, response_model=None)
 async def api_chat(
     request: Request,
     text: str = Form(""),
@@ -407,7 +408,7 @@ async def api_chat(
     return StreamingResponse(sse(), media_type="text/event-stream")
 
 
-@router.post("/chat/{request_id}/cancel")
+@router.post("/chat/{request_id}/cancel", response_model=OkResponse)
 async def api_chat_cancel(request_id: str):
     task = _bg_by_request.get(request_id)
     if task is None or task.done():
@@ -416,7 +417,7 @@ async def api_chat_cancel(request_id: str):
     return {"ok": True}
 
 
-@router.post("/chat/feedback")
+@router.post("/chat/feedback", response_model=ChatFeedbackResponse)
 async def api_chat_feedback(request: Request):
     """38项#32 整轮反馈：「这轮回答不好」→ reply_quality 学习候选。
 

@@ -12,6 +12,15 @@ from ..core import knowledge
 from ..core.config import config
 from ..core.log import logger
 from ..core.persona_profiles import active_user_id
+from ._schemas import (
+    KnowledgeDocumentListResponse,
+    KnowledgeImportJobResponse,
+    KnowledgeOpinionExtractResponse,
+    KnowledgeOpinionListResponse,
+    KnowledgeOpinionResponse,
+    KnowledgeUploadResponse,
+    OkResponse,
+)
 
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
@@ -21,7 +30,7 @@ class OpinionCreate(BaseModel):
     source_spans: list[dict]
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
 
-@router.post("/upload")
+@router.post("/upload", response_model=KnowledgeUploadResponse)
 async def api_knowledge_upload(file: UploadFile):
     uid = active_user_id()
     max_size = config.kb_max_file_mb * 1024 * 1024
@@ -55,7 +64,7 @@ class ImportUrlPayload(BaseModel):
     url: str = Field(..., max_length=2048)
 
 
-@router.post("/import-url")
+@router.post("/import-url", response_model=KnowledgeImportJobResponse)
 async def api_import_url(payload: ImportUrlPayload):
     """L01 网页导入：校验通过后返回 202 + job_id（worker 抓取解析，可取消）。"""
     from ..core import document_import
@@ -68,7 +77,7 @@ async def api_import_url(payload: ImportUrlPayload):
     return JSONResponse({"ok": True, **job}, status_code=202)
 
 
-@router.get("/import-jobs/{job_id}")
+@router.get("/import-jobs/{job_id}", response_model=KnowledgeImportJobResponse)
 async def api_import_job(job_id: str):
     from ..core import document_import
 
@@ -78,7 +87,7 @@ async def api_import_job(job_id: str):
     return {"ok": True, **state}
 
 
-@router.post("/import-jobs/{job_id}/cancel")
+@router.post("/import-jobs/{job_id}/cancel", response_model=KnowledgeImportJobResponse)
 async def api_cancel_import_job(job_id: str):
     from ..core import document_import
 
@@ -87,13 +96,13 @@ async def api_cancel_import_job(job_id: str):
     return {"ok": True, "job_id": job_id, "status": "cancelled"}
 
 
-@router.get("/documents")
+@router.get("/documents", response_model=KnowledgeDocumentListResponse)
 async def api_knowledge_list():
     documents = await asyncio.to_thread(knowledge.list_documents, active_user_id())
     return {"ok": True, "documents": documents}
 
 
-@router.delete("/documents/{doc_id}")
+@router.delete("/documents/{doc_id}", response_model=OkResponse)
 async def api_knowledge_delete(doc_id: int):
     from ..core import document_import
 
@@ -105,7 +114,7 @@ async def api_knowledge_delete(doc_id: int):
     return {"ok": True}
 
 
-@router.get("/opinions")
+@router.get("/opinions", response_model=KnowledgeOpinionListResponse)
 async def api_opinion_list(document_id: int | None = None):
     opinions = await asyncio.to_thread(
         knowledge.list_opinions, active_user_id(), document_id,
@@ -113,7 +122,7 @@ async def api_opinion_list(document_id: int | None = None):
     return {"ok": True, "opinions": opinions}
 
 
-@router.post("/documents/{doc_id}/opinions")
+@router.post("/documents/{doc_id}/opinions", response_model=KnowledgeOpinionResponse)
 async def api_opinion_create(doc_id: int, payload: OpinionCreate):
     try:
         opinion = await asyncio.to_thread(
@@ -126,7 +135,8 @@ async def api_opinion_create(doc_id: int, payload: OpinionCreate):
     return {"ok": True, "opinion": opinion}
 
 
-@router.post("/documents/{doc_id}/extract-opinions")
+@router.post("/documents/{doc_id}/extract-opinions",
+             response_model=KnowledgeOpinionExtractResponse)
 async def api_opinion_extract(doc_id: int):
     """书架面板「读出观点」：LLM 通读该文档，提炼带来源的观点（0-2 条）。"""
     try:
@@ -142,7 +152,7 @@ async def api_opinion_extract(doc_id: int):
     return {"ok": True, "opinions": opinions}
 
 
-@router.delete("/opinions/{opinion_id}")
+@router.delete("/opinions/{opinion_id}", response_model=OkResponse)
 async def api_opinion_revoke(opinion_id: int):
     ok = await asyncio.to_thread(knowledge.revoke_opinion, active_user_id(), opinion_id)
     if not ok:

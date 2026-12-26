@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from ..core import sealing
 from ..core.persona_profiles import active_user_id
 from ..core.relationship_export import BundleError
+from ._schemas import SealingPreviewResponse
 
 router = APIRouter(prefix="/api/sealing", tags=["sealing"])
 
@@ -21,7 +22,7 @@ class SealBody(BaseModel):
     letter: bool = True
 
 
-@router.post("")
+@router.post("", response_class=Response, response_model=None)
 async def api_seal(body: SealBody):
     try:
         bundle = await sealing.seal(
@@ -39,7 +40,7 @@ async def api_seal(body: SealBody):
     )
 
 
-@router.post("/preview")
+@router.post("/preview", response_model=SealingPreviewResponse)
 async def api_seal_preview(body: SealBody):
     """不生成告别信、不触发模型：只回传范围与计数，供封存前确认。"""
     from ..core.relationship_export import export_bundle

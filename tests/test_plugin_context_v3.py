@@ -242,6 +242,10 @@ def test_tavern_bridge_and_world_feeds_disabled_by_default(isolated_data_dir) ->
 def test_world_feeds_skips_scheduling_without_running_loop(isolated_data_dir) -> None:
     """同步上下文（无事件循环）加载：只跳过调度，不抛错，路由照常登记。"""
     _reset_loader_state()
+    # xdist 同一 worker 里，前一个用例可能留下没被取消的定时任务（异步用例在
+    # 上一个事件循环里注册的）。先按插件名清干净，否则下面的
+    # ``_SCHED_TASKS`` 断言会读到「别人的」任务而假失败。
+    plugctx.cleanup_plugin("world_feeds")
     assert loader.set_disabled("world_feeds", False), "先摘掉禁用标记才能加载"
     name = loader.load_plugin(loader.PLUGINS_DIR / "world_feeds.py")
     assert name == "world_feeds", f"world_feeds 应加载成功: {loader.plugin_states().get('world_feeds')}"

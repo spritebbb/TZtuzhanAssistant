@@ -11,11 +11,12 @@ from ..core.initiative import (
     poll_message_for,
     sse_event_stream,
 )
+from ._schemas import InitiativeResponse
 
 router = APIRouter(prefix="/api", tags=["initiative"])
 
 
-@router.get("/initiative")
+@router.get("/initiative", response_model=InitiativeResponse)
 async def api_initiative(session_id: str = ""):
     """前端轮询（保留兼容）：检查菟菚是否「想主动找你」，是则返回一条主动消息。
 
@@ -41,7 +42,7 @@ async def api_initiative(session_id: str = ""):
     }
 
 
-@router.get("/initiative/stream")
+@router.get("/initiative/stream", response_class=StreamingResponse, response_model=None)
 async def api_initiative_stream(session_id: str = ""):
     """SSE 长连接：订阅菟菚的主动消息，后台生成时秒级推送（替代 30s 轮询）。
 

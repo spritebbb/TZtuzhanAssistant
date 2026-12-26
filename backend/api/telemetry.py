@@ -7,6 +7,11 @@ import asyncio
 from fastapi import APIRouter, Query
 
 from ..core.persona_profiles import active_user_id
+from ._schemas import (
+    TelemetryClearResponse,
+    TelemetrySummaryResponse,
+    TelemetryTraceResponse,
+)
 
 router = APIRouter(prefix="/api/telemetry", tags=["telemetry"])
 
@@ -49,7 +54,7 @@ def _public_trace_item(item: dict) -> dict:
     }
 
 
-@router.get("")
+@router.get("", response_model=TelemetrySummaryResponse)
 async def api_telemetry_summary(days: int = Query(30, ge=1, le=365)):
     from ..core.telemetry import enabled, summary
 
@@ -59,7 +64,7 @@ async def api_telemetry_summary(days: int = Query(30, ge=1, le=365)):
     return {"ok": True, "enabled": True, "items": items}
 
 
-@router.get("/trace/{request_id}")
+@router.get("/trace/{request_id}", response_model=TelemetryTraceResponse)
 async def api_telemetry_trace(request_id: str):
     from ..core.telemetry import enabled, trace_events
 
@@ -74,7 +79,7 @@ async def api_telemetry_trace(request_id: str):
     }
 
 
-@router.delete("")
+@router.delete("", response_model=TelemetryClearResponse)
 async def api_telemetry_clear():
     from ..core.telemetry import clear_user
 

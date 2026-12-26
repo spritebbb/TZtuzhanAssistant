@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from ..core import future_letters
 from ..core.config import config
+from ._schemas import LetterDetailResponse, LetterListResponse, OkResponse
 
 router = APIRouter(prefix="/api/future-letters", tags=["future-letters"])
 
@@ -40,7 +41,7 @@ def _disabled() -> JSONResponse:
     return JSONResponse({"ok": False, "error": "未来信件未开启"}, status_code=403)
 
 
-@router.get("")
+@router.get("", response_model=LetterListResponse)
 async def api_list_letters():
     if not config.future_letters_enabled:
         return _disabled()
@@ -52,7 +53,7 @@ async def api_list_letters():
     return {"ok": True, "letters": letters, **options}
 
 
-@router.post("")
+@router.post("", response_model=LetterDetailResponse)
 async def api_create_letter(body: CreateLetterBody):
     if not config.future_letters_enabled:
         return _disabled()
@@ -72,7 +73,7 @@ async def api_create_letter(body: CreateLetterBody):
     return {"ok": True, "letter": letter}
 
 
-@router.post("/{letter_id}/open")
+@router.post("/{letter_id}/open", response_model=LetterDetailResponse)
 async def api_open_letter(letter_id: int):
     if not config.future_letters_enabled:
         return _disabled()
@@ -85,7 +86,7 @@ async def api_open_letter(letter_id: int):
     return {"ok": True, "letter": letter}
 
 
-@router.delete("/{letter_id}")
+@router.delete("/{letter_id}", response_model=OkResponse)
 async def api_delete_letter(letter_id: int):
     if not config.future_letters_enabled:
         return _disabled()

@@ -1,4 +1,5 @@
-import { apiFetch, getApiUrl } from './index'
+import { apiGet, apiJson, reraise, type ApiEnvelope } from './client'
+import { getApiUrl } from './index'
 
 export type FocusStatus = 'active' | 'paused' | 'completed' | 'cancelled'
 
@@ -16,20 +17,21 @@ export interface FocusSession {
   completed_at: string | null
 }
 
+/** 单个专注会话：生成 schema 的 `FocusSessionResponse` 外壳 + 视图收窄。 */
+type FocusSessionEnvelope = ApiEnvelope<'FocusSessionResponse', { focus?: FocusSession }>
+/** `GET /api/focus/current`：无会话时 focus 为 null。 */
+type FocusCurrentEnvelope = ApiEnvelope<'FocusCurrentResponse', { focus?: FocusSession | null }>
+
 async function focusRequest(path: string, init?: RequestInit): Promise<FocusSession> {
-  const response = await apiFetch(path, init)
-  const data = await response.json()
-  if (!response.ok || !data.ok || !data.focus) {
-    throw new Error(data.error || '专注状态更新失败')
-  }
-  return data.focus as FocusSession
+  const data = await apiJson<FocusSessionEnvelope>(path, init).catch(reraise('专注状态更新失败'))
+  if (!data.ok || !data.focus) throw new Error(data.error || '专注状态更新失败')
+  return data.focus
 }
 
 export async function getCurrentFocus(): Promise<{ focus: FocusSession | null; justFinished: boolean }> {
-  const response = await apiFetch('/api/focus/current')
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '专注状态读取失败')
-  return { focus: (data.focus as FocusSession | null) ?? null, justFinished: Boolean(data.just_finished) }
+  const data = await apiGet<FocusCurrentEnvelope>('/api/focus/current').catch(reraise('专注状态读取失败'))
+  if (!data.ok) throw new Error(data.error || '专注状态读取失败')
+  return { focus: data.focus ?? null, justFinished: Boolean(data.just_finished) }
 }
 
 export function startFocus(minutes: 25 | 50): Promise<FocusSession> {

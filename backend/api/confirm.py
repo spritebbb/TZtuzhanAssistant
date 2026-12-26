@@ -6,6 +6,12 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from ..tools.confirm import ConfirmService
+from ._schemas import (
+    ConfirmGraceListResponse,
+    ConfirmGraceRevokeResponse,
+    ConfirmPendingResponse,
+    ConfirmResponse,
+)
 
 router = APIRouter(prefix="/api", tags=["confirm"])
 
@@ -58,7 +64,7 @@ async def _extract_confirm_params(request: Request) -> tuple[str, bool, int]:
     return request_id, _to_bool(allow_raw), grace_minutes
 
 
-@router.post("/confirm")
+@router.post("/confirm", response_model=ConfirmResponse)
 async def api_confirm(request: Request):
     """响应对应 request_id 的确认请求。
 
@@ -81,7 +87,7 @@ async def api_confirm(request: Request):
     return {"ok": True, "allow": allow}
 
 
-@router.get("/confirm/grace")
+@router.get("/confirm/grace", response_model=ConfirmGraceListResponse)
 async def api_grace_list():
     """当前有效的限时免确认授权（§24.3-3）。"""
     from ..tools.grace import list_grants
@@ -89,7 +95,7 @@ async def api_grace_list():
     return {"ok": True, "grants": list_grants()}
 
 
-@router.delete("/confirm/grace")
+@router.delete("/confirm/grace", response_model=ConfirmGraceRevokeResponse)
 async def api_grace_revoke():
     """撤销全部限时免确认授权（立即恢复逐次确认）。"""
     from ..tools.grace import revoke_all
@@ -97,7 +103,7 @@ async def api_grace_revoke():
     return {"ok": True, "revoked": revoke_all()}
 
 
-@router.get("/confirm/pending")
+@router.get("/confirm/pending", response_model=ConfirmPendingResponse)
 async def api_confirm_pending():
     """当前挂起的确认请求数（供调试/前端状态指示）。"""
     return {"ok": True, "pending": ConfirmService.pending_count()}

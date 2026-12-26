@@ -1,4 +1,5 @@
-import { apiFetch, getApiUrl } from './index'
+import { apiGet, apiJson, reraise, type ApiEnvelope } from './client'
+import { getApiUrl } from './index'
 
 export interface ListItem {
   id: number
@@ -25,19 +26,22 @@ export interface SharedList {
   compiled: string
 }
 
+/** 单份清单：生成 schema 的 `CoListDetailResponse` 外壳 + 视图收窄。 */
+type CoListDetailEnvelope = ApiEnvelope<'CoListDetailResponse', { list?: SharedList }>
+/** 清单列表：生成 schema 的 `CoListListResponse` 外壳 + 视图收窄。 */
+type CoListListEnvelope = ApiEnvelope<'CoListListResponse', { lists?: SharedList[] }>
+
 async function listRequest(path: string, init?: RequestInit): Promise<SharedList> {
-  const response = await apiFetch(path, init)
-  const data = await response.json()
-  if (!response.ok || !data.ok || !data.list) {
+  const data = await apiJson<CoListDetailEnvelope>(path, init).catch(reraise('清单没有记上，再试一次'))
+  if (!data.ok || !data.list) {
     throw new Error(data.error || '清单没有记上，再试一次')
   }
-  return data.list as SharedList
+  return data.list
 }
 
 export async function listLists(): Promise<SharedList[]> {
-  const response = await apiFetch('/api/lists')
-  const data = await response.json()
-  if (!response.ok || !data.ok) throw new Error(data.error || '清单读取失败')
+  const data = await apiGet<CoListListEnvelope>('/api/lists').catch(reraise('清单读取失败'))
+  if (!data.ok) throw new Error(data.error || '清单读取失败')
   return Array.isArray(data.lists) ? data.lists : []
 }
 

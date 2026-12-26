@@ -11,6 +11,12 @@ from pydantic import BaseModel, Field
 from ..core import relationship_versions
 from ..core.config import config
 from ..core.persona_profiles import active_user_id
+from ._schemas import (
+    OkResponse,
+    RelationshipVersionCompareResponse,
+    RelationshipVersionCreateResponse,
+    RelationshipVersionListResponse,
+)
 
 router = APIRouter(prefix="/api/relationship-versions", tags=["relationship-versions"])
 
@@ -23,7 +29,7 @@ class CaptureBody(BaseModel):
     label: str = Field()
 
 
-@router.get("")
+@router.get("", response_model=RelationshipVersionListResponse)
 async def api_list(limit: int = Query(50, ge=1, le=100)):
     if not config.relationship_versions_enabled:
         return _disabled()
@@ -36,7 +42,7 @@ async def api_list(limit: int = Query(50, ge=1, le=100)):
     return {"ok": True, "versions": versions}
 
 
-@router.post("")
+@router.post("", response_model=RelationshipVersionCreateResponse)
 async def api_capture(body: CaptureBody):
     if not config.relationship_versions_enabled:
         return _disabled()
@@ -49,7 +55,7 @@ async def api_capture(body: CaptureBody):
     return {"ok": True, "version": version}
 
 
-@router.get("/compare")
+@router.get("/compare", response_model=RelationshipVersionCompareResponse)
 async def api_compare(
     before_id: int = Query(..., ge=1),
     after_id: int = Query(..., ge=1),
@@ -64,7 +70,7 @@ async def api_compare(
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
 
-@router.delete("/{version_id}")
+@router.delete("/{version_id}", response_model=OkResponse)
 async def api_delete(version_id: int):
     if not config.relationship_versions_enabled:
         return _disabled()

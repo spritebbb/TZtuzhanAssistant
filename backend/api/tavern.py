@@ -15,6 +15,13 @@ from pydantic import BaseModel, Field
 from ..core import tavern
 from ..core.features import flag
 from ..core.persona_profiles import active_user_id
+from ._schemas import (
+    TavernEndResponse,
+    TavernSaveResponse,
+    TavernSessionListResponse,
+    TavernSessionResponse,
+    TavernTurnResponse,
+)
 
 router = APIRouter(prefix="/api/tavern", tags=["tavern"])
 
@@ -57,7 +64,7 @@ def _gate() -> JSONResponse | None:
     return None
 
 
-@router.post("/turn")
+@router.post("/turn", response_model=TavernTurnResponse)
 async def api_tavern_turn(body: TavernTurnBody):
     gate = _gate()
     if gate is not None:
@@ -86,7 +93,7 @@ async def api_tavern_turn(body: TavernTurnBody):
     return {"ok": True, **result}
 
 
-@router.post("/end")
+@router.post("/end", response_model=TavernEndResponse)
 async def api_tavern_end(body: TavernEndBody):
     gate = _gate()
     if gate is not None:
@@ -94,7 +101,7 @@ async def api_tavern_end(body: TavernEndBody):
     return {"ok": True, "removed": tavern.end_session(body.session_id)}
 
 
-@router.post("/save")
+@router.post("/save", response_model=TavernSaveResponse)
 async def api_tavern_save(body: TavernSaveBody):
     """收局沉淀：忠实摘要 → 长期记忆 + 剧情原文落库。"""
     gate = _gate()
@@ -117,7 +124,7 @@ async def api_tavern_save(body: TavernSaveBody):
     return {"ok": True, **result}
 
 
-@router.get("/sessions")
+@router.get("/sessions", response_model=TavernSessionListResponse)
 async def api_tavern_sessions():
     gate = _gate()
     if gate is not None:
@@ -125,7 +132,7 @@ async def api_tavern_sessions():
     return {"ok": True, "sessions": tavern.list_sessions(active_user_id())}
 
 
-@router.get("/session/{session_id}")
+@router.get("/session/{session_id}", response_model=TavernSessionResponse)
 async def api_tavern_session(session_id: str):
     gate = _gate()
     if gate is not None:
