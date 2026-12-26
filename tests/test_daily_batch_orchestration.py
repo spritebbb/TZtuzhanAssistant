@@ -107,6 +107,13 @@ def _patch_all(judge_json: str | None = "ok", cost_ok: bool = True, **overrides)
         "reunion": patch("backend.core.reunion.close_after_daily", new=_mk("reunion")),
         "report": patch.object(daily, "maybe_write_research_report", new=_amk("report", None)),
         "situation": patch("backend.core.situation.recompile", new=_mk("situation")),
+        # 好感度落库与昵称（默认不记录，需要时用 overrides 换成 spy）
+        "update_aff": patch.object(db, "update_affection", new=_mk("update_aff")),
+        "nickname": patch.object(db, "set_nickname", new=_mk("nickname")),
+        # 默认返回一个存在的用户；不记入 ORDER，避免污染顺序断言
+        "user": patch.object(db, "get_user", new=lambda u: {"nickname_pref": ""}),
+        # 默认认为称呼可用；需要时覆盖成拒绝
+        "badaddr": patch("backend.core.affection.check_bad_address", new=_mk("badaddr", False)),
     }
     for k, v in overrides.items():
         if k not in parts:
@@ -337,6 +344,108 @@ async def test_cost_gate_exception_allows() -> None:
     print("[OK] P0-6b 成本闸异常：按放行处理，批次正常完成")
 
 
+# ---------------------------------------------------------------- P0-7（审查补）
+async def test_positive_judge_and_nickname() -> None:
+    """好感度五项为真 + 给出称呼：必须真正落库，不许 NameError。
+
+    这条用例专门堵「全零判定绕开 affection 引用」的漏洞——迁移时漏了
+    from . import affection，220 个测试全绿也没抓到，是两个模型审查发现的。
+    """
+    ORDER.clear()
+    uid = "batch-positive"
+    _seed(uid, 1, 1)
+    judge = json.dumps({"hobby": 1, "respect": 1, "dismiss": 1, "care": 1,
+                        "deep_chat": 1, "address": "小明"})
+    aff_calls: list = []
+    nick_calls: list = []
+
+    def spy_aff(u, delta, reason):
+        aff_calls.append((delta, reason))
+
+    def spy_nick(u, name):
+        nick_calls.append(name)
+
+    with _Ctx(_patch_all(judge_json=judge,
+                         update_aff=patch.object(db, "update_affection", new=spy_aff),
+                         nickname=patch.object(db, "set_nickname", new=spy_nick))):
+        await daily.run_daily_batch(uid, TODAY)
+
+    assert len(aff_calls) == 5, f"五项判定都应落库，实得 {len(aff_calls)}：{aff_calls}"
+    # 不只断言次数：分值序列必须与 affection 常量一致，否则「五次都传错常量」也会绿
+    deltas = [d for d, _ in aff_calls]
+    assert deltas == [1, 1, -3, 1, 2], \
+        f"分值序列不符（应为 HOBBY/RESPECT/DISMISS/CARE/DEEP_CHAT）：{deltas}"
+    assert nick_calls == ["小明"], f"应写入昵称，实得 {nick_calls}"
+    assert _is_done(uid, TODAY), "正常完成应写 done_key"
+    print("[OK] P0-7a 正判定路径：5 次好感度落库 + 昵称写入 + done 已写")
+
+
+async def test_bad_address_not_written() -> None:
+    """已有昵称 / 空称呼时不覆盖昵称。"""
+    for label, addr, preset in (("已有昵称", "小明", "旧昵称"), ("空称呼", "", "")):
+        uid = f"batch-nick-{label}"
+        _seed(uid, 1, 1)
+        judge = json.dumps({"address": addr})
+        nick_calls: list = []
+
+        def spy_nick(u, name):
+            nick_calls.append(name)
+
+        prefs = {"nickname_pref": preset}
+        with _Ctx(_patch_all(judge_json=judge,
+                             nickname=patch.object(db, "set_nickname", new=spy_nick),
+                             user=patch.object(db, "get_user", new=lambda u, p=prefs: p))):
+            await daily.run_daily_batch(uid, TODAY)
+        assert nick_calls == [], f"{label}：不应写昵称，实得 {nick_calls}"
+    print("[OK] P0-7b 已有昵称/空称呼时不覆盖昵称")
+
+
+async def test_user_missing_stops_after_affection() -> None:
+    """用户不存在：好感度日志之后提前返回，下游不执行、done 不写。"""
+    ORDER.clear()
+    uid = "batch-nouser"
+    _seed(uid, 1, 1)
+    aff_calls: list = []
+
+    def spy_aff(u, delta, reason):
+        aff_calls.append(reason)
+
+    with _Ctx(_patch_all(judge_json=json.dumps({"hobby": 1}),
+                         update_aff=patch.object(db, "update_affection", new=spy_aff),
+                         user=patch.object(db, "get_user", new=lambda u: None))):
+        await daily.run_daily_batch(uid, TODAY)
+    assert len(aff_calls) == 1, f"好感度日志应先执行，实得 {len(aff_calls)}"
+    for step in ("facts", "diary", "report"):
+        assert step not in ORDER, f"用户不存在时 {step} 不应执行，ORDER={ORDER}"
+    assert not _is_done(uid, TODAY), "用户不存在不应写 done_key"
+    print("[OK] P0-7c 用户不存在：好感度日志之后提前返回、下游不跑、done 不写")
+
+
+async def test_bad_address_rejected() -> None:
+    """check_bad_address 返回真时不写昵称（好感度日志仍照常落库）。"""
+    ORDER.clear()
+    uid = "batch-badaddr"
+    _seed(uid, 1, 1)
+    nick_calls: list = []
+    aff_calls: list = []
+
+    def spy_nick(u, n):
+        nick_calls.append(n)
+
+    def spy_aff(u, delta, reason):
+        aff_calls.append(delta)
+
+    with _Ctx(_patch_all(judge_json=json.dumps({"hobby": 1, "address": "蠢货"}),
+                         nickname=patch.object(db, "set_nickname", new=spy_nick),
+                         update_aff=patch.object(db, "update_affection", new=spy_aff),
+                         badaddr=patch("backend.core.affection.check_bad_address", new=lambda a: True))):
+        await daily.run_daily_batch(uid, TODAY)
+    assert aff_calls == [1], f"好感度日志仍应落库，实得 {aff_calls}"
+    assert nick_calls == [], f"不当称呼不应写昵称，实得 {nick_calls}"
+    assert _is_done(uid, TODAY), "正常完成应写 done_key"
+    print("[OK] P0-7d 不当称呼：好感度落库、昵称不写、done 已写")
+
+
 async def main() -> None:
     await test_normal_path_order()
     await test_done_early_return()
@@ -346,6 +455,10 @@ async def main() -> None:
     await test_failsoft_tail_does_not_block()
     await test_cost_gate_denied()
     await test_cost_gate_exception_allows()
+    await test_positive_judge_and_nickname()
+    await test_bad_address_not_written()
+    await test_bad_address_rejected()
+    await test_user_missing_stops_after_affection()
     print("\n=== run_daily_batch 编排级测试：全部通过 ===")
 
 
