@@ -470,4 +470,55 @@ describe('Phase 3 · 设计系统 Token 门禁', () => {
     expect(sheet.match(/#[0-9a-fA-F]{3,8}\b/)?.[0], 'settings-content.css 出现裸 hex 色值').toBeUndefined()
     expect(sheet.match(/rgba?\(/)?.[0], 'settings-content.css 出现 rgba() 字面量').toBeUndefined()
   })
+
+  // Phase 3 · Slice 3.6：归档侧栏巨石（806 行）拆成「1 壳 + components/session/*.vue 三个子组件」后
+  // 的门禁——四个组件文件一起卡「行数上限 + <style> 零裸 #hex / rgba()」。
+  // 侧栏样式全部收在 styles/session-list.css（.sidebar / .viewer-mask 前缀 + 语义 Token），
+  // 所以那份样式表也一起验，避免「把色值挪到别的文件」绕过门禁。
+  it('SessionList 壳、components/session/*.vue 与 session-list.css 行数达标且样式零裸色值', () => {
+    const sessionDir = join(SRC, 'components', 'session')
+    const subFiles = readdirSync(sessionDir).filter(name => name.endsWith('.vue'))
+    for (const required of [
+      'SessionArchiveList.vue',
+      'SessionMoodCard.vue',
+      'SessionArchiveViewer.vue',
+    ]) {
+      expect(subFiles, `缺少会话侧栏子组件 ${required}`).toContain(required)
+    }
+
+    // Brief 的逐文件口径（比通用 280 更严，写进门禁防回归）
+    const caps: Record<string, number> = {
+      'SessionList.vue': 180,
+      'SessionArchiveList.vue': 180,
+      'SessionMoodCard.vue': 100,
+      'SessionArchiveViewer.vue': 100,
+    }
+
+    const shell = join(SRC, 'components', 'SessionList.vue')
+    const targets = [shell, ...subFiles.map(name => join(sessionDir, name))]
+
+    for (const file of targets) {
+      const label = relative(SRC, file)
+      const source = readFileSync(file, 'utf8')
+      const lines = source.split(/\r?\n/).length
+      expect(lines, `${label} 行数 ${lines} 超过 280 行上限`).toBeLessThanOrEqual(280)
+      const name = file.split(/[\\/]/).pop() as string
+      // 子组件通用口径 260 行；壳另有更严的 200 硬上限
+      if (file !== shell) expect(lines, `${label} 行数 ${lines} 超过子组件 260 行口径`).toBeLessThanOrEqual(260)
+      else expect(lines, `${label} 行数 ${lines} 超过壳 200 行上限`).toBeLessThanOrEqual(200)
+      const cap = caps[name]
+      if (cap) expect(lines, `${label} 行数 ${lines} 超过本片 ${cap} 行口径`).toBeLessThanOrEqual(cap)
+
+      const style = stripComments(styleOnly(source))
+      expect(style.match(/#[0-9a-fA-F]{3,8}\b/)?.[0], `${label} <style> 出现裸 hex 色值`).toBeUndefined()
+      expect(style.match(/rgba?\(/)?.[0], `${label} <style> 出现 rgba() 字面量`).toBeUndefined()
+    }
+
+    // 拆瘦后的壳必须零 <style> 块（样式全在 styles/session-list.css）
+    expect(styleOnly(readFileSync(shell, 'utf8')).trim(), 'SessionList.vue 不应再自带 <style>').toBe('')
+
+    const sheet = stripComments(readFileSync(join(SRC, 'styles', 'session-list.css'), 'utf8'))
+    expect(sheet.match(/#[0-9a-fA-F]{3,8}\b/)?.[0], 'session-list.css 出现裸 hex 色值').toBeUndefined()
+    expect(sheet.match(/rgba?\(/)?.[0], 'session-list.css 出现 rgba() 字面量').toBeUndefined()
+  })
 })

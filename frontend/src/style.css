@@ -20,6 +20,11 @@
 /* 6 settings-content 设置弹窗内容层（Slice 3.5）：双栏 5 分类设置模态窗与其面板的样式，
    统一收在 .settings 前缀下，零裸色值 —— 面板文件里不再堆 <style> */
 @import './styles/settings-content.css';
+/* 7 session-list 侧栏内容层（Slice 3.6）：SessionList 拆成「1 壳 + 3 子组件」后的样式，
+   统一收在 .sidebar / .viewer-mask 前缀下，零裸色值 —— 组件文件里不再堆 <style>
+   注：该 @import 必须留在文件顶部的 import 块里；CSS 规范要求 @import 先于所有规则，
+   放到文件末尾会被构建静默丢弃（实测：vite build 后 main-*.css 里既无 @import 也无 .moodcard） */
+@import './styles/session-list.css';
 
 * {
   margin: 0;
