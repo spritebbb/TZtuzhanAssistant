@@ -84,10 +84,10 @@ class DatabaseGateway:
     @property
     def conn(self) -> sqlite3.Connection:
         """当前连接（首次访问触发惰性开库；锁定+加密态抛 DatabaseLockedError）。"""
-        self._ensure_connected()
-        # P3-4：取连接也要持锁——close()（锁端点并发）可能刚把 _conn 关闭置
-        # None，无锁快路径会拿到已关闭连接。RLock 同线程可重入。
+        # P3-4：取连接与惰性建连在同一把锁内完成——close()（锁端点并发）可能
+        # 在两步之间把 _conn 置 None，无锁缝隙会拿到已关闭连接或竞态重连。
         with self._lock:
+            self._ensure_connected()
             if self._conn is None:
                 from .runtime import DatabaseLockedError
 
@@ -152,18 +152,17 @@ class DatabaseGateway:
             self._tx_depth += 1
             try:
                 yield conn
+                if self._tx_depth == 1:
+                    conn.commit()
             except BaseException:
-                self._tx_depth -= 1
-                if self._tx_depth == 0:
+                if self._tx_depth == 1:
                     try:
                         conn.rollback()
                     except Exception:  # noqa: BLE001 - 别覆盖真正的失败原因
                         pass
                 raise
-            else:
+            finally:
                 self._tx_depth -= 1
-                if self._tx_depth == 0:
-                    conn.commit()
 
     # ---- 生命周期 ----
     def close(self) -> None:

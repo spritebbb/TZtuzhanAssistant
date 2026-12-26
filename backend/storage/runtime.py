@@ -101,6 +101,29 @@ def close_all_databases() -> None:
     except Exception as exc:
         logger.error("[应用锁] userdb 关闭失败（锁定态可能不完整）：{}", exc)
 
+    try:
+        from ..session import store as session_store
+
+        with session_store._init_lock:
+            session_store._initialized = False
+    except Exception as exc:
+        logger.error("[应用锁] session.store 状态重置失败：{}", exc)
+
+    try:
+        from ..agent import session as agent_session
+
+        with agent_session._init_lock:
+            agent_session._initialized = False
+    except Exception as exc:
+        logger.error("[应用锁] agent.session 状态重置失败：{}", exc)
+
+    try:
+        from ..core.memory import vector_store
+
+        vector_store.shutdown()
+    except Exception as exc:
+        logger.debug("[应用锁] vector_store 关闭跳过：{}", exc)
+
 
 # ---- 持久化门（P3-04 E/F）：迁移或一致性备份期间暂停写入 ----
 # 使用计数式可重入门：迁移流程显式 engage/release，备份流程用

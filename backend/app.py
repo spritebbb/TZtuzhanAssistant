@@ -44,7 +44,8 @@ from .maintenance.loop import checkpoint_all, maintenance_loop
 from .session import store as session_store
 from .tools import mcp_server
 from .core.log import logger
-from .plugins.context import cleanup_all_plugins
+from .plugins.context import cleanup_all_plugins, plugin_routers
+from .storage.runtime import DatabaseLockedError
 
 
 def create_app() -> FastAPI:
@@ -57,6 +58,15 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         response.headers["X-Request-ID"] = request.state.request_id
         return response
+
+    @app.exception_handler(DatabaseLockedError)
+    async def _database_locked_error(request: Request, exc: DatabaseLockedError):
+        request_id = getattr(request.state, "request_id", uuid.uuid4().hex)
+        return JSONResponse(
+            {"ok": False, "error": "应用已锁定", "code": "app_locked"},
+            status_code=423,
+            headers={"X-Request-ID": request_id},
+        )
 
     @app.exception_handler(Exception)
     async def _safe_unhandled_error(request: Request, exc: Exception):
@@ -223,8 +233,8 @@ def create_app() -> FastAPI:
         )
         if not protected:
             return await call_next(request)
-        # 白名单：锁面板/加密端点自身必须可达，健康检查留给探针
-        if path.startswith("/api/lock") or path.startswith("/api/encryption") or path == "/api/health":
+        # 白名单：锁面板/加密状态探测/健康检查必须可达；启用与清理端点锁定态拒绝
+        if path.startswith("/api/lock") or path == "/api/encryption/status" or path == "/api/health":
             return await call_next(request)
         # P3-04 E 迁移门：迁移进行中其余数据请求一律 503（防写入撞目录切换）
         from .storage import runtime as _rt
@@ -282,6 +292,29 @@ def create_app() -> FastAPI:
         app.mount("/", StaticFiles(directory=str(_DIST), html=True), name="frontend")
         logger.info("[前端] 静态资源已挂载: {}", _DIST)
 
+    mounted_router_ids: set[int] = set()
+
+    def _mount_plugin_routers() -> int:
+        """在前端 SPA 兜底路由之前挂载插件注册的 APIRouter（幂等）。"""
+        routers = [r for r in plugin_routers() if id(r) not in mounted_router_ids]
+        if not routers:
+            return 0
+        frontend_mount = None
+        if app.router.routes and getattr(app.router.routes[-1], "name", None) == "frontend":
+            frontend_mount = app.router.routes.pop()
+        mounted_count = 0
+        try:
+            for router in routers:
+                app.include_router(router)
+                mounted_router_ids.add(id(router))
+                mounted_count += 1
+        finally:
+            if frontend_mount is not None:
+                app.router.routes.append(frontend_mount)
+        if mounted_count:
+            app.openapi_schema = None
+        return mounted_count
+
     async def _startup() -> None:
         # 启动配置校验：缺 LLM_API_KEY 不打断启动，但打一条 ERROR 日志，
         # 让运维/用户在上线前就能从日志发现「首条消息才会抛 RuntimeError」的隐患，
@@ -318,12 +351,14 @@ def create_app() -> FastAPI:
                 logger.info("[启动] 检测到密钥槽：以{}态启动", "锁定" if _after == "locked" else _after)
         except Exception:
             logger.exception("[启动] 应用锁状态初始化失败（不影响启动）")
+        _locked_at_startup = False
         try:
             # P3-04 E：加密锁定态 MK 不在内存，库无法打开——初始化延后到
             # 解锁后的首次连接（session store 的 _connect 已惰性确保）。
             from .storage import runtime as _rt
 
-            if _rt.encrypted_mode() and _rt.locked():
+            _locked_at_startup = bool(_rt.encrypted_mode() and _rt.locked())
+            if _locked_at_startup:
                 logger.info("[启动] 加密锁定态：会话库初始化延后至解锁")
             else:
                 session_store.init()
@@ -334,21 +369,24 @@ def create_app() -> FastAPI:
         # 哈希回退向量去写已锁 1024 维的 collection，整批写入失败（见下方 prewarm
         # 完成后统一调度 migrate，而非这里立即触发）。
         needs_migration = False
-        try:
-            from .core.memory.engine import ensure_ready
-
-            needs_migration = await asyncio.to_thread(ensure_ready)
-        except Exception:
-            logger.exception("[记忆] 记忆引擎初始化失败（降级为旧版检索）")
-        # 用户身份统一迁移：只有启用记忆时才触碰向量库。否则 /api/meta 和启动
-        # 都不应因一个关闭的可选功能初始化 Chroma/embedding 依赖。
-        if _cfg.memory_v2:
+        if _locked_at_startup:
+            logger.info("[启动] 加密锁定态：记忆引擎与向量迁移延后至解锁")
+        else:
             try:
-                from .core.memory import vector_store as _vec
+                from .core.memory.engine import ensure_ready
 
-                _vec.migrate_user_id("session_current", "assistant-main")
+                needs_migration = await asyncio.to_thread(ensure_ready)
             except Exception:
-                logger.exception("[记忆] 向量用户身份迁移失败（不影响主流程）")
+                logger.exception("[记忆] 记忆引擎初始化失败（降级为旧版检索）")
+            # 用户身份统一迁移：只有启用记忆时才触碰向量库。否则 /api/meta 和启动
+            # 都不应因一个关闭的可选功能初始化 Chroma/embedding 依赖。
+            if _cfg.memory_v2:
+                try:
+                    from .core.memory import vector_store as _vec
+
+                    _vec.migrate_user_id("session_current", "assistant-main")
+                except Exception:
+                    logger.exception("[记忆] 向量用户身份迁移失败（不影响主流程）")
         # embedding 模型后台预热：下载/加载可能耗时数分钟，绝不能阻塞启动；
         # 预热失败会进哈希降级态并打明确告警（见 embedding.warmup）
         try:
@@ -393,6 +431,9 @@ def create_app() -> FastAPI:
             loaded = load_all_plugins()
             if loaded:
                 logger.info("[插件] 已加载 {} 个插件: {}", len(loaded), ", ".join(loaded))
+            mounted = _mount_plugin_routers()
+            if mounted:
+                logger.info("[插件] 已挂载 {} 个插件路由组", mounted)
             # 启动热加载：监听 plugins/ 目录变化，自动加载/重载/卸载插件
             _spawn_bg(watch_plugins())
         except Exception:

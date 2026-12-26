@@ -38,7 +38,10 @@ vi.mock('../../api/memory', () => ({
   revokeLearningCandidate: vi.fn(),
 }))
 vi.mock('../../api/relationship', () => ({
-  exportRelationshipUrl: vi.fn(() => '/api/relationship/export'),
+  downloadRelationshipBundle: vi.fn(async () => ({
+    blob: new Blob(['{}'], { type: 'application/json' }),
+    filename: 'tuzhan-relationship-bundle.json',
+  })),
   previewRestore: vi.fn(),
   restoreRelationship: vi.fn(),
 }))
@@ -207,7 +210,7 @@ describe('MemoryPanel', () => {
 
     // 反馈记录 tab（38项#32）加入后 tab 顺序变化：按文案定位「带走 / 恢复」
     await openTab(wrapper, '带走')
-    expect(wrapper.find('a[href="/api/relationship/export"]').exists()).toBe(true)
+    expect(wrapper.find('button.export-link').exists()).toBe(true)
 
     const bundle = { kind: 'tuzhan-relationship-bundle', data: {} }
     const file = new File([JSON.stringify(bundle)], 'backup.json', { type: 'application/json' })
@@ -328,6 +331,6 @@ describe('MemoryPanel', () => {
     // 带走 / 恢复：只渲染导出链接，恢复预览要等用户选文件才发
     await openTab(wrapper, '带走')
     expect(previewRestore).not.toHaveBeenCalled()
-    expect(wrapper.find('a[href="/api/relationship/export"]').exists()).toBe(true)
+    expect(wrapper.find('button.export-link').exists()).toBe(true)
   })
 })

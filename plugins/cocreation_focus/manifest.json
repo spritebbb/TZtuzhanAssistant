@@ -4,6 +4,7 @@
   "description": "自动识别日常陪伴与共创专注态，在深度协作时收敛表达节奏并沉淀共创默契",
   "author": "builtin",
   "entry": "plugin.py",
+  "provides": ["cocreation_focus"],
   "config_schema": {
     "enabled": {
       "type": "boolean",

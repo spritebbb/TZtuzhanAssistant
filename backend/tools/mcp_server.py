@@ -21,7 +21,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from ..core.config import config
+from ..core.current_user import current_user_id
 from ..core.log import logger
+from ..core.persona_profiles import active_user_id
 from ..tools.safety import remote_token_ok_by_peer, request_token
 from .base import ToolRegistry
 
@@ -90,7 +92,11 @@ async def mcp_call_tool(request: Request):
     args = body.get("arguments", {}) if isinstance(body, dict) else {}
     if not isinstance(args, dict):
         args = {}
-    result = await ToolRegistry.execute(name, args)
+    token = current_user_id.set(active_user_id())
+    try:
+        result = await ToolRegistry.execute(name, args)
+    finally:
+        current_user_id.reset(token)
     return {
         "jsonrpc": "2.0",
         "result": {

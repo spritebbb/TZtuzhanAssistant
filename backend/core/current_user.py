@@ -10,3 +10,6 @@ import contextvars
 current_user_id: contextvars.ContextVar[str] = contextvars.ContextVar(
     "current_user_id", default="assistant-main"
 )
+ephemeral_turn: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "ephemeral_turn", default=False
+)

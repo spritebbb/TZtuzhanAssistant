@@ -130,6 +130,9 @@ async def _test_ephemeral_new_user_and_plugin_boundary() -> None:
 
 def _test_detection_boundaries() -> None:
     assert is_ephemeral_request("这件事别记住")
+    assert is_ephemeral_request("本轮不留痕")
+    assert is_ephemeral_request("本次对话不留痕")
+    assert is_ephemeral_request("本轮别保存")
     assert is_ephemeral_request("临时聊一下")
     assert is_ephemeral_request("普通内容", explicit=True)
     assert not is_ephemeral_request("别忘记提醒我保存文件")
@@ -137,11 +140,43 @@ def _test_detection_boundaries() -> None:
     print("[OK] 临时语义检测：覆盖明确表达，不误伤‘别忘记保存’")
 
 
+async def _test_ephemeral_skips_turn_started_metrics_and_usage() -> None:
+    from backend.core import llm
+    from backend.core.current_user import current_user_id, ephemeral_turn
+    from backend.foundation.events import TurnStarted, event_bus
+
+    uid = "privacy-side-channels"
+    db.ensure_user(uid)
+    before = _user_scoped_counts(uid)
+    seen_started: list[TurnStarted] = []
+    handler = event_bus.subscribe(TurnStarted, seen_started.append)
+    try:
+        async def fake_chat(messages, **kwargs):
+            return "【思考】好。\n【回复】不记账。"
+
+        with patch("backend.core.pipeline.chat", new=fake_chat):
+            reply = await pipeline.process(uid, "本轮不留痕", mock=True)
+        assert reply == "不记账。"
+        assert seen_started == [], f"临时轮不应发布 TurnStarted: {seen_started}"
+
+        u_tok = current_user_id.set(uid)
+        e_tok = ephemeral_turn.set(True)
+        try:
+            llm._record_usage("chat", "demo-model", None, "hi", "ok")
+        finally:
+            ephemeral_turn.reset(e_tok)
+            current_user_id.reset(u_tok)
+        assert _user_scoped_counts(uid) == before
+    finally:
+        event_bus.unsubscribe(TurnStarted, handler)
+
+
 async def main() -> None:
     _test_detection_boundaries()
     await _test_ephemeral_pipeline_has_no_side_effects()
     await _test_explicit_flag_and_normal_control()
     await _test_ephemeral_new_user_and_plugin_boundary()
+    await _test_ephemeral_skips_turn_started_metrics_and_usage()
     print("\n=== M1 临时对话隐私回归全部通过 ===")
 
 

@@ -259,20 +259,27 @@ def list_shares(user_id: str) -> list[dict]:
             "ON g.resource_id = s.id WHERE s.user_id=? ORDER BY s.id DESC",
             (user_id,),
         ).fetchall()
-    return [
-        {
-            "id": int(row["id"]),
-            "resource_type": row["resource_type"],
-            "resource_id": int(row["resource_id"]),
-            "version": int(row["version"]),
-            "revoked": row["revoked_at"] is not None,
-            "grants": [
-                {"grantee": row["grantee_scope"], "permission": row["permission"],
-                 "revoked": row["grant_revoked_at"] is not None}
-            ] if row["grantee_scope"] else [],
-        }
-        for row in rows
-    ]
+    grouped: dict[int, dict] = {}
+    for row in rows:
+        sid = int(row["id"])
+        item = grouped.get(sid)
+        if item is None:
+            item = {
+                "id": sid,
+                "resource_type": row["resource_type"],
+                "resource_id": int(row["resource_id"]),
+                "version": int(row["version"]),
+                "revoked": row["revoked_at"] is not None,
+                "grants": [],
+            }
+            grouped[sid] = item
+        if row["grantee_scope"]:
+            item["grants"].append({
+                "grantee": row["grantee_scope"],
+                "permission": row["permission"],
+                "revoked": row["grant_revoked_at"] is not None,
+            })
+    return list(grouped.values())
 
 
 def tighten_all_on_restore(target_user_id: str) -> None:

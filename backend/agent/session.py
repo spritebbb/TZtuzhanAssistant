@@ -102,7 +102,7 @@ def _connect_raw() -> sqlite3.Connection:
     return conn
 
 
-_init_initialized = False
+_initialized = False
 _init_lock = threading.Lock()
 
 

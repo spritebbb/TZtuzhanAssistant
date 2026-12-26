@@ -115,6 +115,7 @@ from ..core.config import config
 from ..core.log import logger
 from ..foundation.events import event_bus
 from ..repositories.user_state_repo import user_state_repo
+from ..storage.runtime import DatabaseLockedError
 from ..tools.base import ToolRegistry
 from .loader import (
     SERVICE_NAME_MAX_LEN,
@@ -472,26 +473,53 @@ class PluginConfig:
 # ---- 配置读写入口（供 api/plugins.py 调用） ----
 
 
-def get_plugin_config_values(name: str, schema: list[dict]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _mask_secret(value: Any) -> str:
+    """配置声明为 secret 时只对外返回脱敏占位，空值维持空串。"""
+    if isinstance(value, str) and value:
+        return "****"
+    return ""
+
+
+def get_plugin_config_values(
+    name: str,
+    schema: list[dict],
+    *,
+    mask_secrets: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """返回 ``(merged_values, defaults)``：已存值覆盖 schema 默认值，只含声明键。
 
     只回 schema 里声明过的键——插件改了 manifest 去掉某个选项之后，磁盘上残留的
     旧值不该再出现在界面上（那会让用户以为「这个选项还在」）。
+    ``mask_secrets=True`` 时对 ``secret`` 字段返回值做脱敏，不向前端回传明文凭据。
     """
     defaults: dict[str, Any] = {}
+    secret_keys: set[str] = set()
     for item in schema or []:
         if isinstance(item, dict) and isinstance(item.get("key"), str):
-            defaults[item["key"]] = item.get("default")
+            key = item["key"]
+            defaults[key] = item.get("default")
+            if item.get("secret"):
+                secret_keys.add(key)
     stored = _load_all_configs().get(name, {})
     merged = dict(defaults)
     for key in defaults:
         if key in stored:
             merged[key] = stored[key]
+    if mask_secrets and secret_keys:
+        for key in secret_keys:
+            if key in merged:
+                merged[key] = _mask_secret(merged[key])
+            if key in defaults:
+                defaults[key] = _mask_secret(defaults[key])
     return merged, defaults
 
 
 def validate_and_update_plugin_config(
-    name: str, schema: list[dict], updates: dict[str, Any]
+    name: str,
+    schema: list[dict],
+    updates: dict[str, Any],
+    *,
+    mask_secrets: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """严格校验并写入插件配置；返回 ``(merged_values, defaults)``。
 
@@ -510,11 +538,20 @@ def validate_and_update_plugin_config(
     unknown = sorted(str(key) for key in updates if key not in by_key)
     if unknown:
         raise ValueError(f"未知配置项: {', '.join(unknown)}")
-    validated: dict[str, Any] = {
-        key: _validate_config_value(by_key[key], value) for key, value in updates.items()
-    }
-
     store = {plugin: dict(values) for plugin, values in _load_all_configs().items()}
+    existing = store.get(name, {})
+    validated: dict[str, Any] = {}
+    for key, value in updates.items():
+        field = by_key[key]
+        checked = _validate_config_value(field, value)
+        if field.get("secret") and checked in ("", "****"):
+            prev = existing.get(key)
+            if isinstance(prev, str) and prev:
+                checked = prev
+            elif checked == "****":
+                checked = ""
+        validated[key] = checked
+
     store.setdefault(name, {}).update(validated)
     _save_all_configs(store)
 
@@ -525,6 +562,8 @@ def validate_and_update_plugin_config(
             fn(dict(snapshot))
         except Exception:
             logger.exception("[插件配置] {} 的变更监听执行失败（跳过）", name)
+    if mask_secrets:
+        return get_plugin_config_values(name, schema, mask_secrets=True)
     return merged, defaults
 
 
@@ -1210,6 +1249,8 @@ async def render_panel(plugin: str, panel_id: str) -> dict | None:
     try:
         data = await _run_panel_provider(spec.provider)
     except asyncio.CancelledError:
+        raise
+    except DatabaseLockedError:
         raise
     except (asyncio.TimeoutError, TimeoutError):
         logger.warning("[插件面板] {}/{} 渲染超时（{}s）",

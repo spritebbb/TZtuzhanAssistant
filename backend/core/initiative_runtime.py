@@ -71,6 +71,7 @@ import asyncio
 import time
 from typing import TYPE_CHECKING
 
+from ..storage.runtime import DatabaseLockedError
 from .deferred import module as _deferred_module
 from .log import logger
 
@@ -104,6 +105,9 @@ async def _tick_once() -> int:
 
         if not _cost_ok("initiative"):
             return 0
+    except DatabaseLockedError:
+        logger.debug("[主动性] 加密锁定态：跳过本轮成本闸检查")
+        return 0
     except Exception:
         logger.exception("[主动性] 成本闸异常，按放行处理")
 
@@ -135,6 +139,9 @@ async def _tick_once() -> int:
         uid = active_user_id()
         if ini.db.get_user(uid):
             await ini._arbitrate_secondary(uid)
+    except DatabaseLockedError:
+        logger.debug("[主动性] 加密锁定态：中止本轮主动执行")
+        return 0
     except Exception as e:
         logger.warning("[主动性] 次级主动源仲裁失败: {}", e)
 
@@ -201,10 +208,12 @@ async def initiative_loop() -> None:
         try:
             from ..storage import runtime as _rt
 
-            if not _rt.migration_gate_engaged():
+            if not _rt.migration_gate_engaged() and not (_rt.encrypted_mode() and _rt.locked()):
                 n = await ini._tick_once()
                 if n:
                     logger.info("[主动性] 本轮主动联系 {} 人", n)
+        except DatabaseLockedError:
+            logger.debug("[主动性] 加密锁定态：跳过本轮主动检查")
         except Exception as e:
             logger.warning("[主动性] 循环异常: {}", e)
         await asyncio.sleep(ini.config.proactive_check_interval_sec)
@@ -226,10 +235,15 @@ async def poll_message_for(user_id: str) -> ProactiveMessage | None:
 
         if not _cost_ok("initiative"):
             return None
+    except DatabaseLockedError:
+        return None
     except Exception:
         pass
-    epoch = reset_epoch()
-    user = ini.db.get_user(user_id)
+    try:
+        epoch = reset_epoch()
+        user = ini.db.get_user(user_id)
+    except DatabaseLockedError:
+        return None
     if not user:
         return None
     # 关系够近才主动

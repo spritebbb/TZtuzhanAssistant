@@ -22,6 +22,7 @@ from typing import Any
 from ..core.keyslots import master_key_id, write_local_slot
 from ..storage.connect import connect_database, verify_encrypted_database
 from ..storage.file_container import ALLOWED_DOMAINS, MAGIC
+from ..storage.migration import _write_journal
 from .backup_manifest import DB_NAMES, _entry, _sha256
 
 FORMAT_VERSION = 2
@@ -33,7 +34,14 @@ ENCRYPTED_RESOURCE_DIRS = {
     "documents": "attachment",
 }
 PLAINTEXT_RESOURCE_DIRS = ("personas",)
-PLAINTEXT_CONFIG_FILES = ("feature_flags.json", "mcp_servers.json", "memes.json")
+PLAINTEXT_CONFIG_FILES = (
+    "feature_flags.json",
+    "mcp_servers.json",
+    "plugins.json",
+    "plugin_configs.json",
+    "memes.json",
+    "asset-index.json",
+)
 RECOVERY_SLOT_REL = Path("keyslots") / "recovery.json"
 
 
@@ -246,6 +254,39 @@ def create_encrypted_periodic_backup(
             files.extend(copied)
             counts[dirname] = len(copied)
 
+        assets_src = data_dir / "assets"
+        if assets_src.is_dir():
+            asset_count = 0
+            assets_dst = partial / "assets"
+            for src in sorted(path for path in assets_src.rglob("*") if path.is_file()):
+                rel = src.relative_to(assets_src)
+                dst = assets_dst / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                # assets/ 可同时容纳 media / attachment 等多种域的容器：从 header 读取域并复核
+                try:
+                    with dst.open("rb") as handle:
+                        if handle.read(len(MAGIC)) != MAGIC:
+                            raise EncryptedBackupError(f"加密对象不是 TZFC 容器: {dst.name}")
+                        sz_raw = handle.read(4)
+                        sz = struct.unpack(">I", sz_raw)[0] if len(sz_raw) == 4 else 0
+                        if not 1 <= sz <= 4096:
+                            raise EncryptedBackupError(f"加密对象 header 长度非法: {dst.name}")
+                        hdr = json.loads(handle.read(sz).decode("utf-8"))
+                except EncryptedBackupError:
+                    raise
+                except Exception as exc:
+                    raise EncryptedBackupError(f"加密对象 header 无法读取: {dst.name}") from exc
+                dom = str((hdr or {}).get("domain") or "")
+                if dom not in ALLOWED_DOMAINS:
+                    raise EncryptedBackupError(f"加密对象 domain 非法: {dst.name}")
+                meta = _inspect_container(dst, key_id=key_id, domain=dom)
+                item = _entry(dst, partial, kind="encrypted_object")
+                item.update({"key_id": key_id, "generation": generation, **meta})
+                files.append(item)
+                asset_count += 1
+            counts["assets"] = asset_count
+
         for dirname in PLAINTEXT_RESOURCE_DIRS:
             copied = _copy_plain_tree(data_dir / dirname, partial / dirname, partial)
             for item in copied:
@@ -410,6 +451,16 @@ def restore_encrypted_backup(
             except OSError as exc:
                 raise EncryptedBackupError("恢复目标在切换前变为非空，拒绝覆盖") from exc
         os.replace(staging, target)
+        _write_journal(
+            target,
+            {
+                "state": "encrypted",
+                "data_root": str(target.resolve()),
+                "key_id": expected_key_id,
+                "generation": manifest["generation"],
+                "restored_from": str(folder),
+            },
+        )
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise

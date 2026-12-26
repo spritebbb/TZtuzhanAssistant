@@ -150,7 +150,9 @@ async def api_chat(
     async def _cb(piece: str) -> None:
         # 控制字符包裹的标记（\x00RESET\x00 / \x00IMAGESTART\x00）只用于前端指令，
         # 不计入「已生成的回复正文」；真正的文本片段才累积，供流式中途失败时落库。
-        if not (isinstance(piece, str) and piece.startswith("\x00") and piece.endswith("\x00")):
+        if piece == "\x00RESET\x00":
+            _partial.clear()
+        elif not (isinstance(piece, str) and piece.startswith("\x00") and piece.endswith("\x00")):
             _partial.append(piece)
         await q.put(piece)
 

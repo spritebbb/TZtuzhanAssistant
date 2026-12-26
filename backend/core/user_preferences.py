@@ -158,6 +158,7 @@ def confirm_preference(user_id: int | str, pref_id: int, expected_version: int) 
         memory_repo.set_preference_status(
             pref_id, "active", updated_at=_now(), confidence=1.0,
         )
+    _clear_cache()
     return _get_row(pref_id)
 
 

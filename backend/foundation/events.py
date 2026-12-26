@@ -89,6 +89,7 @@ class FactMutated:
     fact_id: int = 0
     action: str = ""
     ts: str = ""
+    content: str = ""
 
 
 @dataclass(frozen=True)

@@ -146,12 +146,13 @@ def test_roundtrip_and_kv_gate() -> int:
     old = _seed(src_uid)
     bundle = rex.export_bundle(src_uid)
     assert bundle["data"].get("user_preferences"), "补表后必须出现在导出包里"
-    # kv 闸门：登记键（surprise:last）恢复；未登记的伪造键拒绝
+    # kv 闸门：export=True 登记键（state:emotion_memory）恢复；export=False（surprise:last）与未登记伪造键均拒绝
+    bundle["kv"]["exported"]["state:emotion_memory"] = '{"mood": "calm"}'
     bundle["kv"]["exported"]["surprise:last"] = "2026-09-29"
     bundle["kv"]["exported"]["hacker:arbitrary"] = '{"hacked": true}'
     preview = rex.preview_restore(bundle, dst_uid)
     assert preview["ok"], preview["errors"]
-    assert preview["kv_exported"] == 1, "preview 只应统计登记键"
+    assert preview["kv_exported"] == 1, "preview 只应统计可导出的登记键"
     rex.restore_bundle(bundle, dst_uid)
 
     new = {
@@ -178,8 +179,11 @@ def test_roundtrip_and_kv_gate() -> int:
     assert row["source_message_id"] is None, "包外消息引用应清空"
     assert q("SELECT url FROM watches WHERE user_id=?")["url"] == "https://example.com/a"
     kv = db.conn.execute(
-        "SELECT value FROM kv_store WHERE user_id=? AND key='surprise:last'", (dst_uid,)).fetchone()
-    assert kv and kv["value"] == "2026-09-29"
+        "SELECT value FROM kv_store WHERE user_id=? AND key='state:emotion_memory'", (dst_uid,)).fetchone()
+    assert kv and kv["value"] == '{"mood": "calm"}'
+    runtime_kv = db.conn.execute(
+        "SELECT 1 FROM kv_store WHERE user_id=? AND key='surprise:last'", (dst_uid,)).fetchone()
+    assert runtime_kv is None, "export=False 的运行态键不得通过导出恢复导入"
     evil = db.conn.execute(
         "SELECT 1 FROM kv_store WHERE user_id=? AND key='hacker:arbitrary'", (dst_uid,)).fetchone()
     assert evil is None, "未登记 kv 键必须被恢复白名单拒绝"

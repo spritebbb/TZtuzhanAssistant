@@ -167,12 +167,44 @@ def test_encrypted_vectors_rebuild_and_search_in_memory(tmp_path: Path) -> None:
         EncryptedVectorStore(database, MASTER_KEY, key_id="different-key-id")
 
 
+def test_media_store_encrypted_save_read_list_delete(tmp_path: Path, monkeypatch) -> None:
+    from backend.storage import media_store
+
+    monkeypatch.setattr(media_store, "encrypted_mode", lambda: True)
+    monkeypatch.setattr(media_store, "database_key_or_none", lambda: MASTER_KEY)
+
+    payload = b"\x89PNG\r\n\x1a\n" + (b"secret-image-bytes-" * 30)
+    logical = media_store.save_media("images/sample.png", payload, data_dir=tmp_path)
+    assert logical == tmp_path / "images" / "sample.png"
+    assert not logical.exists()
+    assert (tmp_path / "asset-index.json").is_file()
+    containers = list((tmp_path / "assets").glob("*.tzenc"))
+    assert len(containers) == 1
+    assert b"secret-image-bytes-" not in containers[0].read_bytes()
+
+    assert media_store.list_media_names("images", data_dir=tmp_path) == {"sample.png"}
+    assert media_store.read_media("images/sample.png", data_dir=tmp_path) == payload
+
+    assert media_store.delete_media("images/sample.png", data_dir=tmp_path) is True
+    assert media_store.list_media_names("images", data_dir=tmp_path) == set()
+    assert media_store.read_media("images/sample.png", data_dir=tmp_path) is None
+    assert list((tmp_path / "assets").glob("*.tzenc")) == []
+    assert media_store.delete_media("images/sample.png", data_dir=tmp_path) is False
+
+
 def main() -> None:
     workspace_tmp = ROOT / ".tmp"
     workspace_tmp.mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="encrypted-storage-", dir=workspace_tmp))
     try:
         test_domain_keys_are_stable_and_separated()
+        mp = pytest.MonkeyPatch()
+        try:
+            case_media = root / "media"
+            case_media.mkdir()
+            test_media_store_encrypted_save_read_list_delete(case_media, mp)
+        finally:
+            mp.undo()
         for name, test in (
             ("roundtrip", test_multichunk_file_roundtrip_uses_random_object_name),
             ("integrity", test_wrong_key_tamper_and_truncation_leave_no_plaintext),

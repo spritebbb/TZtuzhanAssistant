@@ -2,15 +2,24 @@
 """图片服务接口（生图结果文件、人设图、favicon）。"""
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
 
 from fastapi import APIRouter
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from ..core.config import config
+from ..storage import media_store, runtime
 
 _DATA_DIR = config.data_dir
+_MEDIA_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
 _PERSONA_IMG = Path(__file__).resolve().parents[2] / "assets" / "persona.png"
 _PERSONA_CUTOUT = Path(__file__).resolve().parents[2] / "assets" / "persona_cutout.png"
 _PERSONA_FULL = Path(__file__).resolve().parents[2] / "assets" / "hotaru_v1_nohalo.png"
@@ -20,26 +29,34 @@ _PERSONA_STATE_NAMES = {"low", "plain", "lazy", "happy", "excited"}
 router = APIRouter(tags=["images"])
 
 
-@router.get("/api/images/screenshots/{filename}", response_class=FileResponse, response_model=None)
-async def api_screenshot(filename: str):
-    """截图文件服务（data/screenshots/ 下的图片，供前端/LLM 访问）。"""
+async def _serve_media(subdir: str, filename: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.(png|jpg|jpeg|gif|webp)", filename):
         return JSONResponse({"ok": False, "error": "非法文件名"}, status_code=400)
-    p = _DATA_DIR / "screenshots" / filename
+    data_dir = config.data_dir
+    if runtime.encrypted_mode():
+        raw = await asyncio.to_thread(
+            media_store.read_media, f"{subdir}/{filename}", data_dir=data_dir
+        )
+        if raw is None:
+            return JSONResponse({"ok": False, "error": "图片不存在"}, status_code=404)
+        ext = Path(filename).suffix.lower()
+        return Response(content=raw, media_type=_MEDIA_MIME.get(ext, "application/octet-stream"))
+    p = data_dir / subdir / filename
     if not p.exists():
         return JSONResponse({"ok": False, "error": "图片不存在"}, status_code=404)
     return FileResponse(p)
+
+
+@router.get("/api/images/screenshots/{filename}", response_class=FileResponse, response_model=None)
+async def api_screenshot(filename: str):
+    """截图文件服务（data/screenshots/ 下的图片，供前端/LLM 访问）。"""
+    return await _serve_media("screenshots", filename)
 
 
 @router.get("/api/images/{filename}", response_class=FileResponse, response_model=None)
 async def api_image(filename: str):
     """生图结果文件服务（data/imgs/ 下的图片）。"""
-    if not re.fullmatch(r"[A-Za-z0-9_-]+\.(png|jpg|jpeg|gif|webp)", filename):
-        return JSONResponse({"ok": False, "error": "非法文件名"}, status_code=400)
-    p = _DATA_DIR / "imgs" / filename
-    if not p.exists():
-        return JSONResponse({"ok": False, "error": "图片不存在"}, status_code=404)
-    return FileResponse(p)
+    return await _serve_media("imgs", filename)
 
 
 @router.get("/persona", response_class=FileResponse, response_model=None)

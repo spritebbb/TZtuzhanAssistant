@@ -8,7 +8,7 @@
 //   - /api/images、/persona 图片量大且无清理策略，只增不减。
 
 // 资源更新（新立绘与新版前端构建）时递增版本，激活后清理旧构建缓存。
-const CACHE = 'tztuzhan-v2'
+const CACHE = 'tztuzhan-v3'
 const PRECACHE = ['/', '/manifest.json', '/icon.svg', '/favicon.ico']
 
 // 需要走 network-first 缓存策略的静态资源（其余一律直连网络不缓存）。
@@ -37,6 +37,7 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return
   const url = new URL(req.url)
   if (url.origin !== self.location.origin) return
+  if (url.search) return
 
   const path = url.pathname
   // API / MCP / 流式响应直接放行，绝不进缓存

@@ -88,7 +88,10 @@ describe('ChatView image upload', () => {
     await flushPromises()
 
     expect(mockUpload).toHaveBeenCalledTimes(1)
-    expect(mockUpload).toHaveBeenCalledWith(expect.any(File))
+    expect(mockUpload).toHaveBeenCalledWith(expect.any(File), expect.objectContaining({
+      ephemeral: false,
+      signal: expect.any(AbortSignal),
+    }))
     expect(mockStream).toHaveBeenCalledTimes(1)
     const [text, , , , image] = mockStream.mock.calls[0]
     // 描述原文在场，包装语是「背景参考」而非「图的内容是」

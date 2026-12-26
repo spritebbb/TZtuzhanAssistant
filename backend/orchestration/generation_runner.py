@@ -159,13 +159,14 @@ class GenerationRunner:
                 if recent and any(_too_similar(reply, r) for r in recent):
                     logger.info("[orchestration] 检测到重复回复，重写一次")
                     rewrite_used = True
-                    # P3-05B 统计：重复率（只记命中窗口大小，不记正文）
-                    try:
-                        from ..core.experience_metrics import record as _metric
+                    # P3-05B 统计：重复率（只记命中窗口大小，不记正文；临时轮不记盘）
+                    if not turn.ephemeral:
+                        try:
+                            from ..core.experience_metrics import record as _metric
 
-                        _metric(user_id, "repetition", f"recent{len(recent)}")
-                    except Exception:
-                        logger.debug("[orchestration] 重复率统计写入失败（不影响回复）")
+                            _metric(user_id, "repetition", f"recent{len(recent)}")
+                        except Exception:
+                            logger.debug("[orchestration] 重复率统计写入失败（不影响回复）")
                     messages.append(
                         {
                             "role": "system",
@@ -239,8 +240,8 @@ class GenerationRunner:
         mock = turn.mock
         assert hygiene_ctx is not None
         checked = inspect_reply(reply, context=hygiene_ctx)
-        if checked.action == "rewrite":
-            # P3-05B 统计：规则失败计数（只记规则名，不记正文）
+        if checked.action == "rewrite" and not turn.ephemeral:
+            # P3-05B 统计：规则失败计数（只记规则名，不记正文；临时轮不记盘）
             try:
                 from ..core.experience_metrics import record as _metric
 

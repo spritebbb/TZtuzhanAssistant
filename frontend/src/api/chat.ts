@@ -100,11 +100,18 @@ export async function sendReplyFeedback(reason?: string): Promise<{ id: number; 
   return { id: Number(data.id ?? 0), duplicate: Boolean(data.duplicate) }
 }
 
-export async function uploadVision(file: File): Promise<VisionResult> {
+export async function uploadVision(
+  file: File,
+  options?: { ephemeral?: boolean; signal?: AbortSignal },
+): Promise<VisionResult> {
   const fd = new FormData()
   fd.append('file', file)
-  const d = await apiJson<VisionEnvelope>('/api/vision', { method: 'POST', body: fd })
-    .catch(reraise('识图失败'))
+  if (options?.ephemeral) fd.append('ephemeral', 'true')
+  const d = await apiJson<VisionEnvelope>('/api/vision', {
+    method: 'POST',
+    body: fd,
+    signal: options?.signal,
+  }).catch(reraise('识图失败'))
   if (!d.description) throw new Error(d.error || '识图失败')
   return { description: d.description, imageUrl: d.image_url ?? null }
 }

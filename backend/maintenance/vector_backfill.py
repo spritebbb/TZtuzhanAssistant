@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from ..core.log import logger
+from ..storage.runtime import DatabaseLockedError
 
 _KIND_TABLES = {"lm": "long_memory", "facts": "facts"}
 
@@ -24,9 +25,15 @@ def backfill_user(user_id: str, *, kinds: tuple[str, ...] = ("lm", "facts")) -> 
     try:
         for kind in kinds:
             table = _KIND_TABLES[kind]
+            where = (
+                "user_id=? AND status = 'active' AND surface_policy != 'never_surface' "
+                "AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime'))"
+                if table == "facts"
+                else "user_id=?"
+            )
             with gateway.read() as conn:
                 rows = conn.execute(
-                    f"SELECT id, content FROM {table} WHERE user_id=? ORDER BY id",
+                    f"SELECT id, content FROM {table} WHERE {where} ORDER BY id",
                     (user_id,),
                 ).fetchall()
             if not rows:
@@ -43,6 +50,8 @@ def backfill_user(user_id: str, *, kinds: tuple[str, ...] = ("lm", "facts")) -> 
             if n:
                 logger.info("[向量补灌] {} {} 分区补 {} 条（缺口 {}）", user_id, kind, n, len(miss))
             total += n
+    except DatabaseLockedError:
+        logger.debug("[向量补灌] 加密锁定态：跳过 {}", user_id)
     except Exception:
         logger.exception("[向量补灌] {} 失败（下一轮再试）", user_id)
     return total
@@ -57,6 +66,9 @@ def backfill_all() -> int:
             rows = conn.execute(
                 "SELECT DISTINCT user_id FROM long_memory UNION SELECT DISTINCT user_id FROM facts"
             ).fetchall()
+    except DatabaseLockedError:
+        logger.debug("[向量补灌] 加密锁定态：跳过用户列表查询")
+        return 0
     except Exception:
         logger.exception("[向量补灌] 用户列表查询失败")
         return 0

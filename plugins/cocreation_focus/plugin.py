@@ -28,10 +28,14 @@
 """
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timedelta
 
 from backend.core import attention_state, relationship_events
 from backend.core.log import logger
+from backend.foundation.events import UserResetRequested
+
+_STORAGE_LOCK = threading.RLock()
 
 #: 私有 kv 里的键名（落地键由 ``PluginStorage`` 拼成 ``plugin:cocreation_focus:mode_state``）。
 _STATE_KEY = "mode_state"
@@ -272,46 +276,47 @@ def _handle_turn(summary) -> None:
         if not user_id:
             return
 
-        now = _now()
-        state = _load_state(ctx, user_id, now)
-        before = dict(state)
-        enter_streak = _int_config(values, "enter_streak", 2)
-        ttl_minutes = _int_config(values, "focus_ttl_minutes", 45)
-        mock = bool(getattr(summary, "mock", False))
+        with _STORAGE_LOCK:
+            now = _now()
+            state = _load_state(ctx, user_id, now)
+            before = dict(state)
+            enter_streak = _int_config(values, "enter_streak", 2)
+            ttl_minutes = _int_config(values, "focus_ttl_minutes", 45)
+            mock = bool(getattr(summary, "mock", False))
 
-        # 读时回落：过期即按日常陪伴态处理（这是一次真实变化，会被写回）。
-        if state["mode"] == "cocreate" and _expired(state, now):
-            state["mode"] = "companion"
-            state["streak"] = 0
-            state["expires_at"] = ""
+            # 读时回落：过期即按日常陪伴态处理（这是一次真实变化，会被写回）。
+            if state["mode"] == "cocreate" and _expired(state, now):
+                state["mode"] = "companion"
+                state["streak"] = 0
+                state["expires_at"] = ""
 
-        explicit = _match(text, _EXPLICIT_ENTER_CUES)
-        if _match(text, _EXIT_CUES):
-            state["mode"] = "companion"
-            state["streak"] = 0
-            state["expires_at"] = ""
-        elif explicit or _match(text, _COCREATE_CUES):
-            streak = state["streak"] + 1
-            if explicit:
-                streak = max(streak, enter_streak)  # 用户自己点了「进入」
-            state["streak"] = streak
-            if state["mode"] == "cocreate" or streak >= enter_streak:
-                state["mode"] = "cocreate"
-                state["topic"] = _current_topic(user_id, text)
+            explicit = _match(text, _EXPLICIT_ENTER_CUES)
+            if _match(text, _EXIT_CUES):
+                state["mode"] = "companion"
+                state["streak"] = 0
+                state["expires_at"] = ""
+            elif explicit or _match(text, _COCREATE_CUES):
+                streak = state["streak"] + 1
+                if explicit:
+                    streak = max(streak, enter_streak)  # 用户自己点了「进入」
+                state["streak"] = streak
+                if state["mode"] == "cocreate" or streak >= enter_streak:
+                    state["mode"] = "cocreate"
+                    state["topic"] = _current_topic(user_id, text)
+                    state["expires_at"] = (now + timedelta(minutes=ttl_minutes)).isoformat()
+                    _count_cocreate_turn(state, now)
+                    _maybe_milestone(ctx, user_id, state, now, mock=mock)
+            elif state["mode"] == "cocreate" and _topic_continues(user_id, state):
+                # 维持信号：没出现协作词，但注意力还在同一个主题上——续期，不清 streak。
                 state["expires_at"] = (now + timedelta(minutes=ttl_minutes)).isoformat()
                 _count_cocreate_turn(state, now)
                 _maybe_milestone(ctx, user_id, state, now, mock=mock)
-        elif state["mode"] == "cocreate" and _topic_continues(user_id, state):
-            # 维持信号：没出现协作词，但注意力还在同一个主题上——续期，不清 streak。
-            state["expires_at"] = (now + timedelta(minutes=ttl_minutes)).isoformat()
-            _count_cocreate_turn(state, now)
-            _maybe_milestone(ctx, user_id, state, now, mock=mock)
-        elif state["mode"] == "companion":
-            state["streak"] = 0
+            elif state["mode"] == "companion":
+                state["streak"] = 0
 
-        if state != before:
-            state["updated_at"] = now.isoformat()
-            ctx.storage.set(user_id, _STATE_KEY, state)
+            if state != before:
+                state["updated_at"] = now.isoformat()
+                ctx.storage.set(user_id, _STATE_KEY, state)
     except Exception:
         logger.exception("[共创专注] 状态转移失败（跳过本轮）")
 
@@ -356,21 +361,65 @@ class CocreationContextProvider:
             return None
 
 
+class CocreationFocusService:
+    """``cocreation_focus`` 服务的实现：只读查询专注态状态。"""
+
+    def __init__(self, ctx) -> None:
+        self._ctx = ctx
+
+    def status(self, user_id: str) -> dict:
+        uid = str(user_id or "").strip()
+        if not uid or self._ctx is None:
+            return {"active": False, "mode": "companion", "topic": ""}
+        try:
+            values = _config(self._ctx)
+            if not bool(values.get("enabled", True)):
+                return {"active": False, "mode": "companion", "topic": ""}
+            now = _now()
+            state = _load_state(self._ctx, uid, now)
+            active = state.get("mode") == "cocreate" and not _expired(state, now)
+            return {
+                "active": active,
+                "mode": "cocreate" if active else "companion",
+                "topic": str(state.get("topic") or "").strip() if active else "",
+            }
+        except Exception:
+            return {"active": False, "mode": "companion", "topic": ""}
+
+    def is_active(self, user_id: str) -> bool:
+        return bool(self.status(user_id).get("active", False))
+
+
+def _on_user_reset(event) -> None:
+    ctx = _CTX
+    if ctx is None:
+        return
+    uid = str(getattr(event, "user_id", "") or "").strip()
+    if not uid:
+        return
+    try:
+        with _STORAGE_LOCK:
+            ctx.storage.set(uid, _STATE_KEY, _default_state())
+    except Exception:
+        logger.debug("[共创专注] 用户重置清理失败（跳过）")
+
+
 # --------------------------------------------------------------------------- #
 # 插件入口
 # --------------------------------------------------------------------------- #
 
 
 def register(ctx) -> None:
-    """登记两个能力：轮后状态转移钩子 + 语境 provider。
+    """登记能力：服务 + 轮后状态转移钩子 + 语境 provider + 重置事件订阅。
 
-    两者都只走插件基建的注册面（``on_after_turn`` / ``register_context_provider``），
-    所以卸载/重载时 ``cleanup_plugin`` 会一起摘掉——插件自己不需要写 teardown。
+    全部走插件基建的注册面，卸载/重载时 ``cleanup_plugin`` 会一起摘掉。
     """
     global _CTX
     _CTX = ctx
+    ctx.provide("cocreation_focus", CocreationFocusService(ctx))
     ctx.on_after_turn(_handle_turn)
     ctx.register_context_provider(CocreationContextProvider(ctx))
+    ctx.on_event(UserResetRequested, _on_user_reset)
 
 
-__all__ = ["CocreationContextProvider", "register"]
+__all__ = ["CocreationContextProvider", "CocreationFocusService", "register"]

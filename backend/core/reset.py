@@ -33,11 +33,14 @@ import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from . import user_preferences
 from .config import config
 from .hooks import fire_reset_quiesce
 from .log import logger
+from ..foundation.events import UserResetRequested, event_bus
 from ..foundation.reset_registry import SCOPE_PER_USER, reset_registry
-from ..storage.connect import connect_database
+from ..storage import media_store
+from ..storage.connect import OPERATIONAL_ERRORS, connect_database
 from ..storage.db_gateway import gateway as db_gateway
 from .. import repositories  # noqa: F401 —— import 期把九仓储的 TableSpec 登记进注册表
 
@@ -182,14 +185,19 @@ def _media_dir() -> Path:
 
 
 def _media_candidates() -> set[str]:
-    """imgs 目录里现存的文件名集合（候选，只有落在其中的才可能被删）。"""
+    """imgs 目录（含加密资产索引）里现存的文件名集合（候选，只有落在其中的才可能被删）。"""
+    names: set[str] = set()
     directory = _media_dir()
-    if not directory.is_dir():
-        return set()
+    if directory.is_dir():
+        try:
+            names.update(p.name for p in directory.iterdir() if p.is_file())
+        except OSError:
+            pass
     try:
-        return {p.name for p in directory.iterdir() if p.is_file()}
+        names.update(media_store.list_media_names("imgs", data_dir=config.data_dir))
     except OSError:
-        return set()
+        pass
+    return names
 
 
 def _names_in(value: str, candidates: set[str]) -> set[str]:
@@ -221,7 +229,7 @@ def _collect_user_media(
             continue
         try:
             conn = _connect_reset(path, timeout=10.0)
-        except sqlite3.Error:
+        except (*OPERATIONAL_ERRORS, sqlite3.Error):
             logger.warning("[重置] {} 打开失败，图片引用记录不完整", db_name)
             continue
         try:
@@ -239,7 +247,7 @@ def _collect_user_media(
             for sql, params in queries:
                 try:
                     rows = conn.execute(sql, params).fetchall()
-                except sqlite3.Error:
+                except (*OPERATIONAL_ERRORS, sqlite3.Error):
                     # 表不存在/列不匹配时跳过：图片引用不是重置的强依赖
                     continue
                 for row in rows:
@@ -267,14 +275,14 @@ def _referenced_media_names(candidates: set[str], conns: list) -> set[str]:
                     " WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                 )
             ]
-        except sqlite3.Error:
+        except (*OPERATIONAL_ERRORS, sqlite3.Error):
             continue
         for table in tables:
             if not pending:
                 break
             try:
                 rows = conn.execute(f"SELECT * FROM {table}").fetchall()
-            except sqlite3.Error:
+            except (*OPERATIONAL_ERRORS, sqlite3.Error):
                 continue
             for row in rows:
                 for value in row:
@@ -292,19 +300,17 @@ def _referenced_media_names(candidates: set[str], conns: list) -> set[str]:
 
 
 def _sweep_media(names: set[str]) -> int:
-    """删除给定的图片文件，返回实际删除数。"""
+    """删除给定的图片文件（含加密资产容器），返回实际删除数。"""
     if not names:
         return 0
     directory = _media_dir()
     removed = 0
     for name in sorted(names):
-        path = directory / name
         try:
-            if path.is_file():
-                path.unlink()
+            if media_store.delete_media(f"imgs/{name}", data_dir=config.data_dir):
                 removed += 1
         except OSError:
-            logger.warning("[重置] 图片删除失败：{}", path)
+            logger.warning("[重置] 图片删除失败：{}", directory / name)
     return removed
 
 
@@ -323,7 +329,7 @@ def _sweep_user_media(user_names: set[str]) -> int:
                 continue
             try:
                 conns.append(_connect_reset(path, timeout=10.0))
-            except sqlite3.Error:
+            except (*OPERATIONAL_ERRORS, sqlite3.Error):
                 logger.warning("[重置] {} 打开失败，图片引用只按其余库判定", name)
         if not conns:
             return 0
@@ -332,7 +338,7 @@ def _sweep_user_media(user_names: set[str]) -> int:
         for conn in conns:
             try:
                 conn.close()
-            except sqlite3.Error:
+            except (*OPERATIONAL_ERRORS, sqlite3.Error):
                 pass
     return _sweep_media(user_names - still_referenced)
 
@@ -404,7 +410,7 @@ def _compact() -> str:
             finally:
                 conn.close()
             parts.append(f"{path.name}=ok")
-        except sqlite3.Error as exc:
+        except (*OPERATIONAL_ERRORS, sqlite3.Error) as exc:
             # 物理回收是尽力而为：失败不改判「用户数据是否已清空」。
             logger.warning("[重置] {} 物理回收失败：{}", path.name, exc)
             parts.append(f"{path.name}=failed")
@@ -467,13 +473,20 @@ async def reset_everything(*, deep: bool = False) -> dict:
                 with db_gateway.transaction() as conn:
                     for table in per_user:
                         conn.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
-                    for table in global_tables:
-                        conn.execute(f"DELETE FROM {table}")
+                    if deep:
+                        for table in global_tables:
+                            conn.execute(f"DELETE FROM {table}")
                     # P1-04 任务认领记录按人格作用域清理（job_runs 无 user_id 列）
                     conn.execute(
                         "DELETE FROM job_runs WHERE scope_key=?",
                         (f"persona::{active_persona}",),
                     )
+                    # 被授予他人空间的记录也要清，避免被重置用户在跨人格列表残留
+                    conn.execute(
+                        "DELETE FROM resource_grants WHERE user_id=? OR grantee_scope=?",
+                        (uid, uid),
+                    )
+                user_preferences._clear_cache()
                 stats["userdb_tables"] = len(per_user)
                 logger.info("[重置] userdb 业务表已清空（{} 张）", len(per_user))
             except Exception as exc:
@@ -548,6 +561,10 @@ async def reset_everything(*, deep: bool = False) -> dict:
             # 物理回收放最后：把 DELETE 留下的空闲页与 WAL 一起清掉
             stats["compact"] = await asyncio.to_thread(_compact)
 
+            try:
+                event_bus.publish(UserResetRequested(user_id=uid, scope="all" if deep else "user"))
+            except Exception as exc:
+                logger.warning("[重置] 发布重置事件失败：{}", exc)
             stats["ok"] = not stats["failures"]
             return stats
         finally:

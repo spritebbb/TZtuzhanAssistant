@@ -107,6 +107,7 @@ watch(
     void loadConfigDefaults()
     void initPetState()
   },
+  { immediate: true },
 )
 </script>
 

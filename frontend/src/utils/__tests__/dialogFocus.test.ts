@@ -41,4 +41,12 @@ describe('dialog keyboard focus', () => {
     `
     expect(activeDialog()?.getAttribute('aria-label')).toBe('确认写文件')
   })
+
+  it('ignores non-modal alertdialogs (aria-modal="false")', () => {
+    document.body.innerHTML = `
+      <section role="dialog" aria-label="设置"><button>关闭</button></section>
+      <section role="alertdialog" aria-modal="false" aria-label="确认 run 操作"><button id="reject">拒绝</button></section>
+    `
+    expect(activeDialog()?.getAttribute('aria-label')).toBe('设置')
+  })
 })

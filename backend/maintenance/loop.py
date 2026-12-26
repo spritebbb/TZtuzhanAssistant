@@ -15,7 +15,8 @@ from pathlib import Path
 
 from ..core.config import config
 from ..core.log import logger
-from ..storage.connect import connect_database
+from ..storage.connect import OPERATIONAL_ERRORS, connect_database
+from ..storage.runtime import DatabaseLockedError
 
 _DATA = config.data_dir
 _SESSIONS_DB = _DATA / "sessions.db"
@@ -214,7 +215,7 @@ def _referenced_image_names() -> set[str] | None:
                             _add(m.get("image") or "")
         finally:
             conn.close()
-    except sqlite3.Error as e:
+    except (*OPERATIONAL_ERRORS, sqlite3.Error) as e:
         logger.warning(f"[维护] 读取引用图片失败，本轮放弃孤儿图片清理: {e}")
         return None
     return names
@@ -233,6 +234,47 @@ def _dir_size_mb(d: Path) -> float:
 
 def clean_orphan_images(max_mb: int = IMGS_MAX_MB) -> int:
     """删除超上限的无引用图片，返回删除数量。"""
+    from ..storage import media_store, runtime
+
+    if runtime.encrypted_mode():
+        if runtime.locked():
+            return 0
+        data_dir = _IMGS.parent
+        names = media_store.list_media_names("imgs", data_dir=data_dir)
+        if not names:
+            return 0
+        index = media_store._load_index(data_dir)
+        total_bytes = 0
+        entries: list[tuple[str, int, float]] = []
+        for name in names:
+            rel = f"imgs/{name}"
+            meta = index.get(rel) or {}
+            plain = _IMGS / name
+            container = data_dir / "assets" / str(meta.get("container") or "")
+            sz = int(meta.get("size") or (plain.stat().st_size if plain.is_file() else 0))
+            mtime = (
+                plain.stat().st_mtime
+                if plain.is_file()
+                else (container.stat().st_mtime if meta.get("container") and container.is_file() else 0.0)
+            )
+            total_bytes += sz
+            entries.append((name, sz, mtime))
+        size = total_bytes / (1024 * 1024)
+        if size <= max_mb:
+            return 0
+        referenced = _referenced_image_names()
+        if referenced is None:
+            logger.warning("[维护] 引用清单不可用：本轮不做孤儿图片清理（宁占盘不误删）")
+            return 0
+        removed = 0
+        for name, sz, _mtime in sorted((it for it in entries if it[0] not in referenced), key=lambda it: it[2]):
+            if size <= max_mb:
+                break
+            if media_store.delete_media(f"imgs/{name}", data_dir=data_dir):
+                size -= sz / (1024 * 1024)
+                removed += 1
+        return removed
+
     if not _IMGS.exists():
         return 0
     size = _dir_size_mb(_IMGS)
@@ -269,6 +311,40 @@ def clean_old_screenshots(max_mb: int = SCREENSHOTS_MAX_MB, keep: int = SCREENSH
     截图是任务代理调用的瞬时产物，无持久引用，直接按「软上限 + 保留份数」
     双重约束裁剪，避免截图目录只增不减、永久占盘。
     """
+    from ..storage import media_store, runtime
+
+    if runtime.encrypted_mode():
+        if runtime.locked():
+            return 0
+        data_dir = _SCREENSHOTS.parent
+        names = media_store.list_media_names("screenshots", data_dir=data_dir)
+        if not names:
+            return 0
+        index = media_store._load_index(data_dir)
+        entries: list[tuple[str, int, float]] = []
+        total_bytes = 0
+        for name in names:
+            rel = f"screenshots/{name}"
+            meta = index.get(rel) or {}
+            plain = _SCREENSHOTS / name
+            container = data_dir / "assets" / str(meta.get("container") or "")
+            sz = int(meta.get("size") or (plain.stat().st_size if plain.is_file() else 0))
+            mtime = (
+                plain.stat().st_mtime
+                if plain.is_file()
+                else (container.stat().st_mtime if meta.get("container") and container.is_file() else 0.0)
+            )
+            total_bytes += sz
+            entries.append((name, sz, mtime))
+        size = total_bytes / (1024 * 1024)
+        removed = 0
+        for name, sz, _mtime in sorted(entries, key=lambda it: it[2]):
+            if size <= max_mb and len(entries) - removed <= keep:
+                break
+            if media_store.delete_media(f"screenshots/{name}", data_dir=data_dir):
+                size -= sz / (1024 * 1024)
+                removed += 1
+        return removed
     if not _SCREENSHOTS.exists():
         return 0
     files = sorted(
@@ -385,7 +461,7 @@ def clean_old_long_memory(keep: int = LONG_MEMORY_KEEP) -> int:
             return n
         finally:
             conn.close()
-    except sqlite3.Error as e:
+    except (*OPERATIONAL_ERRORS, sqlite3.Error) as e:
         logger.warning(f"[维护] 清理旧记忆失败: {e}")
         return 0
 

@@ -94,6 +94,15 @@ def _l2_normalize(vec: list[float]) -> list[float]:
     return [x / norm for x in vec]
 
 
+_PROXY_BYPASS = frozenset({"off", "direct", "none", "no"})
+
+
+def _proxy_setting() -> str:
+    """``config.llm_proxy`` 的有效代理地址；off/direct/none/no 视为直连。"""
+    proxy = str(getattr(config, "llm_proxy", "") or "").strip()
+    return "" if proxy.lower() in _PROXY_BYPASS else proxy
+
+
 def _api_embed(texts: list[str]) -> list[list[float]] | None:
     """调在线 /embeddings；成功返回按 index 排序并归一化的向量，失败返回 None。
 
@@ -107,13 +116,17 @@ def _api_embed(texts: list[str]) -> list[list[float]] | None:
     if key:
         headers["Authorization"] = f"Bearer {key}"
     model = _api_model_name()
+    kwargs: dict = {
+        "headers": headers,
+        "json": {"model": model, "input": list(texts)},
+        "timeout": _API_TIMEOUT,
+        "trust_env": False,
+    }
+    proxy = _proxy_setting()
+    if proxy:
+        kwargs["proxy"] = proxy
     try:
-        resp = httpx.post(
-            f"{base_url.rstrip('/')}/embeddings",
-            headers=headers,
-            json={"model": model, "input": list(texts)},
-            timeout=_API_TIMEOUT,
-        )
+        resp = httpx.post(f"{base_url.rstrip('/')}/embeddings", **kwargs)
         resp.raise_for_status()
         data = (resp.json() or {}).get("data") or []
         ordered = sorted(data, key=lambda item: int(item.get("index", 0)))

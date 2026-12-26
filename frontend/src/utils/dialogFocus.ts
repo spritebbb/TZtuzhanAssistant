@@ -28,8 +28,9 @@ function isAvailable(element: HTMLElement): boolean {
 }
 
 export function activeDialog(root: ParentNode = document): HTMLElement | null {
-  const dialogs = Array.from(root.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]'))
-    .filter(isAvailable)
+  const dialogs = Array.from(
+    root.querySelectorAll<HTMLElement>('[role="dialog"]:not([aria-modal="false"]), [role="alertdialog"]:not([aria-modal="false"])'),
+  ).filter(isAvailable)
   return dialogs.at(-1) || null
 }
 

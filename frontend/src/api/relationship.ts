@@ -1,6 +1,7 @@
 import {
   apiDelete, apiGet, apiPost, reraise, type ApiEnvelope,
 } from './client'
+import { apiFetch } from './index'
 
 export interface BundlePreview {
   ok: boolean
@@ -14,6 +15,29 @@ export interface BundlePreview {
 
 export function exportRelationshipUrl(): string {
   return '/api/relationship/export'
+}
+
+export async function downloadRelationshipBundle(
+  categories?: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const path = categories
+    ? `/api/relationship/export?categories=${encodeURIComponent(categories)}`
+    : '/api/relationship/export'
+  const res = await apiFetch(path)
+  if (!res.ok) {
+    let message = `导出失败（HTTP ${res.status}）`
+    try {
+      const body = await res.json() as { error?: string }
+      if (body?.error) message = body.error
+    } catch { /* ignore non-json error */ }
+    throw new Error(message)
+  }
+  const cd = res.headers.get('content-disposition') || ''
+  const match = cd.match(/filename="?([^"]+)"?/i)
+  return {
+    blob: await res.blob(),
+    filename: match?.[1] ? decodeURIComponent(match[1]) : 'relationship-bundle.json',
+  }
 }
 
 /** `POST /api/relationship/restore/preview`：生成 schema 的外壳 + 视图收窄。 */

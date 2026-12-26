@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 from ..core.config import config
+from ..core.current_user import ephemeral_turn
 from ..core.log import logger
 
 # L03 关系气质 → 行为帧轻倾向（不显示分数/等级，表达带宽微调）
@@ -46,6 +47,8 @@ def _cost_line(user_id: str) -> str:
     提示类（事多轻提）每日一次由 cost_guard 内部 kv 门控；extreme 的
     「更简短」是常驻质地约束。任一失败即空串，不阻塞回复。
     """
+    if ephemeral_turn.get():
+        return ""
     try:
         from ..core.cost_guard import cost_lines
 

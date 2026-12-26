@@ -53,10 +53,17 @@ async def api_share(body: dict = Body(...)):
 @router.delete("/{resource_type}/{resource_id}", response_model=SharedResourceRevokeResponse)
 async def api_revoke(resource_type: str, resource_id: int,
                      grantee: str | None = None):
-    """撤销共享；不带 grantee 撤销全部授权。"""
+    """撤销共享；不带 grantee 撤销全部授权（grantee 支持传裸人格 id）。"""
     uid = active_user_id()
+    target = str(grantee or "").strip() or None
+    if target and "::" not in target and target != uid:
+        from ..core.persona_profiles import DEFAULT_USER_ID, scoped_user_id
+
+        base = uid.split("::", 1)[0] or DEFAULT_USER_ID
+        if target != base:
+            target = scoped_user_id(base, target)
     removed = await asyncio.to_thread(
-        sr.revoke, uid, resource_type, int(resource_id), grantee
+        sr.revoke, uid, resource_type, int(resource_id), target
     )
     return {"ok": True, "revoked": removed}
 

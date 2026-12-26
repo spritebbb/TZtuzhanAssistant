@@ -45,6 +45,7 @@ function onNotify(event: Event): void {
 
 function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'Tab' && trapDialogTab(event, activeDialog())) return
+  if (shell.lockScreenOpen) return
   const withCommandKey = event.ctrlKey || event.metaKey
   if (withCommandKey && event.key.toLowerCase() === 'k') {
     event.preventDefault()
@@ -56,8 +57,8 @@ function onKeydown(event: KeyboardEvent): void {
     toggleColorMode()
     return
   }
-  // Esc 逐层退：先关当前浮层，再收窄屏侧栏（与 CommandPalette 自己的 Esc 幂等）
-  if (event.key === 'Escape') shell.dismissTop()
+  // Esc 逐层退：先关当前浮层，再收窄屏侧栏（已被子弹窗拦截时不穿透）
+  if (event.key === 'Escape' && !event.defaultPrevented) shell.dismissTop()
 }
 
 async function firstRunNeeded(): Promise<boolean> {
@@ -101,6 +102,7 @@ onUnmounted(() => {
 
     <main class="app-main">
       <ChatView
+        :key="persona.activePersona.id"
         :session-id="persona.currentSessionId"
         :reload-key="persona.chatReloadKey"
         :persona-name="persona.activePersona.name"

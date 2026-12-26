@@ -394,6 +394,9 @@ def search(
     """向量检索，按距离升序（越小越相似）。kind=None 时跨全部分区检索。"""
     if not enabled() or not query or not query.strip():
         return []
+    # 模型尚未就绪（或在线 API 冷却中）时退化为 TF-IDF，不用 768 维哈希查询 1024 维集合
+    if not _embedding_ready_for_write():
+        return []
     try:
         kinds = [kind] if kind else sorted(_KINDS)
         results: list[SearchHit] = []

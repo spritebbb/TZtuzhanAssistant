@@ -36,13 +36,18 @@
 from __future__ import annotations
 
 import re
+import threading
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
 from backend.core.current_user import current_user_id
 from backend.core.log import logger
+from backend.foundation.events import FactMutated, UserResetRequested
+from backend.storage.runtime import DatabaseLockedError
 from backend.tools.base import ToolRegistry, tool_failure
+
+_STORAGE_LOCK = threading.RLock()
 
 # --------------------------------------------------------------------------- #
 # 常量
@@ -99,7 +104,7 @@ _AGREEMENT_CUES: tuple[str, ...] = (
     "以后都", "我们约定", "说好了", "下次记得", "拉钩", "就这么定了",
 )
 _REPAIR_CUES: tuple[str, ...] = (
-    "别再", "下次别", "这样我会难受", "我不喜欢", "刚才是我不好", "以后不这样",
+    "别再", "下次别", "这样我会难受", "我不喜欢", "以后不这样",
 )
 _LORE_CUES: tuple[str, ...] = (
     "这个梗", "专属暗号", "就叫你", "我们的暗号",
@@ -119,7 +124,7 @@ _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 #: 留着只会让后续匹配大面积误命中（「我们」会命中一切带「我们」的句子）。
 _STOP_CHARS = frozenset(
     "的了着过们这那个不是有在和跟把被给让就都也还又才再"
-    "我你他她它吧呢啊吗呀哦嗯很太没要会能下上想去来对说做好"
+    "我你他她它吧呢啊吗呀哦嗯很太没要会能下上想去来对说做好别刚"
 )
 
 #: triggers 字符串的切分符：中英文逗号、顿号、分号、空白。
@@ -271,13 +276,17 @@ def _normalize_entry(raw: object) -> dict | None:
     }
 
 
-def _load_entries(ctx, user_id: str) -> list[dict]:
-    """读该用户的全部条目（按存储顺序；坏条目在读取时被净化丢弃）。"""
+def _load_entries(ctx, user_id: str, *, strict: bool = False) -> list[dict]:
+    """读该用户的全部条目（坏条目净化丢弃；strict=True 时读失败抛错防覆盖）。"""
     if ctx is None or not user_id:
         return []
     try:
         raw = ctx.storage.get(user_id, _ENTRIES_KEY, [])
+    except DatabaseLockedError:
+        raise
     except Exception:
+        if strict:
+            raise
         logger.debug("[共同梗] 条目读取失败（按空集合继续）")
         return []
     if not isinstance(raw, list):
@@ -335,38 +344,39 @@ def _record_entry(ctx, user_id: str, kind: str, title: str, content: str,
     if not content:
         return None, "content 不能为空（写清具体是什么）"
 
-    entries = _load_entries(ctx, user_id)
-    now_iso = _now().isoformat(timespec="seconds")
-    fresh_triggers = _norm_triggers(triggers)
-    machine_title = title.lower()
+    with _STORAGE_LOCK:
+        entries = _load_entries(ctx, user_id, strict=True)
+        now_iso = _now().isoformat(timespec="seconds")
+        fresh_triggers = _norm_triggers(triggers)
+        machine_title = title.lower()
 
-    target: dict | None = None
-    for entry in entries:
-        if entry["kind"] == kind and str(entry.get("title") or "").strip().lower() == machine_title:
-            target = entry
-            break
+        target: dict | None = None
+        for entry in entries:
+            if entry["kind"] == kind and str(entry.get("title") or "").strip().lower() == machine_title:
+                target = entry
+                break
 
-    if target is not None:
-        target["content"] = content
-        if fresh_triggers:  # 没给新触发词就保留旧的：更新内容不该顺手清空唤起条件
-            target["triggers"] = fresh_triggers
-        target["updated_at"] = now_iso
-        entry = target
-    else:
-        entry = {
-            "id": uuid4().hex[:8],
-            "kind": kind,
-            "title": title,
-            "content": content,
-            "triggers": fresh_triggers,
-            "created_at": now_iso,
-            "updated_at": now_iso,
-        }
-        entries.append(entry)
+        if target is not None:
+            target["content"] = content
+            if fresh_triggers:  # 没给新触发词就保留旧的：更新内容不该顺手清空唤起条件
+                target["triggers"] = fresh_triggers
+            target["updated_at"] = now_iso
+            entry = target
+        else:
+            entry = {
+                "id": uuid4().hex[:8],
+                "kind": kind,
+                "title": title,
+                "content": content,
+                "triggers": fresh_triggers,
+                "created_at": now_iso,
+                "updated_at": now_iso,
+            }
+            entries.append(entry)
 
-    _evict(entries, _cfg(ctx)["max_entries"])
-    _save_entries(ctx, user_id, entries)
-    return entry, ""
+        _evict(entries, _cfg(ctx)["max_entries"])
+        _save_entries(ctx, user_id, entries)
+        return entry, ""
 
 
 def _forget_entry(ctx, user_id: str, entry_id: str = "",
@@ -385,27 +395,28 @@ def _forget_entry(ctx, user_id: str, entry_id: str = "",
     title = str(title or "").strip()
     if not entry_id and not title:
         return None, "请至少给出 entry_id 或 title"
-    entries = _load_entries(ctx, user_id)
-    if not entries:
-        return None, "还没有任何沉淀条目"
+    with _STORAGE_LOCK:
+        entries = _load_entries(ctx, user_id, strict=True)
+        if not entries:
+            return None, "还没有任何沉淀条目"
 
-    index: int | None = None
-    if entry_id:
-        for position, entry in enumerate(entries):
-            if entry["id"] == entry_id:
-                index = position
-                break
-    if index is None and title:
-        needle = title.lower()
-        for position, entry in enumerate(entries):
-            if str(entry.get("title") or "").strip().lower() == needle:
-                index = position
-                break
-    if index is None:
-        return None, "没有找到匹配的条目（可用 entry_id 或完整标题）"
-    removed = entries.pop(index)
-    _save_entries(ctx, user_id, entries)
-    return removed, ""
+        index: int | None = None
+        if entry_id:
+            for position, entry in enumerate(entries):
+                if entry["id"] == entry_id:
+                    index = position
+                    break
+        if index is None and title:
+            needle = title.lower()
+            for position, entry in enumerate(entries):
+                if str(entry.get("title") or "").strip().lower() == needle:
+                    index = position
+                    break
+        if index is None:
+            return None, "没有找到匹配的条目（可用 entry_id 或完整标题）"
+        removed = entries.pop(index)
+        _save_entries(ctx, user_id, entries)
+        return removed, ""
 
 
 def _match_entries(entries: list[dict], text: str, limit: int) -> list[dict]:
@@ -448,6 +459,10 @@ def _summary_text(text: str) -> str:
     return clean[:_SUMMARY_MAX]
 
 
+_SELF_APOLOGY_CUES: tuple[str, ...] = ("是我不好", "对不起", "抱歉", "我的错")
+_STRONG_REPAIR_CUES: tuple[str, ...] = ("别再", "下次别", "这样我会难受", "我不喜欢")
+
+
 def _detect(text: str) -> list[tuple[str, list[str]]]:
     """识别这句话里命中的沉淀类型，返回 ``[(kind, 命中的线索词…), …]``。
 
@@ -459,6 +474,12 @@ def _detect(text: str) -> list[tuple[str, list[str]]]:
     hits: list[tuple[str, list[str]]] = []
     for kind in _DETECT_ORDER:
         cues = [cue for cue in _CUES.get(kind, ()) if cue and cue in haystack]
+        if kind == "repair" and cues:
+            # 自责/道歉句若没有明确指向性边界线索，不当作对方踩雷禁忌沉淀。
+            if any(apology in haystack for apology in _SELF_APOLOGY_CUES) and not any(
+                strong in haystack for strong in _STRONG_REPAIR_CUES
+            ):
+                continue
         if cues:
             hits.append((kind, cues))
     return hits
@@ -655,6 +676,54 @@ def _panel_provider() -> list[dict]:
     ]
 
 
+def _on_fact_mutated(event) -> None:
+    ctx = _CTX
+    if ctx is None or getattr(event, "action", "") != "delete":
+        return
+    uid = str(getattr(event, "user_id", "") or "").strip()
+    deleted_text = str(getattr(event, "content", "") or "").strip()
+    if not uid or not deleted_text:
+        return
+    norm_deleted = re.sub(r"\s+", "", deleted_text).lower()
+    deleted_kw = set(_keywords(deleted_text))
+    try:
+        with _STORAGE_LOCK:
+            entries = _load_entries(ctx, uid, strict=True)
+            if not entries:
+                return
+            kept: list[dict] = []
+            for entry in entries:
+                norm_title = re.sub(r"\s+", "", str(entry.get("title") or "")).lower()
+                norm_content = re.sub(r"\s+", "", str(entry.get("content") or "")).lower()
+                same_text = (
+                    (norm_title and (norm_title in norm_deleted or norm_deleted in norm_title))
+                    or (norm_content and (norm_content in norm_deleted or norm_deleted in norm_content))
+                )
+                entry_kw = set(_keywords(str(entry.get("title") or "") + " " + str(entry.get("content") or "")))
+                shared_kw = len(deleted_kw & entry_kw) >= 2 if deleted_kw and entry_kw else False
+                if same_text or shared_kw:
+                    continue
+                kept.append(entry)
+            if len(kept) != len(entries):
+                _save_entries(ctx, uid, kept)
+    except Exception:
+        logger.debug("[共同梗] 同步事实删除失败（跳过）")
+
+
+def _on_user_reset(event) -> None:
+    ctx = _CTX
+    if ctx is None:
+        return
+    uid = str(getattr(event, "user_id", "") or "").strip()
+    if not uid:
+        return
+    try:
+        with _STORAGE_LOCK:
+            _save_entries(ctx, uid, [])
+    except Exception:
+        logger.debug("[共同梗] 用户重置清理失败（跳过）")
+
+
 # --------------------------------------------------------------------------- #
 # 插件入口
 # --------------------------------------------------------------------------- #
@@ -730,6 +799,8 @@ def register(ctx=None) -> None:
         "entries", "共同梗与约定", _panel_provider, kind="list",
         description="已沉淀的共同梗、小约定与磨合避雷",
     )
+    ctx.on_event(FactMutated, _on_fact_mutated)
+    ctx.on_event(UserResetRequested, _on_user_reset)
 
 
 __all__ = [

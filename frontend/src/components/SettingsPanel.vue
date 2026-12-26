@@ -81,12 +81,17 @@ const active = ref('model')
     </div>
 
     <template #footer>
-      <span v-if="state.saveOk.value" class="settings-hint settings-foot-hint" role="status">✓ 已保存</span>
-      <span v-else-if="state.saveNote.value" class="settings-hint settings-foot-hint">{{ state.saveNote.value }}</span>
-      <BaseButton variant="ghost" size="md" :disabled="state.saving.value" @click="emit('close')">取消</BaseButton>
-      <BaseButton size="md" :loading="state.saving.value" @click="state.save">
-        {{ state.saving.value ? '保存中…' : '保存' }}
-      </BaseButton>
+      <template v-if="active === 'extensions' || active === 'diagnostics'">
+        <BaseButton variant="ghost" size="md" @click="emit('close')">关闭</BaseButton>
+      </template>
+      <template v-else>
+        <span v-if="state.saveOk.value" class="settings-hint settings-foot-hint" role="status">✓ 已保存</span>
+        <span v-else-if="state.saveNote.value" class="settings-hint settings-foot-hint">{{ state.saveNote.value }}</span>
+        <BaseButton variant="ghost" size="md" :disabled="state.saving.value" @click="emit('close')">取消</BaseButton>
+        <BaseButton size="md" :loading="state.saving.value" @click="state.save">
+          {{ state.saving.value ? '保存中…' : '保存' }}
+        </BaseButton>
+      </template>
     </template>
   </BaseModal>
 </template>

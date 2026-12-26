@@ -43,7 +43,7 @@ async function load() {
   }
 }
 
-watch(() => props.show, (show) => { if (show) void load() })
+watch(() => props.show, (show) => { if (show) void load() }, { immediate: true })
 </script>
 
 <template>

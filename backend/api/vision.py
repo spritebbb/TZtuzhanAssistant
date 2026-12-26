@@ -57,6 +57,7 @@ async def api_vision(request: Request):
     up: UploadFile | None = form.get("file")
     if up is None:
         return JSONResponse({"ok": False, "error": "缺少图片"}, status_code=400)
+    ephemeral = str(form.get("ephemeral") or "").strip().lower() in ("1", "true", "yes")
     max_size = 8 * 1024 * 1024
     data = await up.read(max_size + 1)
     if len(data) > max_size:
@@ -69,22 +70,24 @@ async def api_vision(request: Request):
     text = await describe_bytes(data, filename=up.filename or "image.png")
     if not text:
         return JSONResponse({"ok": False, "error": "识图失败（视觉模型不可用）"}, status_code=502)
+    if ephemeral:
+        # 临时对话识图不落盘图片文件
+        return {"ok": True, "description": text}
 
     # 落盘图片：文件名 = md5 前缀 + 扩展名（复用 /api/images/ 服务的命名白名单）。
     # 扩展名按文件真实内容（魔数）判断，而非上传文件名，避免「.jpg 名存 PNG 内容」
     # 导致某些严格浏览器不渲染。P3-28：8MB 图的 md5+写盘是同步重操作，挪进
     # 线程池，不卡事件循环。
     import asyncio
+    from ..storage.media_store import save_media
 
     ext = _detect_ext(data, up.filename or "")
-    img_dir = config.data_dir / "imgs"
 
     def _persist() -> str | None:
         try:
             digest = hashlib.md5(data).hexdigest()[:16]
             fname = f"vision_{digest}{ext}"
-            img_dir.mkdir(parents=True, exist_ok=True)
-            (img_dir / fname).write_bytes(data)
+            save_media(f"imgs/{fname}", data, domain="media", data_dir=config.data_dir)
             return fname
         except OSError:
             return None

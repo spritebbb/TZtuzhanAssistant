@@ -170,7 +170,7 @@ async function remove(doc: KnowledgeDocument) {
   documents.value = documents.value.filter((d) => d.id !== doc.id)
 }
 
-watch(() => props.show, (show) => { if (show) void load() })
+watch(() => props.show, (show) => { if (show) void load() }, { immediate: true })
 </script>
 
 <template>

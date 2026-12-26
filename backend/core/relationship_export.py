@@ -33,7 +33,10 @@ BUNDLE_VERSION = 1
 # 主键别名表：主键列不叫 id、且主键值就是别一张表的外键（activity_lists.
 # activity_id 即 activities.id）。preview 的引用校验与 restore 的 id_maps
 # 登记都按此表取行主键；通用循环只重命名 "id" 主键，这类表由此表兜住。
-_BUNDLE_PK: dict[str, str] = {"activity_lists": "activity_id"}
+_BUNDLE_PK: dict[str, str] = {
+    "activity_lists": "activity_id",
+    "activity_writings": "activity_id",
+}
 
 # 类别 → 表清单（导出与恢复顺序无关；全部表都在 userdb.reset 双清单里）
 CATEGORIES: dict[str, tuple[str, ...]] = {
@@ -63,14 +66,33 @@ CATEGORIES: dict[str, tuple[str, ...]] = {
 # 事件/心事的 source_type → 被引用表（payload 里的来源声明）
 _SOURCE_TABLE_BY_TYPE = {
     "relationship_event": "relationship_events",
+    "event": "relationship_events",
     "artifact": "artifacts",
     "knowledge_opinion": "knowledge_opinions",
+    "knowledge": "kb_documents",
     "activity": "activities",
     "promise": "promises",
     "fact": "facts",
     "important_date": "important_dates",
     "future_letter": "future_letters",
     "relationship_snapshot": "relationship_snapshots",
+    "character_life": "character_life_events",
+    "diary": "diary",
+    "research": "research_reports",
+}
+
+_OWNER_TABLE_BY_TYPE = {
+    "diary": "diary",
+    "research": "research_reports",
+    "promise": "promises",
+    "artifact": "artifacts",
+}
+
+_SHARED_RESOURCE_TABLE_BY_TYPE = {
+    "kb_document": "kb_documents",
+    "artifact": "artifacts",
+    "writing": "activity_writings",
+    "list": "activity_lists",
 }
 
 _SNAPSHOT_MANIFEST_TABLE_BY_TYPE = {
@@ -98,7 +120,12 @@ def _rule_static(table: str, column: str, ref_table: str, sentinels=frozenset({0
     return (table, ref, column)
 
 
-def _rule_dynamic(table: str, column: str, type_column: str):
+def _rule_dynamic(
+    table: str,
+    column: str,
+    type_column: str,
+    table_map: dict[str, str] = _SOURCE_TABLE_BY_TYPE,
+):
     def ref(row: dict):
         value = row.get(column)
         if value is None:
@@ -108,7 +135,7 @@ def _rule_dynamic(table: str, column: str, type_column: str):
         # 不参与引用完整性校验。
         if int(value) == 0:
             return None
-        ref_table = _SOURCE_TABLE_BY_TYPE.get(str(row.get(type_column) or ""))
+        ref_table = table_map.get(str(row.get(type_column) or ""))
         if ref_table is None:
             return None
         return ref_table, int(value)
@@ -120,6 +147,7 @@ _REFERENCE_RULES = (
     _rule_static("artifact_placements", "artifact_id", "artifacts", frozenset()),
     _rule_dynamic("aesthetic_preferences", "source_id", "source_type"),
     _rule_static("resource_grants", "resource_id", "shared_resources", frozenset()),
+    _rule_dynamic("shared_resources", "resource_id", "resource_type", _SHARED_RESOURCE_TABLE_BY_TYPE),
     _rule_static("persona_evolution_log", "source_event_id", "relationship_events", frozenset()),
     _rule_static("activity_notes", "activity_id", "activities"),
     _rule_static("reading_segments", "activity_id", "activities"),
@@ -132,6 +160,7 @@ _REFERENCE_RULES = (
     _rule_static("writing_turns", "activity_id", "activities"),
     _rule_static("kb_chunks", "doc_id", "kb_documents"),
     _rule_static("knowledge_opinions", "document_id", "kb_documents"),
+    _rule_static("knowledge_opinions", "superseded_by", "knowledge_opinions", frozenset()),
     _rule_static("knowledge_opinion_sources", "opinion_id", "knowledge_opinions"),
     _rule_static("knowledge_opinion_decisions", "new_opinion_id", "knowledge_opinions", frozenset()),
     _rule_static("knowledge_opinion_decisions", "target_opinion_id", "knowledge_opinions", frozenset()),
@@ -162,6 +191,7 @@ _REFERENCE_RULES = (
     # open_questions.source_message_id 指向 messages（不属于关系包）：按
     # memory_policy.source_message_ids 先例不建引用规则，恢复时统一清空。
     _rule_dynamic("artifacts", "source_id", "source_type"),
+    _rule_dynamic("source_links", "owner_id", "owner_type", _OWNER_TABLE_BY_TYPE),
     _rule_dynamic("source_links", "source_id", "source_type"),
     _rule_dynamic("relationship_events", "source_id", "source_type"),
     _rule_dynamic("pending_thoughts", "source_id", "source_type"),
@@ -378,7 +408,7 @@ def preview_restore(bundle: dict, target_user_id: str) -> dict:
         "total": sum(counts.values()),
         "kv_exported": sum(
             1 for key in ((bundle.get("kv") or {}).get("exported") or {})
-            if match_spec(key) is not None
+            if (spec := match_spec(key)) is not None and spec.export
         ),
         "target_user_id": target_user_id,
         "source_user_id": bundle.get("source_user_id"),
@@ -418,9 +448,6 @@ def _topo_order(tables: list[str], rows_of: dict[str, list[dict]]) -> list[str]:
     return order
 
 
-_rows_of: dict[str, list[dict]] = {}
-
-
 def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) -> dict:
     """把备份恢复到空的目标命名空间（单事务；主键重映射、引用重建）。
 
@@ -443,138 +470,136 @@ def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) 
     restored: dict[str, int] = {}
 
     with gateway.transaction() as conn:
-        try:
-            for table in _topo_order(list(data), data):
-                rows = data[table]
-                rules = [
-                    (ref_fn, column)
-                    for rule_table, ref_fn, column in _REFERENCE_RULES
-                    if rule_table == table
-                ]
-                for row in rows:
-                    values = {
-                        key: (target_user_id if key == "user_id" else row[key])
-                        for key in row.keys()
-                    }
-                    if table == "memory_policy":
-                        # messages 不属于关系包；旧编号不可指向目标库中的无关消息。
-                        values["source_message_ids"] = "[]"
-                    if table == "learning_candidates":
-                        # 同上：学习候选的来源消息不在包内，清空编号。
-                        values["source_message_id"] = None
-                        if values.get("status") == "active":
-                            values["status"] = "candidate"
-                    if table == "open_questions":
-                        # 同上：源消息不在包内，清空编号避免指向目标库无关消息。
-                        values["source_message_id"] = None
-                    if table == "companion_requests":
-                        # 同上：回应消息不在包内，清空编号。
-                        values["response_message_id"] = None
-                    if table == "user_preferences":
-                        # 换机漏表批（DF-1）：教学偏好的来源消息不在包内，清空编号。
-                        values["source_message_id"] = None
-                    if table == "humor_usage":
-                        # 同上：使用场合的轮次不在包内，清空编号（梗本身与 term 保留）。
-                        values["source_turn_id"] = None
-                    if table == "user_meta":
-                        # P2-17：消息游标是旧库的全局编号，新库消息 id 从 1 重新
-                        # 计数——原样带入会让事实/画像提炼永远取不到新消息
-                        # （unseen 为负、调度条件永不满足），提炼永久停摆。
-                        values["last_fact_msg_id"] = 0
-                        values["last_profile_msg_id"] = 0
-                    if table == "facts":
-                        # P3-45：与 memory_policy 同口径——来源消息不在包内，
-                        # 旧编号会让锚点时间反查错配。
-                        values["source_message_ids"] = "[]"
-                    # 导入的是历史，不得让旧重逢弧在新命名空间继续等待回应。
-                    if table == "reunion_arcs":
-                        values["state"] = "closed"
-                        values["offered_message_id"] = None
-                        values["response_message_id"] = None
-                    # 主键一律重新分配：整数主键交给 AUTOINCREMENT；文本主键
-                    # 没有自增，重新生成一个（原值在 bot.db 内全局唯一且不含
-                    # user_id，原样保留会让同一份备份恢复进第二个命名空间时
-                    # 主键冲突）。
-                    old_id: int | str | None = None
-                    new_text_id: str | None = None
-                    if "id" in values:
-                        raw_id = values.pop("id")
-                        try:
-                            old_id = int(raw_id)
-                        except (TypeError, ValueError):
-                            old_id = str(raw_id)
-                            new_text_id = uuid.uuid4().hex[:12]
-                            values["id"] = new_text_id
-                    for ref_fn, column in rules:
-                        if column not in values:
-                            continue
-                        pointed = ref_fn(row)
-                        if pointed is None:
-                            continue  # 保留原值（NULL 或哨兵 0）
-                        ref_table, old_value = pointed
-                        if ref_table == table:
-                            values[column] = None  # 自引用：二阶段回填
-                            if old_id is not None:
-                                self_fixups.append((table, column, ref_table, old_id, old_value))
-                        else:
-                            mapped = id_maps.get(ref_table, {}).get(old_value)
-                            if mapped is None:
-                                raise BundleError(
-                                    f"引用解析失败：{table}.{column} → {ref_table}.id={old_value}"
-                                )
-                            values[column] = mapped
-                    columns = list(values.keys())
-                    placeholders = ",".join("?" for _ in columns)
-                    cur = conn.execute(
-                        f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders})",
-                        [values[column] for column in columns],
+        for table in _topo_order(list(data), data):
+            rows = data[table]
+            rules = [
+                (ref_fn, column)
+                for rule_table, ref_fn, column in _REFERENCE_RULES
+                if rule_table == table
+            ]
+            for row in rows:
+                values = {
+                    key: (target_user_id if key == "user_id" else row[key])
+                    for key in row.keys()
+                }
+                if table == "memory_policy":
+                    # messages 不属于关系包；旧编号不可指向目标库中的无关消息。
+                    values["source_message_ids"] = "[]"
+                if table == "learning_candidates":
+                    # 同上：学习候选的来源消息不在包内，清空编号。
+                    values["source_message_id"] = None
+                    if values.get("status") == "active":
+                        values["status"] = "candidate"
+                if table == "open_questions":
+                    # 同上：源消息不在包内，清空编号避免指向目标库无关消息。
+                    values["source_message_id"] = None
+                if table == "companion_requests":
+                    # 同上：回应消息不在包内，清空编号。
+                    values["response_message_id"] = None
+                if table == "user_preferences":
+                    # 换机漏表批（DF-1）：教学偏好的来源消息不在包内，清空编号。
+                    values["source_message_id"] = None
+                if table == "humor_usage":
+                    # 同上：使用场合的轮次不在包内，清空编号（梗本身与 term 保留）。
+                    values["source_turn_id"] = None
+                if table == "user_meta":
+                    # P2-17：消息游标是旧库的全局编号，新库消息 id 从 1 重新
+                    # 计数——原样带入会让事实/画像提炼永远取不到新消息
+                    # （unseen 为负、调度条件永不满足），提炼永久停摆。
+                    values["last_fact_msg_id"] = 0
+                    values["last_profile_msg_id"] = 0
+                if table == "facts":
+                    # P3-45：与 memory_policy 同口径——来源消息不在包内，
+                    # 旧编号会让锚点时间反查错配。
+                    values["source_message_ids"] = "[]"
+                # 导入的是历史，不得让旧重逢弧在新命名空间继续等待回应。
+                if table == "reunion_arcs":
+                    values["state"] = "closed"
+                    values["offered_message_id"] = None
+                    values["response_message_id"] = None
+                # 主键一律重新分配：整数主键交给 AUTOINCREMENT；文本主键
+                # 没有自增，重新生成一个（原值在 bot.db 内全局唯一且不含
+                # user_id，原样保留会让同一份备份恢复进第二个命名空间时
+                # 主键冲突）。
+                old_id: int | str | None = None
+                new_text_id: str | None = None
+                if "id" in values:
+                    raw_id = values.pop("id")
+                    try:
+                        old_id = int(raw_id)
+                    except (TypeError, ValueError):
+                        old_id = str(raw_id)
+                        new_text_id = uuid.uuid4().hex[:12]
+                        values["id"] = new_text_id
+                for ref_fn, column in rules:
+                    if column not in values:
+                        continue
+                    pointed = ref_fn(row)
+                    if pointed is None:
+                        continue  # 保留原值（NULL 或哨兵 0）
+                    ref_table, old_value = pointed
+                    if ref_table == table:
+                        values[column] = None  # 自引用：二阶段回填
+                        if old_id is not None:
+                            self_fixups.append((table, column, ref_table, old_id, old_value))
+                    else:
+                        mapped = id_maps.get(ref_table, {}).get(old_value)
+                        if mapped is None:
+                            raise BundleError(
+                                f"引用解析失败：{table}.{column} → {ref_table}.id={old_value}"
+                            )
+                        values[column] = mapped
+                columns = list(values.keys())
+                placeholders = ",".join("?" for _ in columns)
+                cur = conn.execute(
+                    f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders})",
+                    [values[column] for column in columns],
+                )
+                if old_id is not None:
+                    id_maps[table][old_id] = (
+                        new_text_id if new_text_id is not None else int(cur.lastrowid)
                     )
-                    if old_id is not None:
-                        id_maps[table][old_id] = (
-                            new_text_id if new_text_id is not None else int(cur.lastrowid)
-                        )
-                    elif table in _BUNDLE_PK and values.get(_BUNDLE_PK[table]) is not None:
-                        # 主键别名表：按别名登记映射（新值已由引用规则重写为
-                        # activities 的新 id），下游 list_items 据此解析。
-                        pk_name = _BUNDLE_PK[table]
-                        id_maps[table][int(row[pk_name])] = int(values[pk_name])
-                restored[table] = len(rows)
-            # 二阶段：自引用回填（引用行与被引用行的新 id 都已确定）
-            for table, column, ref_table, referencing_old_id, old_value in self_fixups:
-                row_new_id = id_maps.get(table, {}).get(referencing_old_id)
-                ref_new_id = id_maps.get(ref_table, {}).get(old_value)
-                if row_new_id is None or ref_new_id is None:
-                    continue  # 预览已校验引用完整；防御性跳过
-                conn.execute(
-                    f"UPDATE {table} SET {column} = ? WHERE id = ? AND user_id = ?",
-                    (ref_new_id, row_new_id, target_user_id),
-                )
-            _remap_snapshot_manifests(data, id_maps, target_user_id)
-            if "resource_grants" in data:
-                # L16：导入默认全部收紧为私有——授权撤销待用户重新分享。
-                conn.execute(
-                    "UPDATE resource_grants SET revoked_at=? WHERE user_id=? "
-                    "AND revoked_at IS NULL",
-                    (datetime.now().isoformat(timespec="seconds"), target_user_id),
-                )
-            for key, value in kv_export.items():
-                if match_spec(key) is None:
-                    # P3-44 同族补口（DF-1）：导出侧只收登记键（kv_registry），
-                    # 恢复侧同样只接受登记键——恶意备份不得借 kv 通道写任意
-                    # 键（state:rest / proactive:done:* 等运行态状态机）。
-                    continue
-                conn.execute(
-                    "INSERT INTO kv_store (user_id, key, value) VALUES (?, ?, ?) "
-                    "ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
-                    (target_user_id, key, value),
-                )
-            if "users" not in data:
-                # 备份未包含 identity 类别时，补一行默认用户，避免关联查询悬空。
-                conn.execute(
-                    "INSERT OR IGNORE INTO users (user_id) VALUES (?)", (target_user_id,)
-                )
-        finally:
-            _rows_of = {}
+                elif table in _BUNDLE_PK and values.get(_BUNDLE_PK[table]) is not None:
+                    # 主键别名表：按别名登记映射（新值已由引用规则重写为
+                    # activities 的新 id），下游 list_items 据此解析。
+                    pk_name = _BUNDLE_PK[table]
+                    id_maps[table][int(row[pk_name])] = int(values[pk_name])
+            restored[table] = len(rows)
+        # 二阶段：自引用回填（引用行与被引用行的新 id 都已确定）
+        for table, column, ref_table, referencing_old_id, old_value in self_fixups:
+            row_new_id = id_maps.get(table, {}).get(referencing_old_id)
+            ref_new_id = id_maps.get(ref_table, {}).get(old_value)
+            if row_new_id is None or ref_new_id is None:
+                continue  # 预览已校验引用完整；防御性跳过
+            conn.execute(
+                f"UPDATE {table} SET {column} = ? WHERE id = ? AND user_id = ?",
+                (ref_new_id, row_new_id, target_user_id),
+            )
+        _remap_snapshot_manifests(data, id_maps, target_user_id)
+        if "resource_grants" in data:
+            # L16：导入默认全部收紧为私有——授权撤销待用户重新分享。
+            conn.execute(
+                "UPDATE resource_grants SET revoked_at=? WHERE user_id=? "
+                "AND revoked_at IS NULL",
+                (datetime.now().isoformat(timespec="seconds"), target_user_id),
+            )
+        for key, value in kv_export.items():
+            spec = match_spec(key)
+            if spec is None or not spec.export:
+                # P3-44 同族补口（DF-1）：导出侧只收登记键（kv_registry），
+                # 恢复侧同样只接受登记键——恶意备份不得借 kv 通道写任意
+                # 键（state:rest / proactive:done:* 等运行态状态机）。
+                continue
+            conn.execute(
+                "INSERT INTO kv_store (user_id, key, value) VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
+                (target_user_id, key, value),
+            )
+        if "users" not in data:
+            # 备份未包含 identity 类别时，补一行默认用户，避免关联查询悬空。
+            conn.execute(
+                "INSERT OR IGNORE INTO users (user_id) VALUES (?)", (target_user_id,)
+            )
 
     _schedule_vector_rebuild()
     return {"ok": True, "restored": restored, "total": sum(restored.values())}

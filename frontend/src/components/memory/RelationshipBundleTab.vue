@@ -5,7 +5,7 @@ import { ref } from 'vue'
 
 import ConfirmDialog from '../ConfirmDialog.vue'
 import {
-  exportRelationshipUrl,
+  downloadRelationshipBundle,
   previewRestore,
   restoreRelationship,
   type BundlePreview,
@@ -16,6 +16,7 @@ const props = defineProps<{ personaName?: string }>()
 
 const { confirmShow, confirmTitle, confirmBody, ask, settle } = useConfirmAction()
 
+const exportBusy = ref(false)
 const restoreBusy = ref(false)
 const restoreNotice = ref('')
 const restoreErrors = ref<string[]>([])
@@ -75,6 +76,26 @@ async function runRestore() {
     restoreBusy.value = false
   }
 }
+async function runExport() {
+  if (exportBusy.value) return
+  exportBusy.value = true
+  restoreErrors.value = []
+  try {
+    const { blob, filename } = await downloadRelationshipBundle()
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  } catch (reason) {
+    restoreErrors.value = [reason instanceof Error ? reason.message : '导出失败']
+  } finally {
+    exportBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -85,7 +106,9 @@ async function runRestore() {
       <article class="profile-card">
         <small>导出</small>
         <p>导出{{ props.personaName || '她' }}记住的一切：记忆、约定、共同活动、产物与事件（不含成本账本）。</p>
-        <a class="export-link" :href="exportRelationshipUrl()" download>导出备份（JSON）</a>
+        <button type="button" class="export-link" :disabled="exportBusy" @click="runExport">
+          {{ exportBusy ? '导出中…' : '导出备份（JSON）' }}
+        </button>
       </article>
 
       <article class="profile-card">

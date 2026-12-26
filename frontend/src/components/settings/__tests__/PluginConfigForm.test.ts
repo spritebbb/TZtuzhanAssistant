@@ -188,4 +188,33 @@ describe('PluginConfigForm（Slice 3）', () => {
     expect(JSON.parse(String(putCalls()[0].body))).toEqual({ values: { greeting: '编辑中的内容' } })
     wrapper.unmount()
   })
+
+  it('secret 字段渲染为 password 且只显示占位符，编辑提交后恢复空值', async () => {
+    const secretSchema: PluginConfigField[] = [
+      { key: 'api_key', type: 'string', secret: true, label: 'API Key', max_length: 128 },
+      { key: 'mode', type: 'string', label: '模式' },
+    ]
+    apiFetchMock.mockImplementation(async (_path: string, init?: RequestInit) => (
+      init?.method === 'PUT'
+        ? reply({ ok: true, name: 'web_search', config_schema: secretSchema, values: { api_key: '****', mode: 'tools' }, defaults: { api_key: '', mode: 'tools' } })
+        : reply({ ok: true, name: 'web_search', config_schema: secretSchema, values: { api_key: '****', mode: 'tools' }, defaults: { api_key: '', mode: 'tools' } })
+    ))
+
+    const wrapper = mount(PluginConfigForm, { props: { pluginName: 'web_search', schema: secretSchema } })
+    await flushPromises()
+
+    const pwd = wrapper.find('input[type="password"]')
+    expect(pwd.exists()).toBe(true)
+    expect((pwd.element as HTMLInputElement).value).toBe('')
+    expect(pwd.attributes('placeholder')).toContain('****')
+
+    await pwd.setValue('sk-fresh-key')
+    await flushPromises()
+    await wrapper.find('button').trigger('click')
+    await flushPromises()
+
+    expect(JSON.parse(String(putCalls()[0].body))).toEqual({ values: { api_key: 'sk-fresh-key' } })
+    expect((wrapper.find('input[type="password"]').element as HTMLInputElement).value).toBe('')
+    wrapper.unmount()
+  })
 })

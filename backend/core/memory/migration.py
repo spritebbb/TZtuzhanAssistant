@@ -20,6 +20,7 @@ import sqlite3
 from ..config import config
 from ..log import logger
 from ...storage.connect import connect_database
+from ...storage.runtime import DatabaseLockedError
 
 _BATCH = 64
 
@@ -85,6 +86,9 @@ def _needs_migration() -> bool:
         conn.close()
         logger.info("[迁移] 存量记忆 {} 条，{}", total, "存在未灌入分区，需要迁移" if missing else "向量库已齐全")
         return missing
+    except DatabaseLockedError as exc:
+        logger.debug("[迁移] 数据库锁定中，跳过迁移判定: {}", exc)
+        return False
     except Exception as exc:
         # 打不开库 ≠ 不需要迁移。
         # 这里原先 `logger.debug(...)` + `return False`，把两种语义合并了：

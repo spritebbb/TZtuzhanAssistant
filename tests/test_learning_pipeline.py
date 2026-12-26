@@ -192,6 +192,21 @@ def test_producer_from_message() -> int:
     return 0
 
 
+def test_learning_candidates_http_endpoint() -> None:
+    """回归：GET /api/memory/learning-candidates 的 include_revoked 须按关键字传参，不得 500。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.api import memory_admin
+
+    app = FastAPI()
+    app.include_router(memory_admin.router)
+    with TestClient(app) as client:
+        r1 = client.get("/api/memory/learning-candidates")
+        assert r1.status_code == 200 and r1.json()["ok"] is True
+        r2 = client.get("/api/memory/learning-candidates?include_revoked=true")
+        assert r2.status_code == 200 and r2.json()["ok"] is True
+
+
 def main() -> int:
     failed = (
         test_validation_rejects()

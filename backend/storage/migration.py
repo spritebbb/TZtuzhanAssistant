@@ -60,6 +60,7 @@ CARRY_OVER: tuple[str, ...] = (
     "feature_flags.json",
     "mcp_servers.json",
     "plugins.json",
+    "plugin_configs.json",
     "memes.json",
     "personas",
 )

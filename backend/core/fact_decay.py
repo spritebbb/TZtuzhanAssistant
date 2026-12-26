@@ -7,7 +7,6 @@ from datetime import datetime
 
 from ..storage.db_gateway import gateway
 from .log import logger
-from .userdb import db
 
 
 def decay_expired_facts(user_id: str, *, now: datetime | None = None) -> list[int]:
@@ -35,21 +34,21 @@ def decay_expired_facts(user_id: str, *, now: datetime | None = None) -> list[in
     from .fact_lifecycle import delete_fact_everywhere
 
     deleted = []
-    # 用户可能在扫描后固定/重评了记忆；删除前在同一写锁下复查，避免迟到清理。
-    with gateway.read() as conn:
-        policy_expired = policy_expired_ids(user_id, now=now_dt)
-        for fact_id in expired_ids:
+    # 用户可能在扫描后固定/重评了记忆；删除前在同一时点复查，且先释放读锁再调外部向量删除。
+    policy_expired = policy_expired_ids(user_id, now=now_dt)
+    for fact_id in expired_ids:
+        with gateway.read() as conn:
             row = conn.execute(
                 "SELECT status, pinned, expires_at FROM facts WHERE user_id=? AND id=?",
                 (user_id, fact_id),
             ).fetchone()
-            if row is None or row["pinned"] or row["status"] != "active":
-                continue
-            if not ((row["expires_at"] and row["expires_at"] <= moment)
-                    or fact_id in policy_expired):
-                continue
-            if delete_fact_everywhere(user_id, fact_id):
-                deleted.append(fact_id)
+        if row is None or row["pinned"] or row["status"] != "active":
+            continue
+        if not ((row["expires_at"] and row["expires_at"] <= moment)
+                or fact_id in policy_expired):
+            continue
+        if delete_fact_everywhere(user_id, fact_id):
+            deleted.append(fact_id)
     if deleted:
         logger.info("[事实衰减] {} 清理 {} 条过期事实", user_id, len(deleted))
     return deleted

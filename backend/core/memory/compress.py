@@ -5,6 +5,7 @@
 - 更强 LLM 提炼 prompt（更结构化、更多分区金属性）
 - 压缩后同时写入 Chroma 向量库（summary kind），跨会话检索更准
 """
+import asyncio
 import re
 from datetime import datetime
 
@@ -13,6 +14,21 @@ from ..config import config
 from ..llm import chat
 from ..log import logger
 from ..userdb import db
+
+_summary_tasks: set[asyncio.Task] = set()
+
+
+def _spawn_summary_task(coro) -> None:
+    """后台派发摘要向量化任务并持有强引用，避免 GC 静默回收。"""
+    task = asyncio.get_running_loop().create_task(coro)
+    _summary_tasks.add(task)
+
+    def _consume_exc(done: asyncio.Task) -> None:
+        _summary_tasks.discard(done)
+        if not done.cancelled() and done.exception() is not None:
+            logger.warning("[记忆] 摘要向量写入失败（不影响压缩结果，检索降级）：{}", done.exception())
+
+    task.add_done_callback(_consume_exc)
 
 _SHORT_TERM_LIMIT = 30
 COMPACT_TOTAL_TRIGGER = 60
@@ -212,11 +228,9 @@ async def compact_context(user_id: str, *, mock: bool = False) -> tuple[str, lis
         # 把摘要也写入 Chroma 向量库（summary kind），跨会话检索可用
         if summary:
             try:
-                import asyncio
                 import backend.core.memory.vector_store as vec
-                from .engine import _spawn
 
-                _spawn(
+                _spawn_summary_task(
                     asyncio.to_thread(vec.add, user_id, "summary", 0, summary, {"ts": datetime.now().isoformat()})
                 )
             except Exception:

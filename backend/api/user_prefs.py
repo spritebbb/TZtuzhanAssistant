@@ -223,7 +223,7 @@ async def api_learning_candidates(include_revoked: bool = Query(False)):
     from ..core.learning_pipeline import list_candidates
 
     uid = _current_user_id()
-    items = await asyncio.to_thread(list_candidates, uid, include_revoked)
+    items = await asyncio.to_thread(list_candidates, uid, include_revoked=include_revoked)
     return {"ok": True, "items": items}
 
 

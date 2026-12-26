@@ -142,6 +142,7 @@ def run(argv: list[str] | None = None) -> int:
     # 数据根先于 backend import 设置：config 在 import 时固化 data_dir
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+    from backend.core.log import logger
     from backend.core.persona_profiles import DEFAULT_USER_ID, scoped_user_id
     from backend.core.schedule import advance_schedule
     from backend.core.userdb import db
@@ -222,7 +223,7 @@ def run(argv: list[str] | None = None) -> int:
                 ).fetchone()
                 attempt = int(row["attempt"]) if row else 1
                 _finish(conn, scope_key, period, owner, False, now, attempt)
-                _observe("job_finished", period, outcome="failure", error_code="pipeline_exception")
+                logger.exception("[time_tick] 周期 {} 执行失败（已标记重试）", period)
                 summary["failed"] += 1
 
     if args.json:

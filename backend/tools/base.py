@@ -97,10 +97,18 @@ class FunctionTool:
     # ---- Agent 协议增强 ----
     category: str = CATEGORY_READ           # read/write/run/external
     danger_level: str = DANGER_NORMAL       # info/normal/high/critical
-    needs_confirm: bool = False             # 是否必须弹确认（write/run/external 默认 True）
+    needs_confirm: bool | None = None       # 是否必须弹确认（write/run/external 默认 True）
     max_output_chars: int = 4000            # 结果截断上限（0=不截断）
     # ---- 来源标记 ----
     owner: str = "builtin"                  # 注册来源：builtin / 插件名（插件卸载恢复用）
+
+    def __post_init__(self) -> None:
+        if self.needs_confirm is None:
+            self.needs_confirm = self.category in (
+                CATEGORY_WRITE, CATEGORY_RUN, CATEGORY_EXTERNAL
+            )
+        else:
+            self.needs_confirm = bool(self.needs_confirm)
 
     async def execute(self, args: dict, ctx: dict | None = None) -> ToolResult:
         t0 = time.monotonic()
@@ -138,7 +146,7 @@ class FunctionTool:
             input_schema=self.input_schema,
             category=self.category,
             danger_level=self.danger_level,
-            needs_confirm=self.needs_confirm,
+            needs_confirm=bool(self.needs_confirm),
             max_output_chars=self.max_output_chars,
             owner=self.owner,
         )
@@ -228,7 +236,7 @@ class ToolRegistry:
     def register_func(cls, name: str, description: str, func: Callable[..., Any],
                       input_schema: dict | None = None, is_async: bool = True,
                       category: str = CATEGORY_READ, danger_level: str = DANGER_NORMAL,
-                      needs_confirm: bool = False, max_output_chars: int = 4000,
+                      needs_confirm: bool | None = None, max_output_chars: int = 4000,
                       owner: str = "builtin") -> None:
         cls.register(FunctionTool(
             name=name, description=description, func=func,
@@ -338,7 +346,7 @@ class ToolRegistry:
                               elapsed_ms=ms(t0))
 
         # 2) 确认钩子：需要确认的工具在执行前征求用户批准
-        if hook is not None and (tool.needs_confirm or tool.category in (CATEGORY_WRITE, CATEGORY_RUN, CATEGORY_EXTERNAL)):
+        if hook is not None and bool(tool.needs_confirm):
             try:
                 decision = await hook(name, args, tool.to_spec(), ctx or {})
                 confirmed = decision if decision in ("allow", "deny", "blocked") else "allow"

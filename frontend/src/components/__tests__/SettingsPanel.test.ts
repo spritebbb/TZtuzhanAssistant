@@ -196,4 +196,21 @@ describe('SettingsPanel 宠物开关状态回显（NP-06）', () => {
     // 裸 #hex 已按本片护栏清掉，改为语义 Token 下的 .is-stale 状态类
     expect(line!.classes()).toContain('is-stale')
   })
+
+  it('扩展与诊断分类隐藏底栏保存/取消按钮，只展示关闭按钮', async () => {
+    const wrapper = mount(
+      SettingsPanel,
+      { props: { show: true, personaName: '菟菚' }, global: { stubs: { teleport: true } } },
+    )
+    await flushPromises()
+    expect(wrapper.findAll('button').some(b => b.text().trim() === '保存')).toBe(true)
+
+    await switchTab(wrapper, '扩展')
+    expect(wrapper.findAll('button').some(b => b.text().trim() === '保存')).toBe(false)
+    expect(wrapper.findAll('button').some(b => b.text().trim() === '关闭')).toBe(true)
+
+    await switchTab(wrapper, '诊断')
+    expect(wrapper.findAll('button').some(b => b.text().trim() === '保存')).toBe(false)
+    expect(wrapper.findAll('button').some(b => b.text().trim() === '关闭')).toBe(true)
+  })
 })

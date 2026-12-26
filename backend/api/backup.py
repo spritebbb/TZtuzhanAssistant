@@ -60,9 +60,9 @@ async def api_backup_status():
     verify = "pass"
     verify_error = ""
     try:
-        if manifest.get("kind") == "encrypted_backup":
-            from ..maintenance.encrypted_backup import load_encrypted_manifest
+        from ..maintenance.encrypted_backup import BACKUP_KIND, load_encrypted_manifest
 
+        if manifest.get("kind") == BACKUP_KIND:
             if runtime.encrypted_mode() and not runtime.locked():
                 # 解锁态：verify_files 会校验 sha256 与加密容器结构。
                 # DF-5：全量 sha256 + integrity_check 是秒级到数十秒的纯 IO，

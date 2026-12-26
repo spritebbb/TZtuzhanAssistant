@@ -33,6 +33,18 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    """读环境变量为 bool；兼容 0/1 与 true/false 字面量，避免 'False' 被判真。"""
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
 class Config:
     def __init__(self) -> None:
         self._read()
@@ -90,9 +102,9 @@ class Config:
         self.telemetry_event_retention_days: int = max(
             1, min(30, _env_int("TELEMETRY_EVENT_RETENTION_DAYS", 7))
         )
-        self.search_enabled: bool = os.getenv("SEARCH_ENABLED", "1") != "0"
+        self.search_enabled: bool = _env_bool("SEARCH_ENABLED", True)
         # NP-14 桌面感知：默认关闭；开启后她可感知前台应用类别（不看窗口内容）
-        self.desktop_awareness: bool = os.getenv("DESKTOP_AWARENESS", "0") == "1"
+        self.desktop_awareness: bool = _env_bool("DESKTOP_AWARENESS", False)
         # 搜索引擎只剩 DeepSeek 官方搜索一条通道（Bing/DDG/博查/Tavily 已删除）。
         # 该属性保留只为兼容 ConfigSnapshot 与旧前端字段，不参与任何分支。
         self.search_engine: str = os.getenv("SEARCH_ENGINE", "deepseek").lower()
@@ -111,7 +123,7 @@ class Config:
 
         # 记忆语义检索：用户疑似回忆（上次/之前/还记得…）时，先用 LLM 把问题
         # 扩展成多个检索词再查长期记忆，提升召回；关闭则退回 v1 关键词检索
-        self.memory_semantic: bool = os.getenv("MEMORY_SEMANTIC", "1") != "0"
+        self.memory_semantic: bool = _env_bool("MEMORY_SEMANTIC", True)
 
         # 记忆重构（v2）：本地 embedding 模型（BGE-M3 默认，可换 bge-small-zh-v1.5 等）
         self.memory_embed_model: str = os.getenv("MEMORY_EMBED_MODEL", "BAAI/bge-m3").strip()

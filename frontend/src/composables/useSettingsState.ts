@@ -98,6 +98,16 @@ const PLAIN_FIELDS: (keyof SettingsForm)[] = [
   'proactive_surprise_idle_minutes',
 ]
 
+/** 清空即忽略（保留后端原值）的数值字段，避免发送空串触发强转异常 */
+const NUMERIC_FIELDS = new Set<keyof SettingsForm>([
+  'llm_temperature', 'llm_max_tokens',
+  'llm_price_input_per_mtok', 'llm_price_output_per_mtok',
+  'proactive_new_user_days', 'proactive_new_user_idle_hours',
+  'proactive_surprise_min_gap_days', 'proactive_surprise_chance_percent',
+  'proactive_surprise_idle_minutes',
+])
+const NONEMPTY_REQUIRED_FIELDS = new Set<keyof SettingsForm>(['llm_base_url', 'llm_model'])
+
 /** 密钥字段：留空 = 保持后端现值（脱敏值不回填，避免把掩码写回去） */
 const SECRET_FIELDS: (keyof SettingsForm)[] = [
   'llm_api_key', 'search_api_key', 'image_api_key', 'vision_api_key',
@@ -232,7 +242,15 @@ export function useSettingsState(props: { show: boolean; personaName?: string })
     saving.value = true
     const body: Record<string, string> = {}
     const f = form.value
-    for (const field of PLAIN_FIELDS) body[field] = String(f[field] ?? '').trim()
+    let skippedRequiredBlank = false
+    for (const field of PLAIN_FIELDS) {
+      const v = String(f[field] ?? '').trim()
+      if ((NUMERIC_FIELDS.has(field) || NONEMPTY_REQUIRED_FIELDS.has(field)) && !v) {
+        if (NONEMPTY_REQUIRED_FIELDS.has(field)) skippedRequiredBlank = true
+        continue
+      }
+      body[field] = v
+    }
     for (const field of SECRET_FIELDS) {
       const v = String(f[field] ?? '').trim()
       // 密钥留空表示保持后端现值，不覆盖
@@ -251,7 +269,9 @@ export function useSettingsState(props: { show: boolean; personaName?: string })
       const d = await r.json()
       if (!r.ok || !d.ok) throw new Error(d.error || '保存失败')
       saveOk.value = true
-      saveNote.value = '已保存并热重载。记忆/生图相关模型变更建议重启后端后生效。'
+      saveNote.value = skippedRequiredBlank
+        ? '已保存其他设置；对话模型地址或模型为空，已保留原有值。'
+        : '已保存并热重载。记忆/生图相关模型变更建议重启后端后生效。'
       setTimeout(() => { saveOk.value = false }, 2000)
       // 通知 ToolBar 等组件刷新工具开关状态（联网/天气/生图/识图等可能因配置变化）
       window.dispatchEvent(new CustomEvent('tztuzhan:config-saved'))

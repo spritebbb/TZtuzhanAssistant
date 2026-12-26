@@ -27,6 +27,7 @@ from ..core.config import config
 from ..core.key_broker import KeyBrokerError, broker, slots_available
 from ..core.keyslots import KeySlotError, initialize
 from ..core.log import logger
+from ..storage import runtime
 from ._schemas import (
     LockInitializeResponse,
     LockNowResponse,
@@ -85,8 +86,8 @@ async def lock_status() -> JSONResponse:
         "key_id": st["key_id"],
         "locked_at": st["locked_at"],
         "slots": slots_available(_slot_root()),
-        # E 片迁移前数据仍为明文——如实告知，不把应用锁说成磁盘加密
-        "data_encrypted": False,
+        # E 片迁移后为 True，未启用磁盘加密前如实为 False
+        "data_encrypted": runtime.encrypted_mode(),
     })
 
 

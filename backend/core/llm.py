@@ -15,6 +15,7 @@ import httpx
 from openai import AsyncOpenAI
 
 from .config import config
+from .current_user import ephemeral_turn
 from .log import logger
 
 _client: AsyncOpenAI | None = None
@@ -162,6 +163,8 @@ def get_perception_client() -> AsyncOpenAI:
 
 def _record_usage(channel: str, model: str, usage, prompt_text: str, completion_text: str) -> None:
     """记录一次调用的 token 用量（D5 成本面板）。端点未返回 usage 时按字符估算（CJK≈1 token/1.5 字）。"""
+    if ephemeral_turn.get():
+        return
     try:
         from .userdb import log_usage
 

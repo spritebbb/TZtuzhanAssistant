@@ -38,13 +38,18 @@
 from __future__ import annotations
 
 import re
+import threading
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
 from backend.core.current_user import current_user_id
 from backend.core.log import logger
+from backend.foundation.events import UserResetRequested
+from backend.storage.runtime import DatabaseLockedError
 from backend.tools.base import ToolRegistry, tool_failure
+
+_STORAGE_LOCK = threading.RLock()
 
 # --------------------------------------------------------------------------- #
 # 常量
@@ -185,6 +190,31 @@ _IMPRESSIONS_HEADER = (
     "【她眼中的你】下面是你对他的既有认知，这一轮真的相关就自然用上："
     "别逐条复述、别解释来源，也别拿它当标签去定义他。"
 )
+
+#: 反讨好红队只在讨论方案/决策/问题时提醒；闲聊问候/疲惫安抚不注入红队，避免破坏陪伴感。
+_CASUAL_COMFORT_CUES: tuple[str, ...] = (
+    "晚安", "早安", "午安", "你好", "在吗", "哈喽", "抱抱", "摸摸",
+    "难过", "委屈", "好累", "累了", "想哭", "不开心", "失眠", "安慰", "睡了",
+)
+_PROPOSAL_CUES: tuple[str, ...] = (
+    "方案", "架构", "设计", "计划", "决定", "拍板", "可行", "思路", "逻辑",
+    "评估", "评审", "对比", "选择", "要不要", "行不行", "有没有问题",
+)
+_PUNCT_WS_RE = re.compile(r"[\s，。！？,.!?~～…、；;:：'\"“”‘’()（）]+")
+
+
+def _is_casual_or_comfort(text: str) -> bool:
+    """判断用户输入是否为短问候或纯情绪安抚诉求（排除明确的方案/决策讨论）。"""
+    needle = str(text or "").strip()
+    if not needle:
+        return True
+    if any(cue in needle for cue in _PROPOSAL_CUES):
+        return False
+    if any(cue in needle for cue in _CASUAL_COMFORT_CUES):
+        return True
+    stripped = _PUNCT_WS_RE.sub("", needle)
+    return len(stripped) <= 6
+
 
 #: 模块级上下文（``register`` 时注入；工具、钩子、provider、面板共用同一份）。
 _CTX = None
@@ -348,14 +378,18 @@ def _normalize_cadence(raw: object) -> dict:
     }
 
 
-def _load_cadence(ctx, user_id: str) -> dict:
-    """读该用户的节奏画像（无记录 / 读失败 → 空画像）。"""
+def _load_cadence(ctx, user_id: str, *, strict: bool = False) -> dict:
+    """读该用户的节奏画像（无记录 → 空画像；strict=True 时读失败抛错防覆盖）。"""
     user_id = str(user_id or "").strip()
     if ctx is None or not user_id:
         return _default_cadence()
     try:
         raw = ctx.storage.get(user_id, _CADENCE_KEY, None)
+    except DatabaseLockedError:
+        raise
     except Exception:
+        if strict:
+            raise
         logger.debug("[交互认知] 节奏画像读取失败（按空画像继续）")
         return _default_cadence()
     return _normalize_cadence(raw)
@@ -409,16 +443,17 @@ def _style_of(window: list[dict]) -> str:
 
 def _update_cadence(ctx, user_id: str, text: str) -> dict:
     """把这一轮的统计推进滑动窗口（只留最近 :data:`_WINDOW_TURNS` 轮）并刷新判定。"""
-    cadence = _load_cadence(ctx, user_id)
-    window = cadence["window"] + [_measure(text)]
-    window = window[-_WINDOW_TURNS:]
-    updated = {
-        "window": window,
-        "style": _style_of(window),
-        "updated_at": _now().isoformat(timespec="seconds"),
-    }
-    _save_cadence(ctx, user_id, updated)
-    return updated
+    with _STORAGE_LOCK:
+        cadence = _load_cadence(ctx, user_id, strict=True)
+        window = cadence["window"] + [_measure(text)]
+        window = window[-_WINDOW_TURNS:]
+        updated = {
+            "window": window,
+            "style": _style_of(window),
+            "updated_at": _now().isoformat(timespec="seconds"),
+        }
+        _save_cadence(ctx, user_id, updated)
+        return updated
 
 
 def _cadence_summary(cadence: dict) -> dict:
@@ -464,14 +499,18 @@ def _normalize_impression(raw: object) -> dict | None:
     }
 
 
-def _load_impressions(ctx, user_id: str) -> list[dict]:
-    """读该用户的全部认知条目（按存储顺序；坏条目在读取时被净化丢弃）。"""
+def _load_impressions(ctx, user_id: str, *, strict: bool = False) -> list[dict]:
+    """读该用户的全部认知条目（坏条目净化丢弃；strict=True 时读失败抛错防覆盖）。"""
     user_id = str(user_id or "").strip()
     if ctx is None or not user_id:
         return []
     try:
         raw = ctx.storage.get(user_id, _IMPRESSIONS_KEY, [])
+    except DatabaseLockedError:
+        raise
     except Exception:
+        if strict:
+            raise
         logger.debug("[交互认知] 认知条目读取失败（按空集合继续）")
         return []
     if not isinstance(raw, list):
@@ -532,30 +571,31 @@ def _upsert_impression(ctx, user_id: str, category: str, note: str, *, source: s
     limit = _cfg(ctx)["max_impressions"] if max_impressions is None else _bounded_int(
         max_impressions, _DEFAULTS["max_impressions"], *_MAX_IMPRESSIONS_BOUNDS)
 
-    entries = _load_impressions(ctx, user_id)
-    now_iso = _now().isoformat(timespec="seconds")
-    key = _dedupe_key(clean)
-    for entry in entries:
-        if _dedupe_key(entry["note"]) == key:
-            entry["category"] = category
-            entry["note"] = clean
-            entry["source"] = source
-            entry["updated_at"] = now_iso
-            _evict_impressions(entries, limit)
-            _save_impressions(ctx, user_id, entries)
-            return entry, ""
+    with _STORAGE_LOCK:
+        entries = _load_impressions(ctx, user_id, strict=True)
+        now_iso = _now().isoformat(timespec="seconds")
+        key = _dedupe_key(clean)
+        for entry in entries:
+            if _dedupe_key(entry["note"]) == key:
+                entry["category"] = category
+                entry["note"] = clean
+                entry["source"] = source
+                entry["updated_at"] = now_iso
+                _evict_impressions(entries, limit)
+                _save_impressions(ctx, user_id, entries)
+                return entry, ""
 
-    entry = {
-        "id": uuid4().hex[:8],
-        "category": category,
-        "note": clean,
-        "source": source,
-        "updated_at": now_iso,
-    }
-    entries.append(entry)
-    _evict_impressions(entries, limit)
-    _save_impressions(ctx, user_id, entries)
-    return entry, ""
+        entry = {
+            "id": uuid4().hex[:8],
+            "category": category,
+            "note": clean,
+            "source": source,
+            "updated_at": now_iso,
+        }
+        entries.append(entry)
+        _evict_impressions(entries, limit)
+        _save_impressions(ctx, user_id, entries)
+        return entry, ""
 
 
 def _update_impression(ctx, user_id: str, entry_id: str, category: str,
@@ -576,25 +616,26 @@ def _update_impression(ctx, user_id: str, entry_id: str, category: str,
     if not clean:
         return None, "note 不能为空（update 需要写清改成什么）"
 
-    entries = _load_impressions(ctx, user_id)
-    target: dict | None = None
-    for entry in entries:
-        if entry["id"] == entry_id:
-            target = entry
-            break
-    if target is None:
-        return None, f"没有找到匹配的认知条目（entry_id={entry_id}）"
-    key = _dedupe_key(clean)
-    for other in entries:
-        if other is not target and _dedupe_key(other["note"]) == key:
-            return None, f"这条认知已经存在：{other['note']}（{other['id']}）"
+    with _STORAGE_LOCK:
+        entries = _load_impressions(ctx, user_id, strict=True)
+        target: dict | None = None
+        for entry in entries:
+            if entry["id"] == entry_id:
+                target = entry
+                break
+        if target is None:
+            return None, f"没有找到匹配的认知条目（entry_id={entry_id}）"
+        key = _dedupe_key(clean)
+        for other in entries:
+            if other is not target and _dedupe_key(other["note"]) == key:
+                return None, f"这条认知已经存在：{other['note']}（{other['id']}）"
 
-    target["category"] = category
-    target["note"] = clean
-    target["source"] = "manual"
-    target["updated_at"] = _now().isoformat(timespec="seconds")
-    _save_impressions(ctx, user_id, entries)
-    return target, ""
+        target["category"] = category
+        target["note"] = clean
+        target["source"] = "manual"
+        target["updated_at"] = _now().isoformat(timespec="seconds")
+        _save_impressions(ctx, user_id, entries)
+        return target, ""
 
 
 def _remove_impression(ctx, user_id: str, entry_id: str) -> tuple[dict | None, str]:
@@ -607,15 +648,16 @@ def _remove_impression(ctx, user_id: str, entry_id: str) -> tuple[dict | None, s
     entry_id = str(entry_id or "").strip()
     if not entry_id:
         return None, "请给出 entry_id（先用 action=list 看现有条目的 id）"
-    entries = _load_impressions(ctx, user_id)
-    if not entries:
-        return None, "还没有任何认知条目"
-    for index, entry in enumerate(entries):
-        if entry["id"] == entry_id:
-            removed = entries.pop(index)
-            _save_impressions(ctx, user_id, entries)
-            return removed, ""
-    return None, f"没有找到匹配的认知条目（entry_id={entry_id}）"
+    with _STORAGE_LOCK:
+        entries = _load_impressions(ctx, user_id, strict=True)
+        if not entries:
+            return None, "还没有任何认知条目"
+        for index, entry in enumerate(entries):
+            if entry["id"] == entry_id:
+                removed = entries.pop(index)
+                _save_impressions(ctx, user_id, entries)
+                return removed, ""
+        return None, f"没有找到匹配的认知条目（entry_id={entry_id}）"
 
 
 def _matched_impressions(impressions: list[dict], text: str,
@@ -778,12 +820,20 @@ class PersonaCognitionContextProvider:
                 return None
 
             parts: list[str] = []
-            if _contrarian_state(ctx, uid, values)["active"]:
+            if _contrarian_state(ctx, uid, values)["active"] and not _is_casual_or_comfort(needle):
                 parts.append(_CONTRARIAN_HINT)
             if values["adaptive_cadence"]:
-                hint = _CADENCE_HINTS.get(_load_cadence(ctx, uid)["style"])
-                if hint:
-                    parts.append(hint)
+                in_focus = False
+                try:
+                    focus_svc = ctx.service("cocreation_focus", None)
+                    if focus_svc is not None and callable(getattr(focus_svc, "is_active", None)):
+                        in_focus = bool(focus_svc.is_active(uid))
+                except Exception:
+                    in_focus = False
+                if not in_focus:
+                    hint = _CADENCE_HINTS.get(_load_cadence(ctx, uid)["style"])
+                    if hint:
+                        parts.append(hint)
             hits = _matched_impressions(_load_impressions(ctx, uid), needle)
             if hits:
                 lines = [_IMPRESSIONS_HEADER]
@@ -942,6 +992,21 @@ def _panel_provider() -> list[dict]:
     return items
 
 
+def _on_user_reset(event) -> None:
+    ctx = _CTX
+    if ctx is None:
+        return
+    uid = str(getattr(event, "user_id", "") or "").strip()
+    if not uid:
+        return
+    try:
+        with _STORAGE_LOCK:
+            ctx.storage.set(uid, _CADENCE_KEY, _default_cadence())
+            ctx.storage.set(uid, _IMPRESSIONS_KEY, [])
+    except Exception:
+        logger.debug("[交互认知] 用户重置清理失败（跳过）")
+
+
 # --------------------------------------------------------------------------- #
 # 插件入口
 # --------------------------------------------------------------------------- #
@@ -999,6 +1064,7 @@ def register(ctx=None) -> None:
         _PANEL_ID, "她眼中的你", _panel_provider, kind="list",
         description="当前节奏画像、红队开关状态与她对你的认知清单",
     )
+    ctx.on_event(UserResetRequested, _on_user_reset)
 
 
 __all__ = [

@@ -35,13 +35,18 @@
 from __future__ import annotations
 
 import re
+import threading
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
 from backend.core.current_user import current_user_id
 from backend.core.log import logger
+from backend.foundation.events import UserResetRequested
+from backend.storage.runtime import DatabaseLockedError
 from backend.tools.base import ToolRegistry, tool_failure
+
+_STORAGE_LOCK = threading.RLock()
 
 # --------------------------------------------------------------------------- #
 # 常量
@@ -367,14 +372,18 @@ def _normalize_project(project_id: str, raw: object) -> dict | None:
     }
 
 
-def _load_state(ctx, user_id: str) -> dict:
-    """读该用户的整份档案（坏条目在读取时被净化丢弃，不抛错）。"""
+def _load_state(ctx, user_id: str, *, strict: bool = False) -> dict:
+    """读该用户的整份档案（坏条目在读取时被净化丢弃；strict=True 时读失败抛错防覆盖）。"""
     state = _default_state()
     if ctx is None or not user_id:
         return state
     try:
         raw = ctx.storage.get(user_id, _STATE_KEY, None)
+    except DatabaseLockedError:
+        raise
     except Exception:
+        if strict:
+            raise
         logger.debug("[共创项目] 档案读取失败（按空档案继续）")
         return state
     if not isinstance(raw, dict):
@@ -590,120 +599,123 @@ async def project_manage(action: str, name: str = "", goal: str = "",
 
     values = _cfg(ctx)
     now_iso = _now().isoformat(timespec="seconds")
-    state = _load_state(ctx, user_id)
-    projects = state["projects"]
+    if act in ("list", "get"):
+        state = _load_state(ctx, user_id)
+        projects = state["projects"]
+        if act == "list":
+            if not projects:
+                return "还没有任何共创项目（用 action=create + name + goal 开一个）"
+            active_id = state["active_project_id"]
+            lines = [f"📚 共创项目共 {len(projects)} 个"
+                     + (f"，当前活跃：{projects[active_id]['name']}" if active_id else "，当前没有活跃项目")]
+            for record in projects.values():
+                mark = "[活跃] " if record["id"] == active_id else ""
+                lines.append(
+                    f"- {mark}{record['name']}（{record['id']}）目标：{record.get('goal') or '（空）'}"
+                    f" · 拍板 {len(record.get('decisions') or [])}"
+                    f" / 否决 {len(record.get('rejected') or [])}"
+                    f" / 待定 {len(_open_questions(record))}"
+                    f" / 词典 {len(record.get('glossary') or [])}")
+            return "\n".join(lines)
 
-    if act == "list":
-        if not projects:
-            return "还没有任何共创项目（用 action=create + name + goal 开一个）"
-        active_id = state["active_project_id"]
-        lines = [f"📚 共创项目共 {len(projects)} 个"
-                 + (f"，当前活跃：{projects[active_id]['name']}" if active_id else "，当前没有活跃项目")]
-        for record in projects.values():
-            mark = "[活跃] " if record["id"] == active_id else ""
-            lines.append(
-                f"- {mark}{record['name']}（{record['id']}）目标：{record.get('goal') or '（空）'}"
-                f" · 拍板 {len(record.get('decisions') or [])}"
-                f" / 否决 {len(record.get('rejected') or [])}"
-                f" / 待定 {len(_open_questions(record))}"
-                f" / 词典 {len(record.get('glossary') or [])}")
-        return "\n".join(lines)
-
-    if act == "get":
         target = _find_project(state, project_id, name) or _active_project(state)
         if target is None:
             return tool_failure("（没有匹配的项目，也没有活跃项目；可先 action=create）")
         return _format_project(target, active=target["id"] == state["active_project_id"])
 
-    if act == "create":
-        clean_name = _clip(name, _NAME_MAX)
-        clean_goal = _clip(goal, _GOAL_MAX)
-        if not clean_name:
-            return tool_failure("（create 需要 name：一句话的项目名）")
-        if not clean_goal:
-            return tool_failure("（create 需要 goal：这个项目要一起做成什么）")
-        project = _new_project(clean_name, clean_goal, now_iso)
-        projects[project["id"]] = project
-        state["active_project_id"] = project["id"]
-        _evict_projects(state, values["max_projects"])
-        _save_state(ctx, user_id, state)
-        return f"✅ 已开新项目并设为活跃\n{_format_project(project, active=True)}"
+    with _STORAGE_LOCK:
+        state = _load_state(ctx, user_id, strict=True)
+        projects = state["projects"]
 
-    if act == "switch":
-        target = _find_project(state, project_id, name)
-        if target is None:
-            return tool_failure(
-                f"（没找到要切换的项目：{project_id or name or '(未给 id/name)'}）")
-        target["updated_at"] = now_iso
-        state["active_project_id"] = target["id"]
-        _save_state(ctx, user_id, state)
-        return f"✅ 已切换到项目「{target['name']}」\n{_format_project(target, active=True)}"
+        if act == "create":
+            clean_name = _clip(name, _NAME_MAX)
+            clean_goal = _clip(goal, _GOAL_MAX)
+            if not clean_name:
+                return tool_failure("（create 需要 name：一句话的项目名）")
+            if not clean_goal:
+                return tool_failure("（create 需要 goal：这个项目要一起做成什么）")
+            project = _new_project(clean_name, clean_goal, now_iso)
+            projects[project["id"]] = project
+            state["active_project_id"] = project["id"]
+            _evict_projects(state, values["max_projects"])
+            _save_state(ctx, user_id, state)
+            return f"✅ 已开新项目并设为活跃\n{_format_project(project, active=True)}"
 
-    project = _active_project(state)
-    if project is None:
-        return tool_failure("（当前没有活跃项目：先 action=create 或 action=switch）")
+        if act == "switch":
+            target = _find_project(state, project_id, name)
+            if target is None:
+                return tool_failure(
+                    f"（没找到要切换的项目：{project_id or name or '(未给 id/name)'}）")
+            target["updated_at"] = now_iso
+            state["active_project_id"] = target["id"]
+            _save_state(ctx, user_id, state)
+            return f"✅ 已切换到项目「{target['name']}」\n{_format_project(target, active=True)}"
 
-    if act == "archive":
-        state["active_project_id"] = ""
-        _save_state(ctx, user_id, state)
-        return f"✅ 已收起项目「{project['name']}」（档案保留，可随时 action=switch 回来）"
+        project = _active_project(state)
+        if project is None:
+            return tool_failure("（当前没有活跃项目：先 action=create 或 action=switch）")
 
-    if act == "reset_drift":
-        project["drift_streak"] = 0
-        project["last_drift_reason"] = ""
-        project["updated_at"] = now_iso
-        _save_state(ctx, user_id, state)
-        return f"✅ 已把「{project['name']}」的跑偏计数清零（回到原定目标）"
+        if act == "archive":
+            state["active_project_id"] = ""
+            _save_state(ctx, user_id, state)
+            return f"✅ 已收起项目「{project['name']}」（档案保留，可随时 action=switch 回来）"
 
-    clean_item = _clip(item, _ITEM_MAX)
-    if not clean_item:
-        return tool_failure(f"（{act} 需要 item：要记下的那条内容）")
-    clean_reason = _clip(reason, _REASON_MAX)
+        if act == "reset_drift":
+            project["drift_streak"] = 0
+            project["last_drift_reason"] = ""
+            project["updated_at"] = now_iso
+            _save_state(ctx, user_id, state)
+            return f"✅ 已把「{project['name']}」的跑偏计数清零（回到原定目标）"
 
-    if act in ("add_decision", "add_rejected"):
-        bucket = project["decisions"] if act == "add_decision" else project["rejected"]
-        label = "已拍板" if act == "add_decision" else "已否决"
-        existing = {str(entry.get("text") or "").strip().lower() for entry in bucket}
-        if clean_item.lower() in existing:
-            return f"✅ 这条早就记下了（{label}），没有重复堆叠：{clean_item}"
-        bucket.append({"text": clean_item, "reason": clean_reason, "at": now_iso})
-        project["updated_at"] = now_iso
-        _save_state(ctx, user_id, state)
-        suffix = f"（{clean_reason}）" if clean_reason else ""
-        return f"✅ 已记下{label}：{clean_item}{suffix}\n项目「{project['name']}」共 {len(bucket)} 条"
+        clean_item = _clip(item, _ITEM_MAX)
+        if not clean_item:
+            return tool_failure(f"（{act} 需要 item：要记下的那条内容）")
+        clean_reason = _clip(reason, _REASON_MAX)
 
-    if act == "add_question":
-        existing = {str(entry.get("text") or "").strip().lower()
-                    for entry in project.get("open_questions") or []}
-        if clean_item.lower() in existing:
-            return f"✅ 这条待定早就记下了，没有重复堆叠：{clean_item}"
-        project["open_questions"].append(
-            {"id": uuid4().hex[:8], "text": clean_item, "at": now_iso, "resolved_at": ""})
-        project["updated_at"] = now_iso
-        _save_state(ctx, user_id, state)
-        return f"✅ 已记下待定：{clean_item}"
+        if act in ("add_decision", "add_rejected"):
+            bucket = project["decisions"] if act == "add_decision" else project["rejected"]
+            label = "已拍板" if act == "add_decision" else "已否决"
+            existing = {str(entry.get("text") or "").strip().lower() for entry in bucket}
+            if clean_item.lower() in existing:
+                return f"✅ 这条早就记下了（{label}），没有重复堆叠：{clean_item}"
+            bucket.append({"text": clean_item, "reason": clean_reason, "at": now_iso})
+            project["updated_at"] = now_iso
+            _save_state(ctx, user_id, state)
+            suffix = f"（{clean_reason}）" if clean_reason else ""
+            return f"✅ 已记下{label}：{clean_item}{suffix}\n项目「{project['name']}」共 {len(bucket)} 条"
 
-    # act == "resolve_question"
-    needle = clean_item.lower()
-    target = None
-    for entry in project.get("open_questions") or []:
-        if str(entry.get("id") or "") == clean_item:
-            target = entry
-            break
-    if target is None:
+        if act == "add_question":
+            existing = {str(entry.get("text") or "").strip().lower()
+                        for entry in project.get("open_questions") or []}
+            if clean_item.lower() in existing:
+                return f"✅ 这条待定早就记下了，没有重复堆叠：{clean_item}"
+            project["open_questions"].append(
+                {"id": uuid4().hex[:8], "text": clean_item, "at": now_iso, "resolved_at": ""})
+            project["updated_at"] = now_iso
+            _save_state(ctx, user_id, state)
+            return f"✅ 已记下待定：{clean_item}"
+
+        # act == "resolve_question"
+        needle = clean_item.lower()
+        target = None
         for entry in project.get("open_questions") or []:
-            if needle in str(entry.get("text") or "").strip().lower():
+            if str(entry.get("id") or "") == clean_item:
                 target = entry
                 break
-    if target is None:
-        return tool_failure(f"（没有匹配的待定项：{clean_item}）")
-    if str(target.get("resolved_at") or "").strip():
-        return f"✅ 这条待定早就解决了：{target['text']}"
-    target["resolved_at"] = now_iso
-    project["updated_at"] = now_iso
-    _save_state(ctx, user_id, state)
-    remaining = len(_open_questions(project))
-    return f"✅ 已解决待定：{target['text']}（还剩 {remaining} 条待定）"
+        if target is None:
+            for entry in project.get("open_questions") or []:
+                if needle in str(entry.get("text") or "").strip().lower():
+                    target = entry
+                    break
+        if target is None:
+            return tool_failure(f"（没有匹配的待定项：{clean_item}）")
+        if str(target.get("resolved_at") or "").strip():
+            return f"✅ 这条待定早就解决了：{target['text']}"
+        target["resolved_at"] = now_iso
+        project["updated_at"] = now_iso
+        _save_state(ctx, user_id, state)
+        remaining = len(_open_questions(project))
+        return f"✅ 已解决待定：{target['text']}（还剩 {remaining} 条待定）"
 
 
 # --------------------------------------------------------------------------- #
@@ -727,14 +739,12 @@ async def glossary_manage(action: str, term: str = "", definition: str = "",
 
     values = _cfg(ctx)
     now_iso = _now().isoformat(timespec="seconds")
-    state = _load_state(ctx, user_id)
-    project = _active_project(state)
-    if project is None:
-        return tool_failure("（当前没有活跃项目：先用 project_manage action=create 开一个）")
-
-    glossary = project.setdefault("glossary", [])
-
     if act == "list":
+        state = _load_state(ctx, user_id)
+        project = _active_project(state)
+        if project is None:
+            return tool_failure("（当前没有活跃项目：先用 project_manage action=create 开一个）")
+        glossary = project.setdefault("glossary", [])
         if not glossary:
             return f"「{project['name']}」的概念词典还是空的（用 action=upsert 收录）"
         lines = [f"📖 「{project['name']}」概念词典（共 {len(glossary)} 条）"]
@@ -744,52 +754,59 @@ async def glossary_manage(action: str, term: str = "", definition: str = "",
             lines.append(f"- {entry['term']}{suffix}：{entry['definition']}")
         return "\n".join(lines)
 
-    clean_term = _clip(term, _TERM_MAX)
-    if not clean_term:
-        return tool_failure(f"（{act} 需要 term：要收录/删除的那个说法）")
+    with _STORAGE_LOCK:
+        state = _load_state(ctx, user_id, strict=True)
+        project = _active_project(state)
+        if project is None:
+            return tool_failure("（当前没有活跃项目：先用 project_manage action=create 开一个）")
 
-    if act == "remove":
-        needle = clean_term.lower()
-        for index, entry in enumerate(glossary):
-            if str(entry.get("term") or "").strip().lower() == needle:
-                removed = glossary.pop(index)
+        glossary = project.setdefault("glossary", [])
+        clean_term = _clip(term, _TERM_MAX)
+        if not clean_term:
+            return tool_failure(f"（{act} 需要 term：要收录/删除的那个说法）")
+
+        if act == "remove":
+            needle = clean_term.lower()
+            for index, entry in enumerate(glossary):
+                if str(entry.get("term") or "").strip().lower() == needle:
+                    removed = glossary.pop(index)
+                    project["updated_at"] = now_iso
+                    _save_state(ctx, user_id, state)
+                    return f"✅ 已从概念词典删掉「{removed['term']}」"
+            return tool_failure(f"（概念词典里没有「{clean_term}」）")
+
+        clean_definition = _clip(definition, _DEFINITION_MAX)
+        if not clean_definition:
+            return tool_failure("（upsert 需要 definition：这个词在你们这里到底指什么）")
+        fresh_aliases = _norm_list(aliases, _ALIAS_MAX, _ALIASES_MAX)
+
+        for entry in glossary:
+            if str(entry.get("term") or "").strip().lower() == clean_term.lower():
+                entry["term"] = clean_term
+                entry["definition"] = clean_definition
+                if fresh_aliases:  # 没给新别名就保留旧的：改释义不该顺手清空唤起条件
+                    entry["aliases"] = fresh_aliases
+                entry["updated_at"] = now_iso
                 project["updated_at"] = now_iso
+                _evict_glossary(project, values["max_glossary_items"])
                 _save_state(ctx, user_id, state)
-                return f"✅ 已从概念词典删掉「{removed['term']}」"
-        return tool_failure(f"（概念词典里没有「{clean_term}」）")
+                alias = "、".join(entry.get("aliases") or [])
+                suffix = f"（别名：{alias}）" if alias else ""
+                return f"✅ 已更新概念「{entry['term']}」{suffix}：{entry['definition']}"
 
-    clean_definition = _clip(definition, _DEFINITION_MAX)
-    if not clean_definition:
-        return tool_failure("（upsert 需要 definition：这个词在你们这里到底指什么）")
-    fresh_aliases = _norm_list(aliases, _ALIAS_MAX, _ALIASES_MAX)
-
-    for entry in glossary:
-        if str(entry.get("term") or "").strip().lower() == clean_term.lower():
-            entry["term"] = clean_term
-            entry["definition"] = clean_definition
-            if fresh_aliases:  # 没给新别名就保留旧的：改释义不该顺手清空唤起条件
-                entry["aliases"] = fresh_aliases
-            entry["updated_at"] = now_iso
-            project["updated_at"] = now_iso
-            _evict_glossary(project, values["max_glossary_items"])
-            _save_state(ctx, user_id, state)
-            alias = "、".join(entry.get("aliases") or [])
-            suffix = f"（别名：{alias}）" if alias else ""
-            return f"✅ 已更新概念「{entry['term']}」{suffix}：{entry['definition']}"
-
-    entry = {
-        "term": clean_term,
-        "definition": clean_definition,
-        "aliases": fresh_aliases,
-        "updated_at": now_iso,
-    }
-    glossary.append(entry)
-    project["updated_at"] = now_iso
-    _evict_glossary(project, values["max_glossary_items"])
-    _save_state(ctx, user_id, state)
-    alias = "、".join(fresh_aliases)
-    suffix = f"（别名：{alias}）" if alias else ""
-    return f"✅ 已收录概念「{entry['term']}」{suffix}：{entry['definition']}"
+        entry = {
+            "term": clean_term,
+            "definition": clean_definition,
+            "aliases": fresh_aliases,
+            "updated_at": now_iso,
+        }
+        glossary.append(entry)
+        project["updated_at"] = now_iso
+        _evict_glossary(project, values["max_glossary_items"])
+        _save_state(ctx, user_id, state)
+        alias = "、".join(fresh_aliases)
+        suffix = f"（别名：{alias}）" if alias else ""
+        return f"✅ 已收录概念「{entry['term']}」{suffix}：{entry['definition']}"
 
 
 # --------------------------------------------------------------------------- #
@@ -824,53 +841,54 @@ def _handle_turn(summary) -> None:
         if not user_id or not text:
             return
 
-        state = _load_state(ctx, user_id)
-        project = _active_project(state)
-        if project is None:
-            return
+        with _STORAGE_LOCK:
+            state = _load_state(ctx, user_id, strict=True)
+            project = _active_project(state)
+            if project is None:
+                return
 
-        now_iso = _now().isoformat(timespec="seconds")
-        digest = _summary_text(text)
-        if not digest:
-            return
-        changed = False
+            now_iso = _now().isoformat(timespec="seconds")
+            digest = _summary_text(text)
+            if not digest:
+                return
+            changed = False
 
-        # 1) 拍板 / 否决沉淀（自动去重：同一句话重复说不会堆第二条）
-        if _match(text, _DECISION_CUES):
-            existing = {str(entry.get("text") or "").strip().lower()
-                        for entry in project["decisions"]}
-            if digest.lower() not in existing:
-                project["decisions"].append({"text": digest, "reason": "", "at": now_iso})
-                changed = True
-        if _match(text, _REJECT_CUES):
-            existing = {str(entry.get("text") or "").strip().lower()
-                        for entry in project["rejected"]}
-            if digest.lower() not in existing:
-                project["rejected"].append({"text": digest, "reason": "", "at": now_iso})
-                changed = True
+            # 1) 拍板 / 否决沉淀（自动去重：同一句话重复说不会堆第二条）
+            if _match(text, _DECISION_CUES):
+                existing = {str(entry.get("text") or "").strip().lower()
+                            for entry in project["decisions"]}
+                if digest.lower() not in existing:
+                    project["decisions"].append({"text": digest, "reason": "", "at": now_iso})
+                    changed = True
+            if _match(text, _REJECT_CUES):
+                existing = {str(entry.get("text") or "").strip().lower()
+                            for entry in project["rejected"]}
+                if digest.lower() not in existing:
+                    project["rejected"].append({"text": digest, "reason": "", "at": now_iso})
+                    changed = True
 
-        # 2) 防跑偏追踪
-        if _match(text, _DRIFT_CUES):
-            streak = int(project.get("drift_streak") or 0) + 1
-            project["drift_streak"] = streak
-            project["last_drift_reason"] = _clip(digest, _REASON_MAX)
-            changed = True
-        elif _match(text, _RECENTER_CUES):
-            if int(project.get("drift_streak") or 0) != 0:
-                project["drift_streak"] = 0
-                project["last_drift_reason"] = ""
+            # 2) 防跑偏追踪
+            if _match(text, _DRIFT_CUES):
+                streak = int(project.get("drift_streak") or 0) + 1
+                project["drift_streak"] = streak
+                project["last_drift_reason"] = _clip(digest, _REASON_MAX)
                 changed = True
-        elif _archive_hit(project, text) or _glossary_hits(project, text):
-            # 这一轮在谈本项目（项目名/关键词/设定类词）或提到了词典里定过的说法：
-            # 说明方向盘还在原轨道上，偏离计数回落一格（不清零——清零只认明确回正）。
-            streak = int(project.get("drift_streak") or 0)
-            if streak > 0:
-                project["drift_streak"] = max(0, streak - 1)
-                changed = True
+            elif _match(text, _RECENTER_CUES):
+                if int(project.get("drift_streak") or 0) != 0:
+                    project["drift_streak"] = 0
+                    project["last_drift_reason"] = ""
+                    changed = True
+            elif _archive_hit(project, text) or _glossary_hits(project, text):
+                # 这一轮在谈本项目（项目名/关键词/设定类词）或提到了词典里定过的说法：
+                # 说明方向盘还在原轨道上，偏离计数回落一格（不清零——清零只认明确回正）。
+                streak = int(project.get("drift_streak") or 0)
+                if streak > 0:
+                    project["drift_streak"] = max(0, streak - 1)
+                    changed = True
 
-        if changed:
-            project["updated_at"] = now_iso
-            _save_state(ctx, user_id, state)
+            if changed:
+                project["updated_at"] = now_iso
+                _save_state(ctx, user_id, state)
     except Exception:
         logger.exception("[共创项目] 轮后提取失败（跳过本轮）")
 
@@ -1094,6 +1112,20 @@ def _panel_provider() -> list[dict]:
     return items
 
 
+def _on_user_reset(event) -> None:
+    ctx = _CTX
+    if ctx is None:
+        return
+    uid = str(getattr(event, "user_id", "") or "").strip()
+    if not uid:
+        return
+    try:
+        with _STORAGE_LOCK:
+            _save_state(ctx, uid, _default_state())
+    except Exception:
+        logger.debug("[共创项目] 用户重置清理失败（跳过）")
+
+
 # --------------------------------------------------------------------------- #
 # 插件入口
 # --------------------------------------------------------------------------- #
@@ -1180,6 +1212,7 @@ def register(ctx=None) -> None:
         _PANEL_ID, "共创项目与词典", _panel_provider, kind="list",
         description="当前活跃共创项目档案、概念词典与防跑偏状态",
     )
+    ctx.on_event(UserResetRequested, _on_user_reset)
 
 
 __all__ = [

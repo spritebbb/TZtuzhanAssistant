@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+from ..core.current_user import ephemeral_turn
 from ..core.log import logger
 from ..core.privacy import is_ephemeral_request
 from ..foundation.events import TurnStarted
@@ -54,40 +55,45 @@ class TurnOrchestrator:
         """处理一条用户消息，返回菟菚的回复（未过滤的异常原样向上抛给调用方）。"""
         # 在任何可扩展钩子之前识别临时语义，避免插件把本轮内容另行持久化。
         ephemeral = is_ephemeral_request(text, explicit=ephemeral)
-        # 对话开始：此刻尚未落库任何消息，turn_id 还是空的（用户消息落库后才有着落）。
-        hooks.publish(
-            TurnStarted(user_id=user_id, turn_id="", started_at=hooks.now().isoformat())
-        )
+        token = ephemeral_turn.set(ephemeral)
+        try:
+            # 对话开始：此刻尚未落库任何消息，turn_id 还是空的（用户消息落库后才有着落）。
+            if not ephemeral:
+                hooks.publish(
+                    TurnStarted(user_id=user_id, turn_id="", started_at=hooks.now().isoformat())
+                )
 
-        # 插件消息钩子（v2）：用户消息入口改写（异常已在 context 层过滤）。
-        # 导入刻意留在函数内：用例用 ``patch("backend.plugins.context.apply_user_message")``
-        # 观察「临时轮不该过插件」，导入期绑定会让该 patch 失效。
-        if not ephemeral:
-            try:
-                from ..plugins.context import apply_user_message
+            # 插件消息钩子（v2）：用户消息入口改写（异常已在 context 层过滤）。
+            # 导入刻意留在函数内：用例用 ``patch("backend.plugins.context.apply_user_message")``
+            # 观察「临时轮不该过插件」，导入期绑定会让该 patch 失效。
+            if not ephemeral:
+                try:
+                    from ..plugins.context import apply_user_message
 
-                text = apply_user_message(text)
-            except Exception:
-                logger.debug("[orchestration] 插件用户消息钩子失败（按原文继续）")
+                    text = apply_user_message(text)
+                except Exception:
+                    logger.debug("[orchestration] 插件用户消息钩子失败（按原文继续）")
 
-        turn = await self.preprocessor.prepare(
-            user_id,
-            text,
-            mock=mock,
-            merged_msg=merged_msg,
-            ephemeral=ephemeral,
-            stream_cb=stream_cb,
-            image_cb=image_cb,
-            progress_cb=progress_cb,
-            explain_cb=explain_cb,
-        )
-        if turn.silent:
-            # 休息门控沉默轮：用户消息已存档，不生成、不产生任何关系副作用。
-            return ""
+            turn = await self.preprocessor.prepare(
+                user_id,
+                text,
+                mock=mock,
+                merged_msg=merged_msg,
+                ephemeral=ephemeral,
+                stream_cb=stream_cb,
+                image_cb=image_cb,
+                progress_cb=progress_cb,
+                explain_cb=explain_cb,
+            )
+            if turn.silent:
+                # 休息门控沉默轮：用户消息已存档，不生成、不产生任何关系副作用。
+                return ""
 
-        await self.assembler.assemble(turn)
-        result = await self.runner.run(turn)
-        return await self.committer.commit(turn, result)
+            await self.assembler.assemble(turn)
+            result = await self.runner.run(turn)
+            return await self.committer.commit(turn, result)
+        finally:
+            ephemeral_turn.reset(token)
 
 
 __all__ = ["TurnOrchestrator"]

@@ -15,6 +15,7 @@ export interface PluginConfigField {
   label?: string
   description?: string
   default?: unknown
+  secret?: boolean
   options?: { value: string | number | boolean; label: string }[]
   min?: number
   max?: number
@@ -48,6 +49,10 @@ function fieldId(field: PluginConfigField): string {
   return `plugin-config-${props.pluginName}-${field.key}`
 }
 
+function secretConfigured(field: PluginConfigField): boolean {
+  return Boolean(field.secret && serverValues.value[field.key])
+}
+
 /** 模板里只取 string | number（unknown 不能直接塞进 input 的 value）。 */
 function shown(field: PluginConfigField): string | number {
   const value = draft[field.key]
@@ -58,6 +63,10 @@ function shown(field: PluginConfigField): string | number {
 function fill(): void {
   for (const field of props.schema) {
     if (dirtyKeys.value.has(field.key)) continue
+    if (field.secret) {
+      draft[field.key] = ''
+      continue
+    }
     const value = field.key in serverValues.value
       ? serverValues.value[field.key] : (defaults.value[field.key] ?? field.default)
     if (value !== undefined) draft[field.key] = value
@@ -168,8 +177,12 @@ async function save(): Promise<void> {
         <input v-if="field.type === 'boolean'" :id="fieldId(field)" type="checkbox"
           :aria-label="field.label || field.key" :checked="Boolean(draft[field.key])"
           @change="onInput(field, $event)">
-        <input v-else-if="field.type === 'string'" :id="fieldId(field)" type="text"
-          :aria-label="field.label || field.key" :value="String(draft[field.key] ?? '')"
+        <input v-else-if="field.type === 'string'" :id="fieldId(field)"
+          :type="field.secret ? 'password' : 'text'"
+          :autocomplete="field.secret ? 'new-password' : undefined"
+          :aria-label="field.label || field.key"
+          :placeholder="secretConfigured(field) ? '已配置（****），留空保持不变' : undefined"
+          :value="String(draft[field.key] ?? '')"
           :maxlength="field.max_length || 2000" @input="onInput(field, $event)">
         <input v-else-if="field.type === 'number'" :id="fieldId(field)" type="number"
           :aria-label="field.label || field.key" :value="shown(field)"

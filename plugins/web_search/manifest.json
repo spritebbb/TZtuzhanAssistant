@@ -7,6 +7,7 @@
   "config_schema": {
     "api_key": {
       "type": "string",
+      "secret": true,
       "default": "",
       "max_length": 256,
       "label": "DeepSeek API Key",

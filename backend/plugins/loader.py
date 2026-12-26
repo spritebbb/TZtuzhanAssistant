@@ -1140,6 +1140,8 @@ def _normalize_config_item(item: dict) -> dict | None:
         max_length = item.get("max_length")
         if isinstance(max_length, int) and not isinstance(max_length, bool) and max_length > 0:
             normalized["max_length"] = max_length
+        if item.get("secret"):
+            normalized["secret"] = True
         return normalized
 
     # number

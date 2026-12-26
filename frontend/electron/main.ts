@@ -1,7 +1,7 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, nativeImage, Notification, dialog, shell, desktopCapturer } from 'electron'
+import { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, nativeImage, Notification, dialog, shell, desktopCapturer, screen } from 'electron'
 import { ChildProcess, spawn } from 'child_process'
 import { dirname, join, resolve } from 'path'
-import { existsSync, readFileSync, writeFileSync } from 'fs'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'fs'
 import { fileURLToPath } from 'url'
 import http from 'http'
 
@@ -13,7 +13,9 @@ const _dirname = dirname(fileURLToPath(import.meta.url))
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let backendProcess: ChildProcess | null = null
+let stopBackendPromise: Promise<void> | null = null
 let isQuitting = false
+let exitReady = false
 // NP-11 迷你速聊窗：全局热键唤出的小窗，答完自动收起
 let miniWindow: BrowserWindow | null = null
 let miniHotkeyRegistered = false
@@ -232,16 +234,46 @@ async function startBackend(): Promise<boolean> {
   return false
 }
 
-function stopBackend(): void {
-  if (backendProcess) {
+function stopBackend(): Promise<void> {
+  if (stopBackendPromise) return stopBackendPromise
+  const proc = backendProcess
+  if (!proc) return Promise.resolve()
+
+  stopBackendPromise = new Promise<void>((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      if (backendProcess === proc) backendProcess = null
+      resolve()
+    }
+
+    const killTree = () => {
+      const pid = proc.pid
+      if (pid && process.platform === 'win32') {
+        try {
+          const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+          })
+          killer.once('exit', finish)
+          killer.once('error', () => {
+            try { proc.kill() } catch { /* ignore */ }
+            finish()
+          })
+          setTimeout(finish, 1500)
+          return
+        } catch { /* fall through */ }
+      }
+      try { proc.kill() } catch { /* ignore */ }
+      finish()
+    }
+
+    proc.once('exit', finish)
+
     try {
-      const pid = backendProcess.pid
       // 优雅关闭：让后端先做 checkpoint + 备份（强杀兜底留足时间）。
-      // 后端 /api/health/shutdown 会先返回 200，再后台执行 checkpoint+备份+退出；
-      // 这里给足 8s 兜底窗口——备份含 imgs/screenshots 目录拷贝，可能较慢，
-      // 过早强杀会丢最后一次备份。后端正常退出后 backendProcess 会被 on('exit')
-      // 置 null，下方 setTimeout 里的判断会跳过强杀。
-      if (pid) {
+      if (proc.pid) {
         const req = http.request(
           { host: '127.0.0.1', port: 8801, path: '/api/health/shutdown', method: 'POST', timeout: 500 },
           (res) => res.resume()
@@ -251,13 +283,11 @@ function stopBackend(): void {
         req.end()
       }
     } catch { /* ignore */ }
-    setTimeout(() => {
-      if (backendProcess) {
-        backendProcess.kill()
-        backendProcess = null
-      }
-    }, 8000)
-  }
+
+    const forceTimer = setTimeout(killTree, 8000)
+    proc.once('exit', () => clearTimeout(forceTimer))
+  })
+  return stopBackendPromise
 }
 
 function createWindow(backendReady = true): void {
@@ -583,7 +613,8 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
-    const _ms = (s: string) => { try { require('fs').appendFileSync(require('path').join(app.getPath('userData'), 'hotkey_probe.log'), new Date().toISOString() + ' [main] ' + s + '\n') } catch { /* 诊断日志失败不影响主流程 */ } }
+    const probeLogPath = join(app.getPath('userData'), 'hotkey_probe.log')
+    const _ms = (s: string) => { try { appendFileSync(probeLogPath, new Date().toISOString() + ' [main] ' + s + '\n') } catch { /* 诊断日志失败不影响主流程 */ } }
     _ms('whenReady entered, electron=' + process.versions.electron)
     const backendReady = await startBackend()
     _ms('startBackend done: ' + backendReady)
@@ -610,7 +641,7 @@ if (!app.requestSingleInstanceLock()) {
       const okShot = globalShortcut.register(SCREENSHOT_HOTKEY, async () => {
         _ms('hotkey TRIGGERED')
         try {
-          const primary = require('electron').screen.getPrimaryDisplay()
+          const primary = screen.getPrimaryDisplay()
           const sources = await desktopCapturer.getSources({
             types: ['screen'],
             thumbnailSize: { width: primary.size.width * primary.scaleFactor, height: primary.size.height * primary.scaleFactor },
@@ -677,13 +708,24 @@ function attachDesktopExtras(): void {
   ipcMain.handle('pet:get-state', () => petManager?.isOpen() ?? false)
 }
 
-app.on('before-quit', () => {
+let quittingCleanupStarted = false
+
+app.on('before-quit', (event) => {
   isQuitting = true
+  if (exitReady) return
+  event.preventDefault()
+  if (quittingCleanupStarted) return
+  quittingCleanupStarted = true
   globalShortcut.unregisterAll()  // NP-10：退出时释放全局热键
   petManager?.close()     // L10：宠物窗口立即关闭并释放全部订阅/定时器
   // 先归档当前会话，等归档请求结束后再停后端，避免杀进程过早导致归档丢失。
   // 若托盘退出已归档过（archiveDone），则直接停后端。
-  archiveSessionOnQuit().finally(() => stopBackend())
+  void archiveSessionOnQuit()
+    .finally(() => stopBackend())
+    .finally(() => {
+      exitReady = true
+      app.quit()
+    })
 })
 
 app.on('window-all-closed', () => {

@@ -15,6 +15,15 @@
 
 /* ───────────── 1 窗口骨架 ───────────── */
 
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  color: var(--text-primary);
+  background: transparent;
+}
+
 .mini {
   height: 100vh;
   display: flex;

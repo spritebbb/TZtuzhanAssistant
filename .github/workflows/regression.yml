@@ -36,7 +36,7 @@ jobs:
         # 依据：2026-09-18 在本机以同构 venv 实跑 `pytest tests/ -q` → 175 passed。
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest pytest-asyncio fastapi uvicorn python-dotenv loguru httpx openai Pillow python-multipart
+          python -m pip install pytest pytest-asyncio pytest-xdist vulture fastapi uvicorn python-dotenv loguru httpx openai Pillow python-multipart
           python -m pip install cryptography sqlcipher3 pywin32 pypdf ddgs chromadb mem0ai
 
       - name: Run backend regression

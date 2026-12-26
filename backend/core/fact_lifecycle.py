@@ -2,6 +2,7 @@
 """事实记忆生命周期：SQLite 是权威源，向量索引只是可重建的派生缓存。"""
 from __future__ import annotations
 
+from ..foundation.events import FactMutated, event_bus
 from .log import logger
 from .userdb import delete_fact_cascade, resolve_fact_conflict, update_fact
 
@@ -56,6 +57,7 @@ def delete_fact_everywhere(user_id: str, fact_id: int) -> bool:
     """硬删除事实、依赖它的待确认候选及所有对应向量；事件库同步作废。"""
     from .relationship_events import invalidate_for_source
 
+    old_content = _fact_content(user_id, fact_id)
     deleted_ids = delete_fact_cascade(user_id, fact_id)
     if not deleted_ids:
         return False
@@ -75,6 +77,12 @@ def delete_fact_everywhere(user_id: str, fact_id: int) -> bool:
         except Exception:
             logger.warning("[记忆生命周期] 心事级联清理失败：fact_id={}", deleted_id)
     _delete_vectors(user_id, deleted_ids)
+    try:
+        event_bus.publish(
+            FactMutated(user_id=user_id, fact_id=fact_id, action="delete", content=old_content)
+        )
+    except Exception:
+        logger.warning("[记忆生命周期] 事实删除事件发布失败：fact_id={}", fact_id)
     return True
 
 

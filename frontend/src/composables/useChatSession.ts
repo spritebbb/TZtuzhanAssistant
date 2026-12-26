@@ -302,16 +302,18 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
     pendingConfirm.value = []
     input.value = ''
     const sendEphemeral = ephemeralMode.value
-    ephemeralMode.value = false
     const userMsg: Message = { role: 'user', content: text, ephemeral: sendEphemeral, ts: Date.now() / 1000 }
     messages.value.push(userMsg)
     busy.value = true
-    await runBotStream(text, { ephemeral: sendEphemeral })
+    const ok = await runBotStream(text, { ephemeral: sendEphemeral })
+    if (ok && ephemeralMode.value === sendEphemeral) ephemeralMode.value = false
   }
 
   /** 追加 bot 占位并流式生成（send 与 regenerateLast 共用的骨架）。 */
-  async function runBotStream(text: string, opts: { ephemeral: boolean; regenerate?: boolean }) {
+  async function runBotStream(text: string, opts: { ephemeral: boolean; regenerate?: boolean }): Promise<boolean> {
     const sendEphemeral = opts.ephemeral
+    const seq = loadSeq
+    let streamFailed = false
     const botMsg: Message = { role: 'bot', content: '', ephemeral: sendEphemeral, ts: Date.now() / 1000 }
     messages.value.push(botMsg)
 
@@ -398,6 +400,7 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
           scrollToBottom()
         },
         onError: (err) => {
+          streamFailed = true
           const b = bubble()
           if (!b) return
           b.content = '⚠️ ' + err
@@ -427,6 +430,7 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
         onConfirmRequest: (req) => { pendingConfirm.value.push(req) },
       }, null, requestId, sendEphemeral, opts.regenerate === true)
     } catch (e: unknown) {
+      streamFailed = true
       const b = bubble()
       if ((e as Error).name === 'AbortError' && b && !b.content) b.content = '（已停止）'
       else if ((e as Error).name !== 'AbortError' && b) b.content = '（网络错误：' + (e as Error).message + '）'
@@ -437,13 +441,14 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
       if (controller === ctrl) controller = null
       if (currentRequestId === requestId) currentRequestId = null
       flushPendingProactive()
-      if (!sendEphemeral) {
+      if (!sendEphemeral && seq === loadSeq) {
         options.onTurnSettled?.()
         void refreshVisualState(options.personaId?.() || '').catch(() => {
           // 视觉状态刷新失败保留上一帧：回复已经落地，不因此回滚会话
         })
       }
     }
+    return !streamFailed && seq === loadSeq
   }
 
   function onKeydown(e: KeyboardEvent): void {
@@ -522,11 +527,14 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
   async function handleImageFile(file: File | null): Promise<void> {
     if (!file || busy.value || initializing.value) return
     busy.value = true
+    const sendEphemeral = ephemeralMode.value
+    const seq = loadSeq
+    let failed = false
     // 占位：先放一张空 user 气泡，识图结果返回后再填充完整文案，
     // 保证「当场显示」与「后端落库」用的是同一句文案（刷新/归档后一致，不产生错位）。
-    const userMsg: Message = { role: 'user', content: '（发送了一张图片）', ts: Date.now() / 1000 }
+    const userMsg: Message = { role: 'user', content: '（发送了一张图片）', ephemeral: sendEphemeral, ts: Date.now() / 1000 }
     messages.value.push(userMsg)
-    const botMsg: Message = { role: 'bot', content: '', ts: Date.now() / 1000 }
+    const botMsg: Message = { role: 'bot', content: '', ephemeral: sendEphemeral, ts: Date.now() / 1000 }
     messages.value.push(botMsg)
     const botIndex = messages.value.length - 1
     // 每流独立 AbortController，但统一挂到 controller 供 stop()/切会话 abort；
@@ -559,15 +567,21 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
         return
       }
       const parts: Message[] = lines.slice(0, -1).map(line => ({
-        role: 'bot' as const, content: line, ts: botMsg.ts, continuation: true,
+        role: 'bot' as const, content: line, ephemeral: sendEphemeral, ts: botMsg.ts, continuation: true,
       }))
       botMsg.content = lines[lines.length - 1]
       messages.value.splice(botIndex, messages.value.length - botIndex, ...parts, botMsg)
       tailIndex = messages.value.length - 1
     }
     try {
-      const { description: desc, imageUrl } = await uploadVision(file)
-      if (!bubble()) return
+      const { description: desc, imageUrl } = await uploadVision(file, {
+        ephemeral: sendEphemeral,
+        signal: ctrl.signal,
+      })
+      if (ctrl.signal.aborted || seq !== loadSeq || !bubble()) {
+        failed = true
+        return
+      }
       // 识图成功：把图片挂到 user 消息上（缩略图），文案与后端持久化一致。
       if (imageUrl) userMsg.image = imageUrl
       // 当场展示的 user 文案 = 后端落库的文案：描述按人格卡第 12 条标为背景参考，
@@ -588,7 +602,7 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
           for (const line of lines) {
             if (line.trim()) {
               messages.value.splice(messages.value.length - 1, 0, {
-                role: 'bot', content: line.trim(), ts: botMsg.ts, continuation: true,
+                role: 'bot', content: line.trim(), ephemeral: sendEphemeral, ts: botMsg.ts, continuation: true,
               })
               tailIndex += 1
             }
@@ -611,6 +625,7 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
           scrollToBottom()
         },
         onError: (err) => {
+          failed = true
           const b = bubble()
           if (!b) return
           b.content = '⚠️ ' + err
@@ -624,8 +639,9 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
           const b = bubble()
           if (b) b.explanation = value
         },
-      }, imageUrl, requestId)
+      }, imageUrl, requestId, sendEphemeral)
     } catch (e: unknown) {
+      failed = true
       const b = bubble()
       if ((e as Error).name === 'AbortError' && b && !b.content) b.content = '（已停止）'
       else if ((e as Error).name !== 'AbortError' && b) b.content = '⚠️ ' + (e as Error).message
@@ -636,10 +652,15 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
       if (controller === ctrl) controller = null
       if (currentRequestId === requestId) currentRequestId = null
       flushPendingProactive()
-      options.onTurnSettled?.()
-      void refreshVisualState(options.personaId?.() || '').catch(() => {
-        // 视觉状态刷新失败保留上一帧（识图轮已落账，不打断会话）
-      })
+      if (!sendEphemeral && seq === loadSeq) {
+        options.onTurnSettled?.()
+        void refreshVisualState(options.personaId?.() || '').catch(() => {
+          // 视觉状态刷新失败保留上一帧（识图轮已落账，不打断会话）
+        })
+      }
+      if (!failed && seq === loadSeq && ephemeralMode.value === sendEphemeral) {
+        ephemeralMode.value = false
+      }
     }
   }
 
@@ -741,10 +762,12 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
   watch(() => options.sessionId?.(), (value) => {
     // 单一会话：sessionId 恒为 'current'，切到同值直接跳过，避免打断流式生成
     if (value === curSessionId) return
-    if (streaming.value) {
+    if (streaming.value || busy.value) {
       controller?.abort()
       streaming.value = false
+      busy.value = false
     }
+    ephemeralMode.value = false
     pendingConfirm.value = []
     void loadMessages(value ?? null)
     // 切会话后重建 SSE 长连接（订阅新会话的主动消息）
@@ -755,13 +778,30 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
 
   // 归档成功后（父组件 reloadKey 自增）强制清空并重载当前会话
   watch(() => options.reloadKey?.(), () => {
-    if (streaming.value) {
+    if (streaming.value || busy.value) {
       controller?.abort()
       streaming.value = false
+      busy.value = false
     }
+    ephemeralMode.value = false
     pendingConfirm.value = []
     currentStream.value = ''
     void loadMessages(curSessionId)
+  })
+
+  watch(() => options.personaId?.(), (next, prev) => {
+    if (next === prev) return
+    ++loadSeq
+    ephemeralMode.value = false
+    pendingConfirm.value = []
+    currentStream.value = ''
+    toolStatus.value = ''
+    if (streaming.value || busy.value) {
+      controller?.abort()
+      streaming.value = false
+      busy.value = false
+    }
+    startInitiativeStream()
   })
 
   async function mount(): Promise<void> {

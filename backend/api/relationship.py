@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/relationship", tags=["relationship"])
 
 class RestoreBody(BaseModel):
     bundle: dict = Field(min_length=1)
-    target_user_id: str = Field(min_length=1, max_length=120, pattern=r"^[\w\-]+$")
+    target_user_id: str = Field(min_length=1, max_length=120, pattern=r"^[\w\-:]+$")
     dry_run: bool = False
 
 

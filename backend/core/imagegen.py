@@ -9,6 +9,7 @@ import urllib.request
 import json
 from pathlib import Path
 
+from ..storage.media_store import save_media
 from .config import config
 from .log import logger
 
@@ -213,11 +214,11 @@ def generate_sync(prompt: str, size: str = "1024x1024") -> str | None:
                 "图生成了但没拿到图片地址，再试一次吧～",
                 log_msg=f"无url: {str(images[0])[:200]}",
             )
-        # 下载落盘（用 prompt 哈希命名，避免重复）
+        # 下载落盘（用 prompt 哈希命名，避免重复；加密态自动封入 TZFC 容器）
         raw = _download(url)
         digest = hashlib.md5(raw).hexdigest()[:16]
-        path = _imgs_dir() / f"{digest}{_guess_ext(raw)}"
-        path.write_bytes(raw)
+        fname = f"{digest}{_guess_ext(raw)}"
+        path = save_media(f"imgs/{fname}", raw, domain="media", data_dir=config.data_dir)
         return str(path)
 
     try:

@@ -223,6 +223,17 @@ def test_config_api_roundtrip_invalidates_search_cache(plugin_module, monkeypatc
     assert saved[PLUGIN]["api_key"] == "sk-panel-1234567890", saved
     assert saved[PLUGIN]["timeout"] == 30, saved
 
+    # HTTP GET / 空串或 **** 更新均脱敏且不覆盖已保存明文密钥
+    g = client.get(url)
+    assert g.status_code == 200 and g.json()["values"]["api_key"] == "****", g.text
+    r_keep = client.put(url, json={"values": {"api_key": "****", "timeout": 25}})
+    assert r_keep.status_code == 200 and r_keep.json()["values"]["api_key"] == "****", r_keep.text
+    saved_after = json.loads(Path(plugctx._CONFIG_FILE).read_text(encoding="utf-8"))
+    assert saved_after[PLUGIN]["api_key"] == "sk-panel-1234567890", saved_after
+    r_empty = client.put(url, json={"values": {"api_key": ""}})
+    assert r_empty.status_code == 200 and r_empty.json()["values"]["api_key"] == "****", r_empty.text
+    assert json.loads(Path(plugctx._CONFIG_FILE).read_text(encoding="utf-8"))[PLUGIN]["api_key"] == "sk-panel-1234567890"
+
 
 def test_config_api_rejects_bad_values(plugin_module) -> None:
     """未知 key / 类型不符 / 越界 / select 越界一律 400（schema 校验仍然生效）。"""

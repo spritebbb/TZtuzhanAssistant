@@ -9,7 +9,9 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from ..core.current_user import current_user_id
 from ..core.log import logger
+from ..core.persona_profiles import active_user_id
 from ..plugins import loader
 from ..plugins.context import (
     dispatch_route,
@@ -95,7 +97,11 @@ async def api_plugin_panel_data(name: str, panel_id: str):
     if not loader.plugin_name_ok(name) or not loader.is_plugin_enabled(name):
         return JSONResponse({"ok": False, "error": f"插件不存在或未启用: {name}"},
                             status_code=404)
-    payload = await render_panel(name, panel_id)
+    token = current_user_id.set(active_user_id())
+    try:
+        payload = await render_panel(name, panel_id)
+    finally:
+        current_user_id.reset(token)
     if payload is None:
         return JSONResponse({"ok": False, "error": f"面板不存在: {name}/{panel_id}"},
                             status_code=404)
@@ -209,7 +215,7 @@ async def api_plugin_config_get(name: str):
     if _plugin_missing(name):
         return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
     config_schema = loader.get_plugin_config_schema(name)
-    values, defaults = get_plugin_config_values(name, config_schema)
+    values, defaults = get_plugin_config_values(name, config_schema, mask_secrets=True)
     return {
         "ok": True,
         "name": name,
@@ -226,7 +232,9 @@ async def api_plugin_config_update(name: str, body: PluginConfigUpdate):
         return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
     config_schema = loader.get_plugin_config_schema(name)
     try:
-        values, defaults = validate_and_update_plugin_config(name, config_schema, body.values)
+        values, defaults = validate_and_update_plugin_config(
+            name, config_schema, body.values, mask_secrets=True
+        )
     except ValueError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     return {
@@ -256,6 +264,7 @@ async def plugin_gateway(plugin: str, path: str, request: Request):
     handler = dispatch_route(plugin, request.method, "/" + path)
     if handler is None:
         return JSONResponse({"ok": False, "error": "插件路由不存在"}, status_code=404)
+    token = current_user_id.set(active_user_id())
     try:
         result = handler(request)
         if hasattr(result, "__await__"):
@@ -263,6 +272,8 @@ async def plugin_gateway(plugin: str, path: str, request: Request):
     except Exception as e:
         logger.exception("[插件网关] {} {} 执行失败", plugin, path)
         return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=500)
+    finally:
+        current_user_id.reset(token)
     if isinstance(result, JSONResponse) or hasattr(result, "status_code"):
         return result
     if isinstance(result, (dict, list)):

@@ -119,10 +119,19 @@ async def api_config_set(request: Request):
     clear_fields = body.get("clear_fields", [])
     clear_fields = set(clear_fields) if isinstance(clear_fields, list) else set()
     required_nonempty = {"llm_base_url", "llm_model"}
-    # NP-14：布尔开关只接受 0/1，防止把 true/false 之类的字面量写进 .env
-    for flag in ("desktop_awareness",):
-        if flag in body and str(body[flag]) not in ("0", "1"):
-            return JSONResponse({"ok": False, "error": f"{flag} 只接受 0 或 1"}, status_code=400)
+    bool_fields = ("desktop_awareness", "search_enabled", "memory_semantic")
+    numeric_keys = (
+        "LLM_TEMPERATURE",
+        "LLM_MAX_TOKENS",
+        "LLM_PRICE_INPUT_PER_MTOK",
+        "LLM_PRICE_OUTPUT_PER_MTOK",
+        "PROACTIVE_NEW_USER_DAYS",
+        "PROACTIVE_NEW_USER_IDLE_HOURS",
+        "PROACTIVE_SURPRISE_MIN_GAP_DAYS",
+        "PROACTIVE_SURPRISE_CHANCE_PERCENT",
+        "PROACTIVE_SURPRISE_IDLE_MINUTES",
+    )
+    # NP-14：布尔开关统一归一为 0/1（兼容 JSON bool），防止把 True/False 写进 .env
     updates: dict[str, str] = {}
     for field, is_secret in fields.items():
         if field not in body:
@@ -130,12 +139,26 @@ async def api_config_set(request: Request):
         val = body[field]
         if val is None:
             continue
+        if field in bool_fields:
+            if isinstance(val, bool):
+                val = "1" if val else "0"
+            else:
+                val = str(val).strip()
+                if val not in ("0", "1"):
+                    return JSONResponse({"ok": False, "error": f"{field} 只接受 0 或 1"}, status_code=400)
+            updates[field.upper()] = val
+            continue
         val = str(val).strip()
         if field in required_nonempty and not val:
             return JSONResponse({"ok": False, "error": f"{field} 不能为空"}, status_code=400)
         if is_secret and field not in clear_fields and (not val or "****" in val):
             continue
         updates[field.upper()] = val
+
+    # 清空数字输入框时忽略空串，保留现有值而不是触发 float("")/int("") 异常
+    for num_key in numeric_keys:
+        if num_key in updates and not updates[num_key]:
+            updates.pop(num_key, None)
 
     try:
         if "LLM_TEMPERATURE" in updates:
@@ -214,6 +237,11 @@ async def api_config_set(request: Request):
     try:
         from ..core import persona as _persona
         _persona._persona_cache = None
+    except Exception:
+        pass
+    try:
+        from ..core import search as _search
+        _search.clear_cache()
     except Exception:
         pass
 

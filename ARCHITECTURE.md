@@ -35,8 +35,9 @@ backend/ (Python FastAPI + SQLite + Chroma)
     ├── tools/            工具层：MCP 客户端/服务端 + 工具循环 + 加固
     ├── maintenance/      后台维护：周期任务 / 时间滴答 / 备份 / 快照
     └── agent/ session/ models/ local_stt/ resources/ skills/
-plugins/            8 个目录插件包（cocreation_focus / desktop_awareness / skill / subagent /
-                    system / todo / web_search / workspace），单文件插件已清零
+plugins/            11 个目录插件包（cocreation_focus / cocreation_projects / desktop_awareness /
+                    persona_cognition / shared_lore / skill / subagent / system / todo /
+                    web_search / workspace），单文件插件已清零
 skills/             技能目录（按 trigger 匹配，命中即注入「干活姿势」）
 ```
 
@@ -177,7 +178,7 @@ core/llm.py（流式 / 非流式 / 原生 Function Calling）
 设计契约只有一句：**谁注册的，就由谁清理**。少一个注册表，卸载就会漏一块能力
 （上一版 system 提示钩子就是这么漏的）。v2/v3 契约用例：`tests/test_plugin_context_v3.py`。
 
-### 5.5 8 个目录插件包（`plugins/*/`，单文件插件已清零）
+### 5.5 11 个目录插件包（`plugins/*/`，单文件插件已清零）
 
 每个包统一是 `manifest.json`（名称/版本/`config_schema`/`enabled_by_default` /
 `provides`/`requires`）+ `plugin.py`（只做「注入 ctx + 注册工具/面板」）+ 私有实现模块。
@@ -191,7 +192,10 @@ core/llm.py（流式 / 非流式 / 原生 Function Calling）
 | `skill` | 技能检索与加载（按 trigger 命中） |
 | `desktop_awareness` | 原 `desktop_sensory_voice` **去 voice 收口**后的名字；旧名在 `plugins.json` 里的记录由 loader 的 `_RENAMED_PLUGINS` 读时归一（`desktop_sensory_voice → desktop_awareness`，不回写文件），插件同时点亮两个 capability id 保证 `has_capability` 老引用不失效；`config_schema` 刻意为空——开关权威是全局 `config.desktop_awareness`，不在插件里复制一份 |
 | `system` | 本机系统操控；列在 `DEFAULT_DISABLED_PLUGINS` 里**出厂默认禁用**（用户要在面板里显式打开） |
-| `cocreation_focus` | 日常陪伴态 ↔ 共创专注态的识别与切换：专注态收敛表达节奏，按 `focus_ttl_minutes` 超时自动回落；以 context provider 注入，不进 core |
+| `cocreation_focus` | 日常陪伴态 ↔ 共创专注态的识别与切换：专注态收敛表达节奏，按 `focus_ttl_minutes` 超时自动回落；以 context provider 注入，不进 core，对外提供 `cocreation_focus` 状态服务 |
+| `shared_lore` | 共同梗（暗号/称呼）/ 小约定 / 磨合避雷：轮后确定性提取 + `FactMutated` / `UserResetRequested` 联动清理，按触发词轻注入并注册 `lore_record`/`lore_forget` 与面板 |
+| `cocreation_projects` | 共创项目档案与概念词典：目标/已拍板/已否决/待定设定与防跑偏计数，提供 `cocreation_projects` 只读服务、`project_manage`/`glossary_manage` 与面板 |
+| `persona_cognition` | 交互认知与节奏：反讨好红队（日常闲聊/安抚抑制）、输入节奏自适应（共创专注期让位给 `cocreation_focus`）与「她眼中的你」认知面板 |
 
 ## 6. 对外契约：OpenAPI 100% 显式响应模型
 
@@ -349,11 +353,11 @@ frontend/src/
 $j = Get-Content frontend\src\api\generated\openapi.json -Raw | ConvertFrom-Json
 $j.paths.PSObject.Properties.Name.Count
 
-# 插件面：目录包数量（应 8）与单文件插件（应 0）
-(Get-ChildItem plugins -Directory | ? Name -ne '__pycache__').Count  # 应为 8
+# 插件面：目录包数量（应 11）与单文件插件（应 0）
+(Get-ChildItem plugins -Directory | ? Name -ne '__pycache__').Count  # 应为 11
 (Get-ChildItem plugins -Filter *.py).Count  # 应为 0
 
-# 前端单元用例（应 40 文件 / 226 用例）与 Token 门禁
+# 前端单元用例与 Token 门禁
 cd frontend; npm test
 
 # 前端构建（vue-tsc --noEmit + vite build）
@@ -368,11 +372,8 @@ cd frontend; npm run build
    目录（`.tmp/e2e-datadir`）；单测（`npm test`）不覆盖它。
 3. **「强模型」这类多端点路由还没有后端字段**：设置页只渲染 `/api/config` 真实支持的
    字段，不凭空造一个存不下去的下拉框——要加就得先有接口。
-4. `ConfirmPanel.vue`（243 行）/ `MiniChat.vue`（213 行）/ `SessionList.vue`（806 行）等尚未
-   按本片口径拆解，其中 `SessionList.vue` 是下一个最值得拆的对象（含心情卡、归档列表、
-   重命名三条链路）。
-5. **`KnowledgePanel.vue`（279 行）仍是 Phase-2 遗留样式**：用 `src/style.css` 里的兼容变量
-   （`--text` / `--bg-card` / `--border` / `--bg-hover`），没并入 8.2 的设计系统门禁；行数也
-   贴着 280 上限。下一步应把它按 `.panel-tab` 口径搬进 `styles/panel-content.css` 或拆子组件。
-6. **端到端 11 条只在有真实后端的机器上跑过才算数**：`npm test` 与 `npm run build` 全绿
+4. `ConfirmPanel.vue`（136 行 → `confirm-panel.css`）、`MiniChat.vue`（153 行 → `mini-chat.css`）、
+   `SessionList.vue`（163 行 + `components/session/*.vue` → `session-list.css`）以及
+   `KnowledgePanel.vue`（247 行 → `panel-content.css`）已完成样式迁移与拆瘦并受 Token 门禁守护。
+5. **端到端 11 条只在有真实后端的机器上跑过才算数**：`npm test` 与 `npm run build` 全绿
    只说明单测与类型/构建通过，不代表 E2E 通过。

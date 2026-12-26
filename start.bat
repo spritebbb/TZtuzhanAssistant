@@ -52,7 +52,7 @@ for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command ^
   "$d='%FRONTEND%\dist\index.html';" ^
   "if (Test-Path $d) {" ^
   "  $dist = (Get-Item $d).LastWriteTime;" ^
-  "  $src = Get-ChildItem '%FRONTEND%\src','%FRONTEND%\electron','%FRONTEND%\public' -Recurse -File -ErrorAction SilentlyContinue |" ^
+  "  $src = Get-ChildItem '%FRONTEND%\src','%FRONTEND%\electron','%FRONTEND%\public','%FRONTEND%\package.json','%FRONTEND%\vite.config.ts','%FRONTEND%\index.html','%FRONTEND%\minichat.html' -Recurse -File -ErrorAction SilentlyContinue |" ^
   "        Sort-Object LastWriteTime -Descending | Select-Object -First 1;" ^
   "  if ($src -and $src.LastWriteTime -gt $dist) { 'STALE' } else { 'FRESH' }" ^
   "} else { 'MISSING' }"`) do set "DIST_STATE=%%i"

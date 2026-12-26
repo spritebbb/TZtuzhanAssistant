@@ -163,14 +163,14 @@ def _load_source(user_id: str, source_type: str, source_id: int) -> SourceMateri
             return SourceMaterial("fact", int(row["id"]), "reality", str(row["content"] or ""))
         if source_type == "knowledge":
             row = conn.execute(
-                "SELECT id, title, created_at FROM kb_documents WHERE user_id=? AND id=?",
+                "SELECT id, filename, ts FROM kb_documents WHERE user_id=? AND id=?",
                 (user_id, int(source_id)),
             ).fetchone()
             if row is None:
                 return None
             return SourceMaterial("knowledge", int(row["id"]), "opinion",
-                                  str(row["title"] or ""),
-                                  version=str(row["created_at"] or ""))
+                                  str(row["filename"] or ""),
+                                  version=str(row["ts"] or ""))
         if source_type == "character_life":
             row = conn.execute(
                 "SELECT id, payload_json, occurred_at FROM character_life_events "

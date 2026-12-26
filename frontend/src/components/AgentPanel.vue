@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onUnmounted, ref, watch } from 'vue'
 import { apiFetch } from '../api'
 
 const props = defineProps<{ show: boolean; personaName?: string }>()
@@ -330,6 +330,10 @@ async function open() {
 watch(() => props.show, (v) => {
   if (v) open()
   else cancelStream()
+}, { immediate: true })
+
+onUnmounted(() => {
+  cancelStream()
 })
 
 function dangerColor(d: string): string {
