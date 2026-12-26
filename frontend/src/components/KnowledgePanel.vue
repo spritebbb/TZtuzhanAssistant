@@ -11,6 +11,7 @@ import {
 
 import { listPersonas, type PersonaProfile } from '../api/personas'
 import { listShares, revokeShare, shareResource, type ShareItem } from '../api/shared'
+import BaseDrawer from './ui/BaseDrawer.vue'
 
 const props = defineProps<{ show: boolean; personaName?: string }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
@@ -173,17 +174,14 @@ watch(() => props.show, (show) => { if (show) void load() })
 </script>
 
 <template>
-  <div v-if="show" class="kb-mask" @click.self="emit('close')">
-    <section class="kb-panel" role="dialog" aria-modal="true" :aria-label="(props.personaName || '助手') + '的书架'">
-      <header>
-        <div>
-          <span class="eyebrow">BOOKSHELF</span>
-          <h2>{{ props.personaName || '助手' }}的书架</h2>
-        </div>
-        <button class="close" aria-label="关闭书架" @click="emit('close')">×</button>
-      </header>
-      <p class="hint">投喂 pdf / txt / md / epub，或粘一个网页链接，她真的会读，聊到相关话题会自然提起</p>
-
+  <BaseDrawer
+    :open="props.show"
+    :title="`${props.personaName || '助手'}的书架`"
+    subtitle="投喂 pdf / txt / md / epub，或粘一个网页链接，她真的会读，聊到相关话题会自然提起"
+    :width="480"
+    @close="emit('close')"
+  >
+    <div class="panel-tab kb-shelf">
       <div
         class="dropzone"
         :class="{ over: dragOver, busy: uploading }"
@@ -244,36 +242,6 @@ watch(() => props.show, (show) => { if (show) void load() })
           </div>
         </div>
       </div>
-    </section>
-  </div>
+    </div>
+  </BaseDrawer>
 </template>
-
-<style scoped>
-.kb-mask { position: fixed; inset: 0; z-index: 1200; display: flex; justify-content: flex-end; background: color-mix(in srgb, var(--surface-canvas) 78%, transparent); backdrop-filter: blur(5px); }
-.kb-panel { width: min(480px, 94vw); height: 100%; padding: 26px 24px; overflow: hidden; display: flex; flex-direction: column; color: var(--text); background: linear-gradient(155deg, var(--bg-card), var(--bg-main)); border-left: 1px solid var(--border); box-shadow: var(--shadow-glass-lg); }
-header { display: flex; align-items: flex-start; justify-content: space-between; }
-.eyebrow { color: var(--accent); font-size: 10px; letter-spacing: .19em; }
-h2 { margin: 5px 0 8px; font-size: 24px; font-weight: 600; }
-.close { border: 0; color: var(--text-muted); background: transparent; font-size: 28px; cursor: pointer; }
-.hint { margin: 0 0 14px; color: var(--text-muted); font-size: 12px; }
-.url-import { display: flex; gap: 8px; margin: 8px 0; }
-.url-import input { flex: 1; min-width: 0; background: transparent; border: 1px solid var(--border); border-radius: var(--radius-md); color: var(--text); padding: 6px 10px; }
-.url-import button { padding: 6px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: transparent; color: var(--text); cursor: pointer; }
-.url-import button:disabled { opacity: .5; cursor: default; }
-.dropzone { display: flex; align-items: center; justify-content: center; min-height: 84px; border: 1.5px dashed var(--border); border-radius: 14px; color: var(--text-muted); font-size: 13px; cursor: pointer; transition: border-color .2s, background .2s; }
-.dropzone:hover, .dropzone.over { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
-.dropzone.busy { pointer-events: none; opacity: .7; }
-.notice { margin: 10px 0 0; color: var(--accent); font-size: 12px; }
-.error-text { margin: 10px 0 0; color: var(--status-danger); font-size: 12px; }
-.entries { margin-top: 16px; overflow-y: auto; padding-bottom: 40px; }
-.doc-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 14px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 14px; background: color-mix(in srgb, var(--bg-card) 88%, transparent); }
-.share-row { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 4px; border-top: 1px dashed var(--border); }
-.share-row .hint, .share-row .notice { flex-basis: 100%; margin: 0; }
-.doc-format { flex-shrink: 0; width: 40px; text-align: center; padding: 4px 0; border-radius: 8px; background: var(--bg-hover); color: var(--accent); font-size: 11px; text-transform: uppercase; }
-.doc-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.doc-meta strong { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.doc-meta .sub { font-size: 11px; color: var(--text-muted); }
-.delete { flex-shrink: 0; border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; color: var(--text-muted); background: transparent; font-size: 12px; cursor: pointer; }
-.delete:hover { color: var(--status-danger); border-color: var(--status-danger); }
-.empty { color: var(--text-muted); text-align: center; padding: 40px 0; }
-</style>
