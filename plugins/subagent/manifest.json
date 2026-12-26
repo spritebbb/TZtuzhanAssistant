@@ -1,0 +1,33 @@
+{
+  "name": "子代理协作",
+  "version": "2.0.0",
+  "entry": "plugin.py",
+  "author": "tuzhan",
+  "description": "agent_run（派发一个独立子任务给子代理）+ agent_fanout（并行派发多个子任务）：子代理有独立上下文，只返回任务结果；成本受全局并发 / 嵌套深度 / 任务 token 预算三道闸门约束",
+  "config_schema": {
+    "temperature": {
+      "type": "number",
+      "default": 0.3,
+      "min": 0,
+      "max": 1.5,
+      "step": 0.1,
+      "label": "子代理温度",
+      "description": "子代理执行的采样温度：分析/审查类任务建议低温，创意类可调高"
+    },
+    "max_tokens": {
+      "type": "number",
+      "default": 2048,
+      "min": 256,
+      "max": 8192,
+      "step": 256,
+      "label": "子代理单次最大输出 tokens"
+    },
+    "system_prompt": {
+      "type": "string",
+      "default": "你是一个任务执行子代理。你的任务是独立完成用户交给你的子任务，并输出完整、准确、可用的结果。只输出任务要求的内容本身，不要寒暄，不要添加与任务无关的说明。",
+      "max_length": 2000,
+      "label": "子代理系统提示词",
+      "description": "留空则回退到内置默认提示词（中性执行者，不混入拟人人格）"
+    }
+  }
+}

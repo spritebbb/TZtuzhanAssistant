@@ -321,6 +321,20 @@ _WATCH_INTERVAL = 2.0
 # mtime 未变直接用缓存，避免反复磁盘 IO
 _disabled_cache: tuple[float, set[str]] | None = None
 
+#: 改名插件映射：状态文件里的**旧名** → **现名**。
+#:
+#: 插件名是持久化状态（``data/plugins.json``）与能力面的对外标识。插件从单文件
+#: ``desktop_sensory_voice.py`` 收口成目录包 ``plugins/desktop_awareness/`` 之后，
+#: 老用户状态文件里留的还是旧名——不映射的话「他明明禁用过，升级后却自己开起来
+#: 了」，反过来手动启用过的也会失效。
+#:
+#: 只做**读时映射**（解析后改名，不回写文件）：写回会把用户没做过的事情记成事实，
+#: 且升级再降级时旧版本读不懂新名字。``DEFAULT_DISABLED_PLUGINS`` 分支不经过这里
+#: ——出厂默认清单里从来只有新名，没有历史包袱。
+_RENAMED_PLUGINS: dict[str, str] = {
+    "desktop_sensory_voice": "desktop_awareness",
+}
+
 
 def _load_disabled() -> set[str]:
     """读取持久化的禁用插件集合（带 mtime 缓存）。
@@ -328,6 +342,9 @@ def _load_disabled() -> set[str]:
     文件缺失（全新安装 / 从未改过插件开关）时返回 ``DEFAULT_DISABLED_PLUGINS``
     ——出厂默认禁用的插件（见上方常量）；文件损坏时返回空集（宁可多加载，
     也不要因为一个坏 JSON 把所有插件锁死，用户还能在管理面板里改回来）。
+
+    读出来的名字按 :data:`_RENAMED_PLUGINS` 归一（旧名 → 现名），否则改过名的
+    插件会绕开禁用记录。
     """
     global _disabled_cache
     try:
@@ -343,7 +360,9 @@ def _load_disabled() -> set[str]:
         return cached[1]
     try:
         data = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
-        disabled = {str(n) for n in data.get("disabled", [])} if isinstance(data, dict) else set()
+        disabled = ({_RENAMED_PLUGINS.get(str(n), str(n))
+                     for n in data.get("disabled", [])}
+                    if isinstance(data, dict) else set())
     except FileNotFoundError:
         # stat 与 read 之间被删掉：按「全新安装」处理，与上面的默认禁用语义一致
         return set(DEFAULT_DISABLED_PLUGINS)
@@ -682,7 +701,9 @@ def plugin_states() -> dict[str, dict]:
 # ---- 界面能力面（Phase 1 Slice 1.4） ----
 
 def _meta_capabilities(meta: dict) -> list[str]:
-    """从一份 PLUGIN_META 里取 ``ui_capabilities``，规整成去重排序的 str 列表。
+    """从一份 PLUGIN_META（或 manifest.json）里取 ``ui_capabilities``，规整成去重排序的 str 列表。
+
+    例：``{"ui_capabilities": ["desktop_awareness"]}`` → ``["desktop_awareness"]``。
 
     写坏的值（字符串、None、含非字符串元素）一律**丢弃而不是抛错**：一个插件的
     META 写错不该让整个能力面查询失败（那会把「前端少一个面板」升级成 500）。
@@ -886,7 +907,7 @@ def is_plugin_enabled(name: str) -> bool:
 def ui_capabilities() -> list[str]:
     """当前点亮的界面能力清单（去重 + 排序），来源是已加载且未禁用插件的 META。
 
-    META 约定：``PLUGIN_META["ui_capabilities"] = ["desktop_sensory_voice", ...]``。
+    META 约定：``PLUGIN_META["ui_capabilities"] = ["desktop_awareness", ...]``。
     每次调用都现算（插件启停后立刻反映），O(插件数 × 能力数)，无需缓存。
     """
     caps: set[str] = set()

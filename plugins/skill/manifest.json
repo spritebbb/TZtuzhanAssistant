@@ -1,0 +1,24 @@
+{
+  "name": "技能检索与加载",
+  "version": "2.0.0",
+  "entry": "plugin.py",
+  "author": "tuzhan",
+  "description": "skill_search（按关键词检索 skills/ 技能目录）+ skill_load（按名称加载技能全文，注入当前对话作为执行指导）",
+  "config_schema": {
+    "max_results": {
+      "type": "number",
+      "default": 20,
+      "min": 5,
+      "max": 100,
+      "step": 5,
+      "label": "检索最多返回条数",
+      "description": "matched 与「无匹配时列出全部」两个分支共用；超出时末尾标注总数"
+    },
+    "fallback_list_all": {
+      "type": "boolean",
+      "default": true,
+      "label": "无匹配时列出全部技能",
+      "description": "关闭后无匹配直接回「未找到与查询匹配的技能」，不再列全部（省 token）"
+    }
+  }
+}

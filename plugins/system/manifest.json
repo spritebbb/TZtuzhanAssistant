@@ -1,0 +1,59 @@
+{
+  "name": "本机系统操控",
+  "version": "2.0.0",
+  "entry": "plugin.py",
+  "author": "tuzhan",
+  "description": "system_info / 进程 / 窗口 / 截图 / 剪贴板 / 打开应用（高权限步骤需确认）；出厂默认禁用，可在插件管理里按需启用并逐项收紧",
+  "config_schema": {
+    "allow_kill_process": {
+      "type": "boolean",
+      "default": true,
+      "label": "允许结束进程",
+      "description": "关闭后 kill_process 仍注册，但调用时直接返回「该能力已在插件配置中关闭」"
+    },
+    "allow_open_app": {
+      "type": "boolean",
+      "default": true,
+      "label": "允许打开应用/文件",
+      "description": "关闭后 open_app 仍注册，但调用时直接拒绝（不起任何子进程）"
+    },
+    "allow_browser_open": {
+      "type": "boolean",
+      "default": true,
+      "label": "允许打开浏览器 URL",
+      "description": "关闭后 browser_open 仍注册，但调用时直接拒绝"
+    },
+    "allow_file_url": {
+      "type": "boolean",
+      "default": false,
+      "label": "browser_open 允许 file:// 本地路径",
+      "description": "默认关闭：file:// 能把本地任意文件交给浏览器解释，只在确实需要时开启"
+    },
+    "process_list_limit": {
+      "type": "number",
+      "default": 50,
+      "min": 10,
+      "max": 500,
+      "step": 10,
+      "label": "进程列表最大条数",
+      "description": "超出时末尾标注「共 N 个，仅显示前 M」"
+    },
+    "window_list_limit": {
+      "type": "number",
+      "default": 30,
+      "min": 10,
+      "max": 200,
+      "step": 10,
+      "label": "窗口列表最大条数"
+    },
+    "command_timeout": {
+      "type": "number",
+      "default": 10,
+      "min": 3,
+      "max": 60,
+      "step": 1,
+      "label": "子进程超时(秒)",
+      "description": "读取类子进程（tasklist / PowerShell / taskkill）的超时上限；cmd /c start 另取 min(5, 本值)"
+    }
+  }
+}

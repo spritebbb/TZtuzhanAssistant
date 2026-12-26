@@ -28,7 +28,8 @@ from backend.core import llm  # noqa: E402
 from backend.core.config import config  # noqa: E402
 from backend.tools.base import ToolRegistry  # noqa: E402
 from backend.tools.tool_loop import _run_native  # noqa: E402
-from plugins import subagent  # noqa: E402
+# 目录包化（Part 1）：subagent 从单文件收口成 plugins/subagent/，入口是 plugin.py
+from plugins.subagent import plugin as subagent  # noqa: E402
 
 
 def test_usage_meter_accumulates_and_resets() -> None:

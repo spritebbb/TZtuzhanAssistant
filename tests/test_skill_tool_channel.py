@@ -16,9 +16,12 @@ from backend.plugins import loader
 from backend.skills import Skill, load_catalog, match_skills, skills_reference_tools
 from backend.tools.builtin.register_all import register_all
 
-# 装载真实插件，让 agent_run / agent_fanout 进注册表（与 app startup 同路径）
+# 装载真实插件，让 agent_run / agent_fanout 进注册表（与 app startup 同路径）。
+# Part 1 收口后 subagent 是目录包（plugins/subagent/plugin.py），故按名字解析来源，
+# 不再硬编码 "<name>.py" 路径。
 register_all()
-if loader.load_plugin(loader.PLUGINS_DIR / "subagent.py") is None:
+_subagent_src = loader.resolve_plugin_source("subagent")
+if _subagent_src is None or loader.load_plugin(_subagent_src) is None:
     raise RuntimeError(f"subagent 插件加载失败: {loader.plugin_states().get('subagent')}")
 
 SKILLS = load_catalog()

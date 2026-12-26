@@ -1,0 +1,13 @@
+{
+  "name": "桌面感知",
+  "version": "2.0.0",
+  "entry": "plugin.py",
+  "author": "tuzhan",
+  "description": "桌面/前台应用感知的界面入口（可选能力面）：只登记一条只读状态路由，真正的探测仍走 backend 既有 desktop 模块",
+  "enabled_by_default": true,
+  "ui_capabilities": [
+    "desktop_awareness",
+    "desktop_sensory_voice"
+  ],
+  "config_schema": {}
+}

@@ -252,13 +252,51 @@ def test_default_disabled_is_system_only(isolated_data_dir) -> None:
         assert loader.plugin_states().get(gone) is None, f"{gone} 不该有插件状态"
 
     # 保留的插件照常加载，能力面只剩桌面感知这一组
-    assert "desktop_sensory_voice" in loaded, loader.plugin_states().get("desktop_sensory_voice")
-    assert loader.is_plugin_enabled("desktop_sensory_voice")
-    assert loader.has_capability("desktop_sensory_voice") is True
+    # （Part 1 收口：插件名 desktop_sensory_voice → desktop_awareness，
+    #  旧名保留为能力面兼容别名，见 loader._RENAMED_PLUGINS）
+    assert "desktop_awareness" in loaded, loader.plugin_states().get("desktop_awareness")
+    assert loader.is_plugin_enabled("desktop_awareness")
+    assert loader.has_capability("desktop_sensory_voice") is True, "旧能力 id 应继续点亮（别名）"
+    assert loader.has_capability("desktop_awareness") is True
     assert loader.has_capability("tavern") is False
     assert loader.has_capability("news_digest") is False
     assert loader.has_capability("") is False and loader.has_capability(None) is False
     print("[OK] 出厂默认禁用只剩 system；被删插件无状态、无能力")
+
+
+def test_renamed_plugin_disable_state_is_mapped(isolated_data_dir) -> None:
+    """状态文件里的旧名 desktop_sensory_voice → 现名 desktop_awareness（读时映射）。
+
+    插件名是持久化状态（``data/plugins.json``）：老用户文件里写的还是旧名。
+    读时把旧名归一成新名，才能保证「他禁用过」这条事实升级后仍然生效；同时
+    **不回写文件**——写回等于替用户伪造一条他没做过的记录。
+    """
+    _reset_loader_state()
+    loader.unload_plugin("desktop_awareness")
+    loader._PLUGIN_STATE.pop("desktop_awareness", None)
+
+    loader._STATE_FILE.write_text(
+        json.dumps({"disabled": ["desktop_sensory_voice"]}, ensure_ascii=False),
+        encoding="utf-8")
+    loader._disabled_cache = None
+
+    assert loader._load_disabled() == {"desktop_awareness"}, loader._load_disabled()
+
+    loaded = loader.load_all_plugins()
+    assert "desktop_awareness" not in loaded, \
+        f"旧名禁用记录应映射到新名，插件不该被加载: {loaded}"
+    st = loader.plugin_states()["desktop_awareness"]
+    assert st["disabled"] and not st["loaded"], st
+    assert loader.has_capability("desktop_awareness") is False, "被禁用的插件不该点亮能力面"
+    assert loader.has_capability("desktop_sensory_voice") is False, "别名同样不该点亮"
+
+    # 不回写：文件里仍是用户当初写下的旧名
+    saved = json.loads(loader._STATE_FILE.read_text(encoding="utf-8"))
+    assert saved["disabled"] == ["desktop_sensory_voice"], saved
+
+    # 收尾：恢复启用（写的是本用例 tmp_path 里的状态文件）
+    assert loader.enable_plugin("desktop_awareness")
+    print("[OK] 改名插件：状态文件旧名 desktop_sensory_voice 映射为 desktop_awareness")
 
 
 def test_schedule_contract_without_running_loop(tmp_path, isolated_data_dir) -> None:
@@ -308,7 +346,7 @@ def test_api_exposes_ui_capabilities_dynamically(isolated_data_dir) -> None:
 
     _reset_loader_state()
     loaded = loader.load_all_plugins()
-    assert "desktop_sensory_voice" in loaded, f"desktop_sensory_voice 应加载: {loaded}"
+    assert "desktop_awareness" in loaded, f"desktop_awareness 应加载: {loaded}"
 
     app = FastAPI()
     app.include_router(meta_api.router)
@@ -327,7 +365,8 @@ def test_api_exposes_ui_capabilities_dynamically(isolated_data_dir) -> None:
         data = client.get("/api/plugins").json()
         assert data["ui_capabilities"] == caps, "两个端点的能力清单必须同源"
         per_plugin = {p["name"]: p["ui_capabilities"] for p in data["plugins"]}
-        assert per_plugin["desktop_sensory_voice"] == [
+        # Part 1 收口：插件名是 desktop_awareness，能力面同时保留旧 id（兼容别名）
+        assert per_plugin["desktop_awareness"] == [
             "desktop_awareness", "desktop_sensory_voice"]
 
         # 启用默认禁用的 system → 该插件（无界面能力）可查，清单不变

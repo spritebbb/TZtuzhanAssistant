@@ -1,28 +1,135 @@
 # -*- coding: utf-8 -*-
-"""工具插件：本机操控（系统信息、进程、窗口、截图、剪贴板、打开应用）。
+"""目录插件包：本机系统操控（``plugins/system/``）。
 
-全部 tools 使用 Windows 原生能力（tasklist/taskkill/PowerShell/Win32 API/PIL），
-不引入额外依赖。
+10 个工具，全部使用 Windows 原生能力（tasklist / taskkill / PowerShell / Win32
+API / PIL），不引入额外依赖：
+
+``system_info`` / ``list_process`` / ``kill_process`` / ``list_window`` /
+``activate_window`` / ``open_app`` / ``screenshot`` / ``clipboard_get`` /
+``clipboard_set`` / ``browser_open``。
+
+安全边界（与单文件版逐条一致，未改动）
+--------------------------------------
+- 危险命令黑名单：``open_app`` 的路径分支与应用名分支都先过 ``check_command``；
+- shell 元字符过滤：``cmd /c start`` 会把参数当命令行解释，故拒绝
+  ``& | < > ^ ; " % \\r \\n``（含 ``%`` 环境变量展开与换行续写）；
+- 带空格路径经 ``Start-Process -FilePath '字面量'``（不经 cmd /c 解释）；
+- ``kill_process(name=...)`` 的进程名先过 ``check_command`` 再拒元字符。
+
+manifest 提供的 ``config_schema``（7 项，实时读）
+------------------------------------------------
+- ``allow_kill_process`` / ``allow_open_app`` / ``allow_browser_open``：能力闸门。
+  **关闭时工具仍然注册**，只是调用时返回 ``（该能力已在插件配置中关闭）``——
+  注册表是"有哪些能力"的静态面，闸门是"现在准不准用"的动态面，混在一起会让
+  模型看到"工具消失"而不是"被配置关了"，排查成本高得多；
+- ``allow_file_url``：``browser_open`` 是否允许 ``file://``（默认关：它能把本地
+  任意文件交给浏览器解释）；
+- ``process_list_limit`` / ``window_list_limit``：列表条数上限；
+- ``command_timeout``：读取类子进程超时（``cmd /c start`` 另取 ``min(5, 本值)``，
+  启动器本身不该等满超时）。
+
+两处与单文件版的实质差异（都是修 Bug）
+------------------------------------
+1. **截图落点**：旧实现用 ``Path(__file__).resolve().parents[2] / "data" /
+   "screenshots"`` —— 那是"猜项目根的 data/"，在目录包形态下（``parents`` 多了一
+   层）会指到 ``plugins/data/screenshots``，而 ``/api/images/screenshots/{name}``
+   读的是 ``config.data_dir / "screenshots"``。现统一走 ``config.data_dir``；
+2. 旧实现把条数上限（50/30）与子进程超时（10s/5s）写成字面量，现由配置实时决定。
 """
 from __future__ import annotations
-
-PLUGIN_META = {
-    "name": "本机操控",
-    "version": "1.0.0",
-    "description": "system_info / 进程 / 窗口 / 截图 / 剪贴板 / 打开应用（每步确认）",
-    "author": "tuzhan",
-}
 
 import asyncio
 import os
 import platform
-import subprocess
 import tempfile
 import time
 from pathlib import Path
 
+from backend.core.config import config
 from backend.tools.base import ToolRegistry, tool_failure
 from backend.tools.safety import check_command
+
+#: 注入的插件上下文（配置闸门用；None = 只有内置默认值可用）。
+_ctx = None
+
+# ---- 配置默认值与上下界（与 manifest.json 一一对应） ----
+
+_DEFAULT_ALLOW_KILL = True
+_DEFAULT_ALLOW_OPEN_APP = True
+_DEFAULT_ALLOW_BROWSER_OPEN = True
+_DEFAULT_ALLOW_FILE_URL = False
+_DEFAULT_PROCESS_LIST_LIMIT = 50
+_PROCESS_LIST_LIMIT_MIN = 10
+_PROCESS_LIST_LIMIT_MAX = 500
+_DEFAULT_WINDOW_LIST_LIMIT = 30
+_WINDOW_LIST_LIMIT_MIN = 10
+_WINDOW_LIST_LIMIT_MAX = 200
+_DEFAULT_COMMAND_TIMEOUT = 10
+_COMMAND_TIMEOUT_MIN = 3
+_COMMAND_TIMEOUT_MAX = 60
+
+#: 能力被配置关闭时的统一文案（模型能一眼看出"不是工具坏了，是被关了"）。
+_GATE_CLOSED = "（该能力已在插件配置中关闭）"
+
+
+def _cfg(key: str, default):
+    """实时读一个插件配置项；无 ctx / 任何异常都回退 default。"""
+    ctx = _ctx
+    if ctx is None:
+        return default
+    try:
+        return ctx.config.get(key, default)
+    except Exception:  # noqa: BLE001 - 配置面不可用不许拖垮工具
+        return default
+
+
+def _bool_cfg(key: str, default: bool) -> bool:
+    value = _cfg(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def _int_cfg(key: str, default: int, low: int, high: int) -> int:
+    """读整数配置；类型不对回退默认，越界夹到声明上下界（保留用户意图）。"""
+    raw = _cfg(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return default
+    try:
+        value = int(float(raw))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(low, min(high, value))
+
+
+def _allow_kill() -> bool:
+    return _bool_cfg("allow_kill_process", _DEFAULT_ALLOW_KILL)
+
+
+def _allow_open_app() -> bool:
+    return _bool_cfg("allow_open_app", _DEFAULT_ALLOW_OPEN_APP)
+
+
+def _allow_browser_open() -> bool:
+    return _bool_cfg("allow_browser_open", _DEFAULT_ALLOW_BROWSER_OPEN)
+
+
+def _allow_file_url() -> bool:
+    return _bool_cfg("allow_file_url", _DEFAULT_ALLOW_FILE_URL)
+
+
+def _process_list_limit() -> int:
+    return _int_cfg("process_list_limit", _DEFAULT_PROCESS_LIST_LIMIT,
+                    _PROCESS_LIST_LIMIT_MIN, _PROCESS_LIST_LIMIT_MAX)
+
+
+def _window_list_limit() -> int:
+    return _int_cfg("window_list_limit", _DEFAULT_WINDOW_LIST_LIMIT,
+                    _WINDOW_LIST_LIMIT_MIN, _WINDOW_LIST_LIMIT_MAX)
+
+
+def _command_timeout() -> int:
+    return _int_cfg("command_timeout", _DEFAULT_COMMAND_TIMEOUT,
+                    _COMMAND_TIMEOUT_MIN, _COMMAND_TIMEOUT_MAX)
+
 
 # ---- 工具实现 ----
 
@@ -50,7 +157,7 @@ async def _system_info() -> str:
             "Write-Output (('{0}|{1}' -f $os.TotalVisibleMemorySize, $os.FreePhysicalMemory).Replace(',', ''))",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=_command_timeout())
         txt = (out.decode("utf-8", errors="replace") if out else "").strip()
         if txt:
             parts = txt.strip().split("|")
@@ -99,7 +206,7 @@ async def _list_process(filter: str = "") -> str:
             "tasklist", "/FO", "CSV", "/NH",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=_command_timeout())
         txt = out.decode("utf-8", errors="replace") if out else ""
         if not txt:
             return tool_failure("（无法获取进程列表）")
@@ -117,13 +224,20 @@ async def _list_process(filter: str = "") -> str:
                 lines.append(f"{name} (PID:{pid}) {mem}")
         if not lines:
             return f"（未找到匹配\"{filter}\"的进程）"
-        return "\n".join(lines[:50]) + (f"\n…（共 {len(lines)} 个，仅显示前 50）" if len(lines) > 50 else "")
+        limit = _process_list_limit()
+        return "\n".join(lines[:limit]) + (
+            f"\n…（共 {len(lines)} 个，仅显示前 {limit}）" if len(lines) > limit else "")
     except Exception as e:
         return tool_failure(f"（获取进程列表失败：{e}）")
 
 
 async def _kill_process(pid: int = 0, name: str = "") -> str:
     """结束进程（按 PID 或名称）。有安全限制，需确认。"""
+    if not pid and not name:
+        return tool_failure("（请指定 pid 或 name）")
+    # 闸门必须在**任何** spawn 之前：否则"配置关了"只是文案，进程照样被杀
+    if not _allow_kill():
+        return tool_failure(_GATE_CLOSED)
     if pid:
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -131,7 +245,7 @@ async def _kill_process(pid: int = 0, name: str = "") -> str:
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
             try:
-                await asyncio.wait_for(proc.wait(), timeout=10)
+                await asyncio.wait_for(proc.wait(), timeout=_command_timeout())
             except asyncio.TimeoutError:
                 proc.kill()
                 await proc.wait()
@@ -155,7 +269,7 @@ async def _kill_process(pid: int = 0, name: str = "") -> str:
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
             try:
-                await asyncio.wait_for(proc.wait(), timeout=10)
+                await asyncio.wait_for(proc.wait(), timeout=_command_timeout())
             except asyncio.TimeoutError:
                 proc.kill()
                 await proc.wait()
@@ -164,6 +278,8 @@ async def _kill_process(pid: int = 0, name: str = "") -> str:
             return tool_failure(f"（未找到进程：{name}）")
         except Exception as e:
             return tool_failure(f"（结束进程失败：{e}）")
+    # 兜底：pid / name 两个分支已覆盖全部入参（空入参在上面就被拦了），
+    # 这里给一句话而不是 None——工具返回值必须是字符串。
     return tool_failure("（请指定 pid 或 name）")
 
 
@@ -184,7 +300,9 @@ async def _list_window() -> str:
         win32gui.EnumWindows(_enum, None)
         if not windows:
             return "（未找到可见窗口）"
-        return "\n".join(windows[:30]) + (f"\n…（共 {len(windows)} 个，仅显示前 30）" if len(windows) > 30 else "")
+        limit = _window_list_limit()
+        return "\n".join(windows[:limit]) + (
+            f"\n…（共 {len(windows)} 个，仅显示前 {limit}）" if len(windows) > limit else "")
     except Exception as e:
         return tool_failure(f"（获取窗口列表失败：{e}）")
 
@@ -216,6 +334,9 @@ async def _open_app(command: str = "") -> str:
     """打开应用/文件（通过 shell 启动，如 notepad, calc, explorer, 或路径）。"""
     if not command:
         return tool_failure("（缺少要打开的应用）")
+    # 闸门先于任何 spawn（见 _kill_process 的同款理由）
+    if not _allow_open_app():
+        return tool_failure(_GATE_CLOSED)
 
     # 与 run_command 同一套危险命令黑名单（路径分支与应用名分支都要过）
     ok, err = check_command(command)
@@ -244,7 +365,7 @@ async def _open_app(command: str = "") -> str:
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            await asyncio.wait_for(proc.wait(), timeout=10)
+            await asyncio.wait_for(proc.wait(), timeout=_command_timeout())
             if proc.returncode == 0:
                 return f"✓ 已启动：{command}"
             return tool_failure(f"（启动失败，返回码 {proc.returncode}）")
@@ -262,7 +383,8 @@ async def _open_app(command: str = "") -> str:
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        await asyncio.wait_for(proc.wait(), timeout=5)
+        # 启动器只是把命令丢给桌面 shell，等满整个超时没意义：取 min(5, 超时)
+        await asyncio.wait_for(proc.wait(), timeout=min(5, _command_timeout()))
         if proc.returncode == 0:
             return f"✓ 已启动：{command}"
         return tool_failure(f"（启动失败，返回码 {proc.returncode}）")
@@ -271,11 +393,13 @@ async def _open_app(command: str = "") -> str:
 
 
 async def _screenshot() -> str:
-    """截取屏幕并保存到 data/screenshots/，返回文件名。"""
+    """截取屏幕并保存到 ``config.data_dir/screenshots/``，返回相对路径。"""
     try:
         from PIL import ImageGrab
         img = ImageGrab.grab()
-        screenshots_dir = Path(__file__).resolve().parents[2] / "data" / "screenshots"
+        # 落点必须与 /api/images/screenshots/{name} 的读取根一致，即数据目录；
+        # 不能用"猜项目根的 data/"（目录包形态下会指到 plugins/data/screenshots）。
+        screenshots_dir = Path(config.data_dir) / "screenshots"
         screenshots_dir.mkdir(parents=True, exist_ok=True)
         name = f"screen_{int(time.time())}.png"
         path = screenshots_dir / name
@@ -294,7 +418,7 @@ async def _clipboard_get() -> str:
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
         try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=_command_timeout())
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
@@ -323,7 +447,7 @@ async def _clipboard_set(text: str = "") -> str:
                 "powershell", "-Command", f"Get-Content '{safe_path}' -Encoding UTF8 | Set-Clipboard",
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
-            await asyncio.wait_for(proc.wait(), timeout=10)
+            await asyncio.wait_for(proc.wait(), timeout=_command_timeout())
             return f"✓ 已写入剪贴板（{len(text)} 字符）"
         finally:
             tmp.unlink(missing_ok=True)
@@ -335,8 +459,15 @@ async def _browser_open(url: str = "") -> str:
     """在默认浏览器中打开 URL。"""
     if not url:
         return tool_failure("（缺少 URL）")
+    if not _allow_browser_open():
+        return tool_failure(_GATE_CLOSED)
     if not url.startswith(("http://", "https://", "file://")):
         url = "https://" + url
+    if url.startswith("file://") and not _allow_file_url():
+        return tool_failure(
+            "（browser_open 默认禁止打开 file:// 本地路径；"
+            "如确需，请在插件配置里开启 allow_file_url）"
+        )
     try:
         import webbrowser
         webbrowser.open(url)
@@ -348,6 +479,13 @@ async def _browser_open(url: str = "") -> str:
 # ---- 注册 ----
 
 def register(ctx=None) -> None:
+    """注册 system 插件的 10 个工具（``owner="system"``）并记下 ctx（配置闸门用）。
+
+    ``category`` / ``danger_level`` / ``needs_confirm`` 与单文件版**逐条一致**：
+    这是安全元数据，插件化只是换了承载形式，不该顺手调整确认策略。
+    """
+    global _ctx
+    _ctx = ctx
     specs = [
         ("system_info", "获取系统基本信息（OS、CPU、内存、磁盘、开机时间）",
          _system_info, {}, "read", "info", False),
@@ -389,6 +527,7 @@ def register(ctx=None) -> None:
         ToolRegistry.register_func(
             name=name, description=desc, func=func,
             owner="system",
-            input_schema={"type": "object", "properties": props, "required": list(props.keys())},
+            input_schema={"type": "object", "properties": props,
+                          "required": list(props.keys())},
             category=cat, danger_level=danger, needs_confirm=confirm,
         )

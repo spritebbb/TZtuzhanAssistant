@@ -4,10 +4,15 @@
 v2 迁移后：memory 保留内置（记忆系统），其余工具模块均在 plugins/ 目录，由插件
 系统加载（与后端 startup 行为一致）。
 
-目录包化（dsh 范式）：``plugins/workspace/`` 收编了原 file_ops / file_edit /
-file_search / code_exec 四个单文件插件（7 个工具，``run_command`` + ``run_python``
-合并成 ``run``）；``plugins/todo/`` 收编了原 ``plugins/todo.py`` 的六个 todo_*
-工具（只剩 ``todo_write`` + ``todo_read`` 两个）。
+目录包化（dsh 范式）：**全部为目录包**，``plugins/`` 根下不再有任何 ``*.py``
+单文件插件——
+- ``plugins/workspace/`` 收编了原 file_ops / file_edit / file_search / code_exec
+  四个单文件插件（7 个工具，``run_command`` + ``run_python`` 合并成 ``run``）；
+- ``plugins/todo/`` 收编了原 ``plugins/todo.py`` 的六个 todo_* 工具
+  （只剩 ``todo_write`` + ``todo_read`` 两个）；
+- ``plugins/subagent/`` / ``plugins/skill/`` / ``plugins/system/`` 收编了同名单文件
+  （Part 1 收口），``plugins/desktop_sensory_voice.py`` 改名为
+  ``plugins/desktop_awareness/``（旧 id 留作能力面兼容别名）。
 
 Phase 0 Slice 0.3：system 插件出厂默认禁用，本文件仍按「全量工具」口径校验，
 因此走 ``tests._helpers.load_all_tools()``——它会先 enable_plugin(DEFAULT_DISABLED_PLUGINS)
@@ -22,7 +27,8 @@ from backend.plugins import loader
 from backend.tools.base import ToolRegistry
 
 # 插件名 → 该插件应注册的工具
-# 三个目录包：web_search / workspace / todo；四个单文件：subagent / skill / system。
+# 全部为目录包（web_search / workspace / todo / subagent / skill / system）；
+# desktop_awareness 只声明界面能力面，不注册工具。
 EXPECTED = {
     "web_search": {"web_search", "web_fetch"},
     "workspace": {"read_file", "write_file", "edit", "list_dir", "glob", "grep", "run"},
@@ -68,20 +74,38 @@ async def main():
 
     # 4) 插件状态带元信息（目录包的 meta 来自 manifest.json）
     states = loader.plugin_states()
+    # Part 1 收口：subagent / skill / system / desktop_awareness 也已是目录包
+    for pname in ("subagent", "skill", "system", "desktop_awareness"):
+        assert states[pname]["kind"] == "package", states[pname]
     assert states["workspace"]["kind"] == "package", states["workspace"]
     assert states["workspace"]["display_name"] == "工作区工程与执行", states["workspace"]
     assert states["workspace"]["version"] == "2.0.0", states["workspace"]
     assert states["todo"]["kind"] == "package", states["todo"]
     assert states["todo"]["display_name"] == "任务规划 (TODO)", states["todo"]
-    assert states["system"]["version"] == "1.0.0"
+    assert states["system"]["version"] == "2.0.0", states["system"]
     assert states["workspace"]["loaded"] and not states["workspace"]["disabled"]
     assert states["todo"]["loaded"] and not states["todo"]["disabled"]
-    # 自描述配置：两个新插件都必须暴露可配置项（管理面板据此渲染表单）
+    # 自描述配置：每个收口后的插件都必须暴露可配置项（管理面板据此渲染表单）
     assert len(states["workspace"]["config_schema"]) == 6, states["workspace"]["config_schema"]
     assert len(states["todo"]["config_schema"]) == 3, states["todo"]["config_schema"]
+    assert len(states["subagent"]["config_schema"]) == 3, states["subagent"]["config_schema"]
+    assert len(states["skill"]["config_schema"]) == 2, states["skill"]["config_schema"]
+    assert len(states["system"]["config_schema"]) == 7, states["system"]["config_schema"]
     print("[OK] 插件元信息/状态/配置声明正确（管理面板可直接展示）")
 
-    # 5) 工具总数下限：目录包化后实测 27（memory 内置 + 6 个插件），
+    # 5) 改名收口：desktop_sensory_voice 作为独立插件已不存在（只剩能力面别名）
+    assert loader.plugin_states().get("desktop_sensory_voice") is None, \
+        "desktop_sensory_voice 已改名 desktop_awareness，不该再有独立插件状态"
+    assert loader.has_capability("desktop_sensory_voice"), "旧能力 id 应作为兼容别名继续点亮"
+    assert loader.has_capability("desktop_awareness"), "新能力 id 应已点亮"
+    print("[OK] desktop_sensory_voice 仅剩能力面兼容别名，无独立插件状态")
+
+    # 6) 物理收口：plugins/ 根下不得再有任何 *.py 单文件插件
+    strays = list(loader.PLUGINS_DIR.glob("*.py"))
+    assert strays == [], f"plugins/ 根下不该再有单文件插件: {[p.name for p in strays]}"
+    print("[OK] plugins/ 根下单文件插件为空（全部为目录包）")
+
+    # 7) 工具总数下限：目录包化后实测 27（memory 内置 + 6 个插件），
     # 下限按实测值往下留一格——低于它就是「某个插件整片没装载上」。
     total = len(registry)
     assert total >= 26, f"工具总数应≥26: {total}"
