@@ -108,7 +108,7 @@ function emptyForm(): SettingsForm {
   return {
     llm_base_url: '', llm_model: '', llm_temperature: '0.8', llm_max_tokens: '500',
     llm_price_input_per_mtok: '2', llm_price_output_per_mtok: '8', llm_api_key: '',
-    search_enabled: true, search_engine: 'bing', search_api_key: '',
+    search_enabled: true, search_engine: 'deepseek', search_api_key: '',
     image_base_url: '', image_model: '', image_api_key: '',
     vision_base_url: '', vision_model: '', vision_api_key: '',
     mood_city: '', memory_semantic: true, desktop_awareness: false,
@@ -130,7 +130,7 @@ function formFromConfig(c: ConfigData): SettingsForm {
     llm_price_output_per_mtok: String(c.llm_price_output_per_mtok ?? 8),
     llm_api_key: '',
     search_enabled: c.search_enabled !== false,
-    search_engine: c.search_engine || 'bing',
+    search_engine: c.search_engine || 'deepseek',
     search_api_key: '',
     image_base_url: c.image_base_url || '',
     image_model: c.image_model || '',

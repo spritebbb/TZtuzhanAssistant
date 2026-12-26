@@ -3,8 +3,9 @@
 
 v2 起工具分两层：
 - 内置（builtin）：仅 memory（记忆系统，用户要求保留内置）；
-- 插件（plugins/*.py）：web_search/web_fetch/file_ops/file_search/file_edit/
-  todo/subagent/skill/code_exec/system/currency 等，由插件系统加载。
+- 插件（plugins/）：web_search + web_fetch（同一个目录包 plugins/web_search/）/
+  file_ops/file_search/file_edit/todo/subagent/skill/code_exec/system 等，
+  由插件系统加载。
 
 `load_all_tools()` = register_all() + 启用出厂默认禁用的插件 + load_all_plugins()。
 与 app startup 的唯一差异就是这一句「启用默认禁用插件」：Phase 0 Slice 0.3 起

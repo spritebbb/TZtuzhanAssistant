@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from ..core.config import config
 from ..core.effect_ledger import effect_stats
 from ..core.persona_profiles import active_profile, active_user_id
+from ..core.search import is_search_configured
 from ..plugins.loader import ui_capabilities
 from ..tools.base import ToolRegistry
 from ._schemas import MetaResponse, PresenceResponse
@@ -38,9 +39,10 @@ def _negative_mood(user_id: str) -> dict:
 
 
 def _tool_status() -> dict:    return {
-        # 搜索并不依赖付费 key：开启后可直接走 Bing/DDG，SEARCH_API_KEY
-        # 只是在可用时把博查放到首选。状态灯应表达“能力已开启”，而不是“有 key”。
-        "search": bool(config.search_enabled),
+        # 搜索只剩 DeepSeek 官方通道：开关打开还不够，必须有 key（环境变量或
+        # 「扩展 → 联网搜索与网页抓取」插件配置）。状态灯要表达「真的能用」，
+        # 不能像多引擎时代那样「开关开=绿」——那会让用户点了搜索才发现没 key。
+        "search": bool(config.search_enabled and is_search_configured()),
         "weather": bool(config.mood_city),
         "image": bool(config.image_api_key),
         "vision": bool(config.vision_api_key or config.image_api_key),

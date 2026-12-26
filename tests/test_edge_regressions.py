@@ -126,14 +126,40 @@ def suite_pipeline_user_lock_type_hints_resolve():
 
 
 def suite_meta_search_status_matches_real_fallback(monkeypatch):
-    """没有博查 key 时仍可走 Bing/DDG，能力面板不能错误显示为关闭。"""
-    from backend.api import meta
+    """搜索状态灯 = 开关打开 **且** 真的配好了 DeepSeek key（缺一不可）。
 
+    多引擎时代「开关开=绿」是对的（Bing/DDG 免 key）。现在只剩 DeepSeek 官方
+    通道：开关打开但没配 key 时搜索一定失败，状态灯还亮着就是骗用户「点了就有」。
+    """
+    from backend.api import meta
+    from backend.core import search as core_search
+
+    # 两个因子都用 patch 验证组合语义（patch 在 meta 的名字空间上——它
+    # `from ..core.search import is_search_configured` 是早绑定的）
+    with monkeypatch.context() as m:
+        m.setattr(meta.config, "search_enabled", True)
+        m.setattr(meta, "is_search_configured", lambda: True)
+        assert meta._tool_status()["search"] is True
+
+        # 缺 key：即使开关打开也必须是 False（能力没配好）
+        m.setattr(meta, "is_search_configured", lambda: False)
+        assert meta._tool_status()["search"] is False
+
+        # 开关关掉：无论有没有 key 都是 False
+        m.setattr(meta, "is_search_configured", lambda: True)
+        m.setattr(meta.config, "search_enabled", False)
+        assert meta._tool_status()["search"] is False
+
+    # 真实判定（不 patch 中间层）：插件配置里填了 api_key 才算配好
     monkeypatch.setattr(meta.config, "search_enabled", True)
-    monkeypatch.setattr(meta.config, "search_api_key", "")
-    assert meta._tool_status()["search"] is True
-    monkeypatch.setattr(meta.config, "search_enabled", False)
-    assert meta._tool_status()["search"] is False
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    core_search.clear_cache()
+    assert meta._tool_status()["search"] is False, "环境变量与插件配置都没有 key"
+
+    path = Path(meta.config.data_dir) / "plugin_configs.json"
+    path.write_text('{"web_search": {"api_key": "sk-plugin-only-123456"}}', encoding="utf-8")
+    core_search.clear_cache()
+    assert meta._tool_status()["search"] is True, "插件配置里的 key 也要被认"
 
 
 def suite_persona_state_assets_have_real_alpha():

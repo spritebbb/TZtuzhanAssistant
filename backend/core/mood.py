@@ -31,7 +31,7 @@ from .mood_rules import (
     mood_levels as get_mood_levels,
     weather_base as get_weather_base,
 )
-from .search import web_search
+from .search import is_search_configured, web_search
 from .userdb import db, kv_get
 
 #: 关系张力在 kv_store 里的键（与 ``state._TENSION_KEY`` 同名）。mood **不能**
@@ -118,6 +118,12 @@ def _weather_cache_get(city: str, today: date) -> tuple[str, int] | None:
 
 def _weather_via_search(city: str) -> str | None:
     """用现成搜索查今日天气，返回天气描述（如「晴」）；失败返回 None。"""
+    # 未配搜索凭据时直接放弃：搜索只会返回空并把
+    # ``web_search_last_error`` 覆盖成「未配置 DEEPSEEK_API_KEY」，那个全局错误
+    # 会被 /api/meta 当成「最近一次搜索失败原因」展示，属于用天气查询污染用户
+    # 能看到的搜索状态。天气另有 wttr.in 兜底，这里不存在降级损失。
+    if not is_search_configured():
+        return None
     # 天气词分两类处理，避免子串误伤：
     # - 多字词（沙尘/多云）：直接子串匹配，本身语义明确。
     # - 单字词（晴/阴/雨/雪/雷/雾/霾/风）：单字太容易被固定复合词吞掉

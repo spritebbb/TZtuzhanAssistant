@@ -17,9 +17,10 @@ from backend.plugins import loader
 from backend.tools.base import ToolRegistry
 
 # 插件名 → 该插件应注册的工具
+# Slice：联网搜索与网页抓取已从两个单文件插件收编成一个目录包 plugins/web_search/，
+# web_fetch 与 web_search 同属该插件（owner 都是 "web_search"）。
 EXPECTED = {
-    "web_search": {"web_search"},
-    "web_fetch": {"web_fetch"},
+    "web_search": {"web_search", "web_fetch"},
     "file_ops": {"read_file", "write_file", "list_dir"},
     "file_search": {"glob", "grep"},
     "file_edit": {"edit"},

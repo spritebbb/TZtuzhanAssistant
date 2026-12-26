@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Callable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from . import search as _search
 from .search import normalize_query, web_search
 
 _TRACKING_KEYS = {"fbclid", "gclid", "ref", "ref_src", "source", "spm"}
@@ -109,12 +110,14 @@ def verify_search(
             "reason": f"search_error:{type(exc).__name__}", "evidence": [],
         }
     if not hits:
-        from .search import last_error
-
+        # 模块级 ``_search`` 引用（而不是函数内再次 import）：既保持
+        # ``patch("backend.core.search.last_error")`` 的补丁语义，也让模块级导入
+        # 就表达出「求证依赖搜索」这条真实依赖（函数内导入只是绕依赖）。
+        reason = _search.last_error() or "no_results"
         return {
-            "status": "failed" if last_error() else "insufficient",
+            "status": "failed" if reason != "no_results" else "insufficient",
             "query": normalized,
-            "reason": last_error() or "no_results",
+            "reason": reason,
             "evidence": [],
         }
 

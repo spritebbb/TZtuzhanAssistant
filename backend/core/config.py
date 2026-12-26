@@ -93,11 +93,21 @@ class Config:
         self.search_enabled: bool = os.getenv("SEARCH_ENABLED", "1") != "0"
         # NP-14 桌面感知：默认关闭；开启后她可感知前台应用类别（不看窗口内容）
         self.desktop_awareness: bool = os.getenv("DESKTOP_AWARENESS", "0") == "1"
-        self.search_engine: str = os.getenv("SEARCH_ENGINE", "bing").lower()
+        # 搜索引擎只剩 DeepSeek 官方搜索一条通道（Bing/DDG/博查/Tavily 已删除）。
+        # 该属性保留只为兼容 ConfigSnapshot 与旧前端字段，不参与任何分支。
+        self.search_engine: str = os.getenv("SEARCH_ENGINE", "deepseek").lower()
+        # 旧「博查 key」字段仅为 /api/config 的脱敏展示兼容而保留：搜索链路
+        # 已不再读取它（见 core/search.py 的参数解析顺序）。
         self.search_api_key: str = os.getenv("SEARCH_API_KEY", "").strip()
-        # P0-04 C2 双轨实测结论：博查负责中文查询（快、中文源），Tavily 负责
-        # 非中文查询（英文源强），互为回退；只配一个也能用（见 search._provider_order）。
-        self.tavily_api_key: str = os.getenv("TAVILY_API_KEY", "").strip()
+        # ---- DeepSeek 官方联网搜索（唯一搜索通道）----
+        # key：环境变量 DEEPSEEK_API_KEY，或「扩展 → 联网搜索与网页抓取」插件配置；
+        # 两处都没配时 web_search 直接返回明确错误，不发请求、不造假结果。
+        self.deepseek_api_key: str = os.getenv("DEEPSEEK_API_KEY", "").strip()
+        self.deepseek_search_base_url: str = os.getenv("DEEPSEEK_SEARCH_BASE_URL", "").strip()
+        self.deepseek_search_model: str = os.getenv("DEEPSEEK_SEARCH_MODEL", "").strip()
+        self.deepseek_search_timeout: int = max(
+            5, min(120, _env_int("DEEPSEEK_SEARCH_TIMEOUT", 20))
+        )
 
         # 记忆语义检索：用户疑似回忆（上次/之前/还记得…）时，先用 LLM 把问题
         # 扩展成多个检索词再查长期记忆，提升召回；关闭则退回 v1 关键词检索

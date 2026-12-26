@@ -1,0 +1,56 @@
+{
+  "name": "联网搜索与网页抓取",
+  "version": "2.0.0",
+  "entry": "plugin.py",
+  "author": "tuzhan",
+  "description": "web_search 走 DeepSeek 官方联网搜索，web_fetch 抓取网页正文（SSRF 防护 + 2MB 上限 + 逐跳复检重定向）",
+  "config_schema": {
+    "api_key": {
+      "type": "string",
+      "default": "",
+      "max_length": 256,
+      "label": "DeepSeek API Key",
+      "description": "留空则读环境变量 DEEPSEEK_API_KEY；两处都没配时搜索会明确报错，不会返回假结果"
+    },
+    "api_mode": {
+      "type": "select",
+      "default": "tools",
+      "label": "接口模式",
+      "description": "tools = /v1/tools/search（默认）；anthropic = /v1/messages + deepseek_web_search 工具",
+      "options": [
+        {"value": "tools", "label": "tools（/v1/tools/search）"},
+        {"value": "anthropic", "label": "anthropic（/v1/messages）"}
+      ]
+    },
+    "base_url": {
+      "type": "string",
+      "default": "https://api.deepseek.com",
+      "max_length": 300,
+      "label": "接口地址",
+      "description": "只允许 https 公网地址；含 /anthropic 时自动按 anthropic 模式解析"
+    },
+    "model": {
+      "type": "string",
+      "default": "deepseek-flash",
+      "max_length": 120,
+      "label": "模型（仅 anthropic 模式）",
+      "description": "anthropic 模式下消息体里的 model 字段"
+    },
+    "timeout": {
+      "type": "number",
+      "default": 20,
+      "min": 5,
+      "max": 120,
+      "step": 1,
+      "label": "搜索超时（秒）"
+    },
+    "fetch_timeout": {
+      "type": "number",
+      "default": 15,
+      "min": 5,
+      "max": 60,
+      "step": 1,
+      "label": "网页抓取超时（秒）"
+    }
+  }
+}

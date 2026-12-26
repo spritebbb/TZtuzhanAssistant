@@ -61,16 +61,14 @@ const s = props.state
     <div class="settings-row">
       <label>引擎</label>
       <select v-model="s.form.value.search_engine" aria-label="搜索引擎">
-        <option value="bing">Bing</option>
-        <option value="ddg">DuckDuckGo</option>
-        <option value="bocha">博查</option>
+        <option value="deepseek">DeepSeek 官方搜索</option>
       </select>
     </div>
-    <div class="settings-row">
-      <label>搜索 API Key</label>
-      <input v-model="s.form.value.search_api_key" type="password" aria-label="搜索 API Key"
-        :placeholder="s.config.value.search_api_key_masked || '留空保持当前'" autocomplete="off">
-    </div>
+    <p class="settings-hint">
+      搜索只走 DeepSeek 官方接口。密钥与接口模式（tools / anthropic）请在
+      「扩展 → 联网搜索与网页抓取」里配置，或写进 .env 的 DEEPSEEK_API_KEY；
+      两处都没配时她会明确说「没能联网核实」，不会编造结果。
+    </p>
 
     <h3 class="settings-group">图像生成</h3>
     <div class="settings-row">
