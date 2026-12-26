@@ -23,6 +23,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TypedDict
 
+from . import initiative_delivery as _delivery
 from .config import config
 from .log import logger
 from .llm import chat
@@ -56,30 +57,13 @@ def _soft_focus_bump() -> float:
     return _SOFT_FOCUS_BUMP if _soft_focus_active else 0.0
 
 
-class ProactiveMessage(TypedDict):
-    text: str
-    image: str | None
-
-
-def _message(text: str, image: str | None = None) -> ProactiveMessage:
-    return {"text": text, "image": image or None}
-
-
-def _decode_message(raw: str | None) -> ProactiveMessage | None:
-    """兼容旧版 kv 里的纯文本和新版 JSON 消息。"""
-    if not raw:
-        return None
-    try:
-        data = json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        return _message(raw)
-    if not isinstance(data, dict) or not str(data.get("text", "")).strip():
-        return _message(raw)
-    return _message(str(data["text"]), str(data["image"]) if data.get("image") else None)
-
-
-def _encode_message(message: ProactiveMessage) -> str:
-    return json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+# ---- 消息模型与编解码（已迁到 initiative_delivery，刀 1）----
+# 用**直接别名**而不是包装函数：包装会形成「门面→实现→门面」的无限递归，
+# 因为实现内部会经门面查这些名字以保住 patch 语义。
+ProactiveMessage = _delivery.ProactiveMessage
+_message = _delivery._message
+_decode_message = _delivery._decode_message
+_encode_message = _delivery._encode_message
 
 
 def _proactive_done_today(user_id: str) -> bool:
@@ -494,134 +478,35 @@ async def _deliver(user_id: str, message: ProactiveMessage) -> bool:
         return False
 
 
-# ---- 待投递队列（离线消息不丢失）----
-# 后台 loop 生成主动消息时用户可能不在线，先把消息持久化到 kv_store，
-# 前端轮询 /api/initiative 时取走。每个用户每天最多 1 条，故单 key 即可。
-_PENDING_KEY = "initiative:pending"
+# ---- 待投递队列与会话落库（已迁到 initiative_delivery，刀 1）----
+_PENDING_KEY = _delivery._PENDING_KEY
+_safe_proactive_message = _delivery._safe_proactive_message
+_persist_proactive = _delivery._persist_proactive
+enqueue_proactive = _delivery.enqueue_proactive
+dequeue_proactive = _delivery.dequeue_proactive
+dequeue_proactive_message = _delivery.dequeue_proactive_message
 
 
-def _safe_proactive_message(message: ProactiveMessage) -> ProactiveMessage | None:
-    """检查主动消息最终文字；图片字段原样保留。"""
-    from .output_hygiene import HygieneContext, protect_visible_text
-
-    result = protect_visible_text(
-        message.get("text", ""),
-        context=HygieneContext(kind="proactive", source_namespace="initiative"),
-        fallback="刚才那句话没组织好，等我想清楚再来找你。",
-    )
-    return _message(result.text, message.get("image")) if result.text else None
-
-
-async def _persist_proactive(
-    user_id: str,
-    text: str,
-    *,
-    image: str | None = None,
-    epoch: int | None = None,
-) -> bool:
-    """把主动消息写入当前会话的 messages 表（真正持久化 + 幂等）。
-
-    主动消息是 bot 角色、挂在全局会话（CURRENT_SESSION_ID）下。走
-    store.append_proactive_message（async 锁内 + 线程池），既避免阻塞事件
-    循环，也保证与其它写路径同锁串行，不会插到用户/菟菚消息中间。
-    幂等：最后一条 bot 消息内容相同则跳过，防 SSE 重连/队列残留重复落库。
-    """
-    safe = _safe_proactive_message(_message(text, image))
-    if safe is None:
-        return False
-    text, image = safe["text"], safe["image"]
-    try:
-        from ..session import store as _store
-        from .reset import ResetSuperseded, reset_epoch, user_write_guard
-
-        write_epoch = reset_epoch() if epoch is None else epoch
-        async with user_write_guard(write_epoch):
-            await _store.append_proactive_message(_store.CURRENT_SESSION_ID, text, image)
-        return True
-    except ResetSuperseded:
-        return False
-    except Exception as e:
-        logger.warning("[主动性] 主动消息落库失败: {}", e)
-        return False
-
-
-async def enqueue_proactive(
-    user_id: str,
-    text: str,
-    *,
-    image: str | None = None,
-    epoch: int | None = None,
-) -> bool:
-    """把一条主动消息放入待投递队列（持久化，跨重启不丢）。
-
-    入队后广播给该 user 的 SSE 订阅者，实现秒级实时推送；同时写入会话
-    messages 表（幂等），避免主动消息只在内存/前端展示、刷新后丢失。
-    """
-    from .reset import epoch_is_current, reset_epoch
-
-    write_epoch = reset_epoch() if epoch is None else epoch
-    if not epoch_is_current(write_epoch):
-        return False
-    message = _safe_proactive_message(_message(text, image))
-    if message is None:
-        return False
-    text = message["text"]
-    encoded = _encode_message(message)
-    kv_set(user_id, _PENDING_KEY, encoded)
-    if not await _persist_proactive(user_id, text, image=image, epoch=write_epoch):
-        if kv_get(user_id, _PENDING_KEY) == encoded:
-            kv_del(user_id, _PENDING_KEY)
-        return False
-    _notify_subscribers(user_id, message)
-    return True
-
-
-def dequeue_proactive(user_id: str) -> str | None:
-    """兼容旧调用：取出消息后只返回文字。新链路使用 dequeue_proactive_message。"""
-    message = dequeue_proactive_message(user_id)
-    return message["text"] if message else None
-
-
-def dequeue_proactive_message(user_id: str) -> ProactiveMessage | None:
-    """取出并删除完整主动消息（文字 + 可选图片）。"""
-    message = _decode_message(kv_get(user_id, _PENDING_KEY))
-    if message is None:
-        return None
-    kv_del(user_id, _PENDING_KEY)
-    return message
-
-
-# ---- SSE 发布订阅：后台生成消息 → 实时推给订阅的前端连接 ----
-# 每个 user_id 一个 asyncio.Queue，SSE 连接订阅后等待；入队时 put 进去即可唤醒。
+# ---- SSE 发布订阅（实现已迁到 initiative_delivery，刀 1）----
+# ⚠️ 订阅表本体**留在门面**：它是可变对象，测试与外部代码直接读它。若迁到新模块，
+# 会分裂成两张表——enqueue 推进一张、SSE 等另一张，实时消息永远送不到。
+# 新模块的订阅函数每次接收本对象操作，不另建副本。
 _SUBSCRIBERS: dict[str, set[asyncio.Queue]] = {}
 
 
 def subscribe(user_id: str) -> asyncio.Queue:
     """SSE 连接订阅某 user 的主动消息，返回一个队列（连接据此等待推送）。"""
-    q: asyncio.Queue = asyncio.Queue(maxsize=8)
-    _SUBSCRIBERS.setdefault(user_id, set()).add(q)
-    return q
+    return _delivery.subscribe(user_id, _SUBSCRIBERS)
 
 
 def unsubscribe(user_id: str, q: asyncio.Queue) -> None:
     """SSE 连接断开时取消订阅。"""
-    subs = _SUBSCRIBERS.get(user_id)
-    if subs:
-        subs.discard(q)
-        if not subs:
-            _SUBSCRIBERS.pop(user_id, None)
+    _delivery.unsubscribe(user_id, q, _SUBSCRIBERS)
 
 
 def _notify_subscribers(user_id: str, message: ProactiveMessage) -> None:
     """入队时广播：唤醒所有订阅该 user 的 SSE 连接。"""
-    subs = _SUBSCRIBERS.get(user_id)
-    if not subs:
-        return
-    for q in list(subs):
-        try:
-            q.put_nowait(message)
-        except asyncio.QueueFull:
-            pass  # 连接积压则丢弃（下一条消息会覆盖）
+    _delivery._notify_subscribers(user_id, message, _SUBSCRIBERS)
 
 
 async def initiative_loop() -> None:
@@ -1519,54 +1404,23 @@ async def _generate_promise_followup(user_id: str, promise: dict) -> str | None:
         return None
 
 
-# SSE 长连接：服务端推送的「心跳 + 主动消息」事件流。
-# 前端用 EventSource 订阅，替代 30s 轮询。心跳用于保活（部分代理会断空闲连接），
-# 并顺带探测一次待投递队列（兜底后台 loop 未启动/延迟的情况）。
-_SSE_HEARTBEAT_SEC = 15
-_SSE_QUEUE_POLL_SEC = 10
+# ---- SSE 长连接（实现已迁到 initiative_delivery，刀 1）----
+_SSE_HEARTBEAT_SEC = _delivery._SSE_HEARTBEAT_SEC
+_SSE_QUEUE_POLL_SEC = _delivery._SSE_QUEUE_POLL_SEC
 
 
 async def sse_event_stream(user_id: str):
-    """SSE 事件流：订阅主动消息推送 + 心跳保活。
+    """SSE 事件流：订阅主动消息推送 + 心跳保活（实现见 initiative_delivery）。
 
-    生成器 yield 出 SSE 帧（字符串）。连接建立后：
-    - 立即推送一次「当前待投递队列」里的消息（若有，秒级送达）；
-    - 订阅发布订阅队列，后台 enqueue 时即时收到；
-    - 每隔 _SSE_HEARTBEAT_SEC 发一个心跳注释帧保活；
-    - 每隔 _SSE_QUEUE_POLL_SEC 主动探测一次待投递队列（兜底）。
+    ⚠️ 必须保持**异步生成器**：调用方 async for / StreamingResponse 直接依赖这个形状。
+    ⚠️ 不能写成裸转发（`async for x in inner: yield x`）。实测外层 aclose() 之后，
+    裸转发不会立即关闭内层生成器，退订要再等两轮事件循环——这违背「关闭后订阅表
+    立即清空」的既有契约（见 tests/test_initiative_sse_contract.py 的 aclose 用例）。
+    所以这里显式在 finally 里关闭内层。
     """
-    q = subscribe(user_id)
+    inner = _delivery.sse_event_stream(user_id)
     try:
-        # 首帧：立即清一次队列，把已有的待投递消息秒级送达
-        pending = dequeue_proactive_message(user_id)
-        if pending:
-            yield f"event: initiative\ndata: {json.dumps(pending, ensure_ascii=False)}\n\n"
-
-        last_poll = time.monotonic()
-        last_beat = time.monotonic()
-        while True:
-            try:
-                # 等待订阅推送（后台入队会 put 进来），超时后做心跳/队列探测
-                message = await asyncio.wait_for(q.get(), timeout=1.0)
-                # 入队同时写了持久化 pending。实时队列已经投递成功时，仅在内容仍
-                # 匹配的情况下清除 pending，避免 10 秒兜底轮询把同一条再发一遍。
-                if _decode_message(kv_get(user_id, _PENDING_KEY)) == message:
-                    kv_del(user_id, _PENDING_KEY)
-                yield f"event: initiative\ndata: {json.dumps(message, ensure_ascii=False)}\n\n"
-                continue
-            except asyncio.TimeoutError:
-                pass
-
-            now = time.monotonic()
-            # 队列兜底探测
-            if now - last_poll >= _SSE_QUEUE_POLL_SEC:
-                last_poll = now
-                pending = dequeue_proactive_message(user_id)
-                if pending:
-                    yield f"event: initiative\ndata: {json.dumps(pending, ensure_ascii=False)}\n\n"
-            # 心跳保活
-            if now - last_beat >= _SSE_HEARTBEAT_SEC:
-                last_beat = now
-                yield ": keepalive\n\n"
+        async for frame in inner:
+            yield frame
     finally:
-        unsubscribe(user_id, q)
+        await inner.aclose()
