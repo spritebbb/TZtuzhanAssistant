@@ -2618,6 +2618,165 @@
         "title": "PluginListResponse",
         "type": "object"
       },
+      "PluginPanelDataResponse": {
+        "additionalProperties": true,
+        "description": "``GET /api/plugins/{name}/panels/{panel_id}``：一块面板的声明 + 数据。\n\n三种 ``kind`` 各占一个字段（``kv`` / ``items`` / ``markdown``），未命中的两种\n恒为空数组/空串——前端按 ``kind`` 取一处即可，不必判断字段是否存在。\n``error`` 非空时 ``ok=False``：provider 报错、超时、数据格式不符都走这条\n（HTTP 仍是 200——「面板坏了」不是「接口不存在」，404 只留给真正的缺面板）。",
+        "properties": {
+          "error": {
+            "default": "",
+            "title": "Error",
+            "type": "string"
+          },
+          "id": {
+            "default": "",
+            "title": "Id",
+            "type": "string"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PluginPanelListItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "kind": {
+            "default": "kv",
+            "title": "Kind",
+            "type": "string"
+          },
+          "kv": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PluginPanelKvItem"
+            },
+            "title": "Kv",
+            "type": "array"
+          },
+          "markdown": {
+            "default": "",
+            "title": "Markdown",
+            "type": "string"
+          },
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "plugin": {
+            "default": "",
+            "title": "Plugin",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "PluginPanelDataResponse",
+        "type": "object"
+      },
+      "PluginPanelInfo": {
+        "additionalProperties": true,
+        "description": "``GET /api/plugins/panels`` 里的一行：一块面板的声明（不含数据）。",
+        "properties": {
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "default": "",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "kv",
+            "title": "Kind",
+            "type": "string"
+          },
+          "order": {
+            "default": 100,
+            "title": "Order",
+            "type": "integer"
+          },
+          "plugin": {
+            "default": "",
+            "title": "Plugin",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "PluginPanelInfo",
+        "type": "object"
+      },
+      "PluginPanelKvItem": {
+        "additionalProperties": true,
+        "description": "``kv`` 面板的一条键值对（后端已截断到 label<=80 / value<=500）。",
+        "properties": {
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "default": "",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "title": "PluginPanelKvItem",
+        "type": "object"
+      },
+      "PluginPanelListItem": {
+        "additionalProperties": true,
+        "description": "``list`` 面板的一条条目（后端已截断到 title<=120 / subtitle<=240 / meta<=80）。",
+        "properties": {
+          "meta": {
+            "default": "",
+            "title": "Meta",
+            "type": "string"
+          },
+          "subtitle": {
+            "default": "",
+            "title": "Subtitle",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "PluginPanelListItem",
+        "type": "object"
+      },
+      "PluginPanelListResponse": {
+        "additionalProperties": true,
+        "description": "``GET /api/plugins/panels``：全部已启用插件的面板声明（按 order 排序）。",
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "panels": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PluginPanelInfo"
+            },
+            "title": "Panels",
+            "type": "array"
+          }
+        },
+        "title": "PluginPanelListResponse",
+        "type": "object"
+      },
       "PluginSourceResponse": {
         "additionalProperties": true,
         "description": "``GET /api/plugins/{name}/source``：源码只读预览（截断到 10 万字符）。",
@@ -6755,6 +6914,28 @@
         ]
       }
     },
+    "/api/plugins/panels": {
+      "get": {
+        "description": "全部**已启用**插件的面板声明（不含数据，按 order 排序）。\n\n只回 ``loader.is_plugin_enabled`` 的面板：注册表里理论上只剩已加载插件的条目\n（``cleanup_plugin`` 整组摘掉），但「注册表里的残留」不该变成界面上一个\n点开就 404 的按钮，所以这里再按启用状态过滤一遍——两处判断同名，语义是\n「界面上能点的，一定真的能渲染」。",
+        "operationId": "api_plugins_panels_list_api_plugins_panels_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginPanelListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Api Plugins Panels List",
+        "tags": [
+          "plugins"
+        ]
+      }
+    },
     "/api/plugins/{name}/config": {
       "get": {
         "description": "读取插件的自描述配置：声明 + 当前值 + 默认值。\n\n禁用中的插件也能读：schema 从磁盘 manifest 里取（见\n``loader.get_plugin_config_schema``），用户可以先关掉插件再调参数。",
@@ -6930,6 +7111,58 @@
           }
         },
         "summary": "Api Plugin Enable",
+        "tags": [
+          "plugins"
+        ]
+      }
+    },
+    "/api/plugins/{name}/panels/{panel_id}": {
+      "get": {
+        "description": "渲染一块插件面板：声明 + 归一后的数据。\n\n404 只表示「没有这块面板」（插件名非法 / 未启用 / 面板未登记）；provider\n自身报错、超时、返回类型不符一律是 **200 + ok=False + error**——那是「这块\n面板暂时拿不到数据」，前端照原样展示错误文案即可，不该被当成路由不存在。",
+        "operationId": "api_plugin_panel_data_api_plugins__name__panels__panel_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "panel_id",
+            "required": true,
+            "schema": {
+              "title": "Panel Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginPanelDataResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Plugin Panel Data",
         "tags": [
           "plugins"
         ]

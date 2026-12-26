@@ -1524,6 +1524,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/plugins/panels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Api Plugins Panels List
+         * @description 全部**已启用**插件的面板声明（不含数据，按 order 排序）。
+         *
+         *     只回 ``loader.is_plugin_enabled`` 的面板：注册表里理论上只剩已加载插件的条目
+         *     （``cleanup_plugin`` 整组摘掉），但「注册表里的残留」不该变成界面上一个
+         *     点开就 404 的按钮，所以这里再按启用状态过滤一遍——两处判断同名，语义是
+         *     「界面上能点的，一定真的能渲染」。
+         */
+        get: operations["api_plugins_panels_list_api_plugins_panels_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/plugins/{name}/config": {
         parameters: {
             query?: never;
@@ -1589,6 +1614,30 @@ export interface paths {
          *     同一条路径，避免这里和 loader 各写一份顺序不同的实现。
          */
         post: operations["api_plugin_enable_api_plugins__name__enable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/panels/{panel_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Api Plugin Panel Data
+         * @description 渲染一块插件面板：声明 + 归一后的数据。
+         *
+         *     404 只表示「没有这块面板」（插件名非法 / 未启用 / 面板未登记）；provider
+         *     自身报错、超时、返回类型不符一律是 **200 + ok=False + error**——那是「这块
+         *     面板暂时拿不到数据」，前端照原样展示错误文案即可，不该被当成路由不存在。
+         */
+        get: operations["api_plugin_panel_data_api_plugins__name__panels__panel_id__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4273,6 +4322,161 @@ export interface components {
              * @default []
              */
             ui_capabilities: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PluginPanelDataResponse
+         * @description ``GET /api/plugins/{name}/panels/{panel_id}``：一块面板的声明 + 数据。
+         *
+         *     三种 ``kind`` 各占一个字段（``kv`` / ``items`` / ``markdown``），未命中的两种
+         *     恒为空数组/空串——前端按 ``kind`` 取一处即可，不必判断字段是否存在。
+         *     ``error`` 非空时 ``ok=False``：provider 报错、超时、数据格式不符都走这条
+         *     （HTTP 仍是 200——「面板坏了」不是「接口不存在」，404 只留给真正的缺面板）。
+         */
+        PluginPanelDataResponse: {
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["PluginPanelListItem"][];
+            /**
+             * Kind
+             * @default kv
+             */
+            kind: string;
+            /**
+             * Kv
+             * @default []
+             */
+            kv: components["schemas"]["PluginPanelKvItem"][];
+            /**
+             * Markdown
+             * @default
+             */
+            markdown: string;
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+            /**
+             * Plugin
+             * @default
+             */
+            plugin: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PluginPanelInfo
+         * @description ``GET /api/plugins/panels`` 里的一行：一块面板的声明（不含数据）。
+         */
+        PluginPanelInfo: {
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Kind
+             * @default kv
+             */
+            kind: string;
+            /**
+             * Order
+             * @default 100
+             */
+            order: number;
+            /**
+             * Plugin
+             * @default
+             */
+            plugin: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PluginPanelKvItem
+         * @description ``kv`` 面板的一条键值对（后端已截断到 label<=80 / value<=500）。
+         */
+        PluginPanelKvItem: {
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Value
+             * @default
+             */
+            value: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PluginPanelListItem
+         * @description ``list`` 面板的一条条目（后端已截断到 title<=120 / subtitle<=240 / meta<=80）。
+         */
+        PluginPanelListItem: {
+            /**
+             * Meta
+             * @default
+             */
+            meta: string;
+            /**
+             * Subtitle
+             * @default
+             */
+            subtitle: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PluginPanelListResponse
+         * @description ``GET /api/plugins/panels``：全部已启用插件的面板声明（按 order 排序）。
+         */
+        PluginPanelListResponse: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+            /**
+             * Panels
+             * @default []
+             */
+            panels: components["schemas"]["PluginPanelInfo"][];
         } & {
             [key: string]: unknown;
         };
@@ -7441,6 +7645,26 @@ export interface operations {
             };
         };
     };
+    api_plugins_panels_list_api_plugins_panels_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginPanelListResponse"];
+                };
+            };
+        };
+    };
     api_plugin_config_get_api_plugins__name__config_get: {
         parameters: {
             query?: never;
@@ -7556,6 +7780,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PluginDetailResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_plugin_panel_data_api_plugins__name__panels__panel_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                panel_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginPanelDataResponse"];
                 };
             };
             /** @description Validation Error */

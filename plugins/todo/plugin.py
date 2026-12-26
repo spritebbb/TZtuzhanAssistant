@@ -58,6 +58,15 @@ _STATUS_ALIASES = {
 #: 对外展示的合法状态清单（报错文案用）。
 _STATUS_HINT = "pending / in_progress / completed / blocked"
 
+#: 面板里用的中文状态标签（与工具输出里的图标分开：面板是给人看的列表，
+#: 文字标签比图标更省地方，也更容易被读屏软件念对）。
+_STATUS_LABEL = {
+    "pending": "待处理",
+    "in_progress": "进行中",
+    "completed": "已完成",
+    "blocked": "受阻",
+}
+
 
 # --------------------------------------------------------------------------- #
 # 配置读取（每个都「读坏回落默认值」，配置面不可用不许拖垮工具）
@@ -252,8 +261,32 @@ async def todo_read(status: str = "", phase: str = "") -> str:
     return body
 
 
+# --------------------------------------------------------------------------- #
+# Part 2B：管理面板的「当前待办」快照（只读）
+# --------------------------------------------------------------------------- #
+
+
+def _panel_current_todos() -> list[dict]:
+    """面板数据源：当前用户的待办清单快照（走 ``todo_read`` 的同一条查询）。
+
+    刻意**复用** ``userdb.db.list_tasks(_uid(), None)`` 而不是另写一条 SQL：清单的
+    真相源只有一处，面板与工具读同一份数据才能保证「面板上看到的」和「模型查到的」
+    永远一致。映射成通用 ``list`` 面板的形状：title=任务内容、subtitle=中文状态、
+    meta=优先级。
+    """
+    tasks = userdb.db.list_tasks(_uid(), None)
+    return [
+        {
+            "title": str(task.get("content") or ""),
+            "subtitle": _STATUS_LABEL.get(str(task.get("status") or "pending"), ""),
+            "meta": str(task.get("priority") or _DEFAULT_PRIORITY),
+        }
+        for task in tasks
+    ]
+
+
 def register(ctx=None) -> None:
-    """注册 TODO 插件的 2 个工具（``owner="todo"``）。"""
+    """注册 TODO 插件的 2 个工具（``owner="todo"``）+ 一块只读面板。"""
     global _ctx
     _ctx = ctx
 
@@ -313,3 +346,14 @@ def register(ctx=None) -> None:
         category="read",
         needs_confirm=False,
     )
+
+    # ---- Part 2B：管理面板里的「当前待办」卡片（只读快照） ----
+    #
+    # 只在真的拿到 ctx 时登记：``register()`` 无参调用（v1 兼容 / 单文件脚本）
+    # 也可以正常注册工具，不该因为缺上下文就整个插件加载失败。
+    # 面板只读：查看清单不需要确认，写入仍然只有 todo_write 一个入口（needs_confirm）。
+    if ctx is not None:
+        ctx.register_panel(
+            "current", "当前待办", _panel_current_todos, kind="list",
+            description="当前用户的待办清单快照", order=10,
+        )

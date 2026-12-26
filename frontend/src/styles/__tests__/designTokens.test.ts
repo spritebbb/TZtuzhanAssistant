@@ -447,6 +447,8 @@ describe('Phase 3 · 设计系统 Token 门禁', () => {
       'AppearanceWorkshop.vue': 240,
       'McpServersSection.vue': 200,
       'DiagnosticsAuditLog.vue': 170,
+      // Part 2B：通用插件面板槽位（三种 kind 一个渲染口，超出 160 行说明它在长第二个职责）
+      'PluginPanelView.vue': 160,
     }
 
     for (const file of targets) {

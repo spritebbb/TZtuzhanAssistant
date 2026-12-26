@@ -1084,6 +1084,62 @@ class PluginConfigUpdate(BaseModel):
     values: dict[str, Any]
 
 
+# ---- Part 2B：通用插件面板（``/api/plugins/panels`` 与单块渲染） ----
+
+
+class PluginPanelKvItem(ApiBase):
+    """``kv`` 面板的一条键值对（后端已截断到 label<=80 / value<=500）。"""
+
+    label: str = ""
+    value: str = ""
+
+
+class PluginPanelListItem(ApiBase):
+    """``list`` 面板的一条条目（后端已截断到 title<=120 / subtitle<=240 / meta<=80）。"""
+
+    title: str = ""
+    subtitle: str = ""
+    meta: str = ""
+
+
+class PluginPanelInfo(ApiBase):
+    """``GET /api/plugins/panels`` 里的一行：一块面板的声明（不含数据）。"""
+
+    plugin: str = ""
+    id: str = ""
+    title: str = ""
+    kind: str = "kv"
+    description: str = ""
+    order: int = 100
+
+
+class PluginPanelListResponse(ApiBase):
+    """``GET /api/plugins/panels``：全部已启用插件的面板声明（按 order 排序）。"""
+
+    ok: bool = True
+    panels: list[PluginPanelInfo] = []
+
+
+class PluginPanelDataResponse(ApiBase):
+    """``GET /api/plugins/{name}/panels/{panel_id}``：一块面板的声明 + 数据。
+
+    三种 ``kind`` 各占一个字段（``kv`` / ``items`` / ``markdown``），未命中的两种
+    恒为空数组/空串——前端按 ``kind`` 取一处即可，不必判断字段是否存在。
+    ``error`` 非空时 ``ok=False``：provider 报错、超时、数据格式不符都走这条
+    （HTTP 仍是 200——「面板坏了」不是「接口不存在」，404 只留给真正的缺面板）。
+    """
+
+    ok: bool = True
+    plugin: str = ""
+    id: str = ""
+    title: str = ""
+    kind: str = "kv"
+    kv: list[PluginPanelKvItem] = []
+    items: list[PluginPanelListItem] = []
+    markdown: str = ""
+    error: str = ""
+
+
 __all__ = [
     "ApiBase",
     "OkResponse",
@@ -1125,6 +1181,11 @@ __all__ = [
     "PluginConfigResponse",
     "PluginConfigUpdate",
     "PluginListResponse",
+    "PluginPanelDataResponse",
+    "PluginPanelInfo",
+    "PluginPanelKvItem",
+    "PluginPanelListItem",
+    "PluginPanelListResponse",
     "PluginSourceResponse",
     "SharedResourceGrantResponse",
     "SharedResourceListResponse",

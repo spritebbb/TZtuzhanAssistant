@@ -14,6 +14,8 @@ from ..plugins import loader
 from ..plugins.context import (
     dispatch_route,
     get_plugin_config_values,
+    panel_specs,
+    render_panel,
     validate_and_update_plugin_config,
 )
 from ._schemas import (
@@ -21,6 +23,8 @@ from ._schemas import (
     PluginConfigUpdate,
     PluginDetailResponse,
     PluginListResponse,
+    PluginPanelDataResponse,
+    PluginPanelListResponse,
     PluginSourceResponse,
 )
 
@@ -44,6 +48,58 @@ async def api_plugins_list():
         "plugins": list(loader.plugin_states().values()),
         "ui_capabilities": loader.ui_capabilities(),
     }
+
+
+# ---- Part 2B：通用插件面板（两条显式路由） ----
+#
+# 顺序很重要：``/plugins/panels`` 必须注册在全部 ``/plugins/{name}/...`` 之前。
+# 它和 ``{name}`` 不是同一个路径模板（面板列表少一段），但把它钉在列表接口旁边
+# 是「静态段永远先于动态段」这条约定的显式表达——将来若有人新增
+# ``GET /plugins/{name}`` 语义的接口，排序不会因为插入位置而被悄悄打乱。
+
+
+@router.get("/plugins/panels", response_model=PluginPanelListResponse)
+async def api_plugins_panels_list():
+    """全部**已启用**插件的面板声明（不含数据，按 order 排序）。
+
+    只回 ``loader.is_plugin_enabled`` 的面板：注册表里理论上只剩已加载插件的条目
+    （``cleanup_plugin`` 整组摘掉），但「注册表里的残留」不该变成界面上一个
+    点开就 404 的按钮，所以这里再按启用状态过滤一遍——两处判断同名，语义是
+    「界面上能点的，一定真的能渲染」。
+    """
+    return {
+        "ok": True,
+        "panels": [
+            {
+                "plugin": spec.plugin,
+                "id": spec.id,
+                "title": spec.title,
+                "kind": spec.kind,
+                "description": spec.description,
+                "order": spec.order,
+            }
+            for spec in panel_specs()
+            if loader.is_plugin_enabled(spec.plugin)
+        ],
+    }
+
+
+@router.get("/plugins/{name}/panels/{panel_id}", response_model=PluginPanelDataResponse)
+async def api_plugin_panel_data(name: str, panel_id: str):
+    """渲染一块插件面板：声明 + 归一后的数据。
+
+    404 只表示「没有这块面板」（插件名非法 / 未启用 / 面板未登记）；provider
+    自身报错、超时、返回类型不符一律是 **200 + ok=False + error**——那是「这块
+    面板暂时拿不到数据」，前端照原样展示错误文案即可，不该被当成路由不存在。
+    """
+    if not loader.plugin_name_ok(name) or not loader.is_plugin_enabled(name):
+        return JSONResponse({"ok": False, "error": f"插件不存在或未启用: {name}"},
+                            status_code=404)
+    payload = await render_panel(name, panel_id)
+    if payload is None:
+        return JSONResponse({"ok": False, "error": f"面板不存在: {name}/{panel_id}"},
+                            status_code=404)
+    return payload
 
 
 @router.post("/plugins/{name}/enable", response_model=PluginDetailResponse)

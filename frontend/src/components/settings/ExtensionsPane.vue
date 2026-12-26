@@ -9,6 +9,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import McpServersSection from './McpServersSection.vue'
 import PluginConfigForm from './PluginConfigForm.vue'
+import PluginPanelView from './PluginPanelView.vue'
 import { apiFetch } from '../../api'
 import { useConfirmAction } from '../../composables/useConfirmAction'
 import type { PluginConfigField } from './PluginConfigForm.vue'
@@ -25,6 +26,8 @@ interface PluginInfo {
   kind?: string
   /** 自描述配置声明；只有声明了可配置项的插件才渲染「配置」按钮 */
   config_schema?: PluginConfigField[]
+  /** Part 2B：插件登记的面板（后端 ctx.register_panel 落地，加载/禁用时为空数组） */
+  panels?: { id: string; title: string; kind: string }[]
   tools: string[]
   routes: string[]
   tasks: string[]
@@ -51,6 +54,18 @@ function hasConfig(plugin: PluginInfo): boolean {
 
 function toggleConfig(name: string): void {
   expandedConfig.value = { ...expandedConfig.value, [name]: !expandedConfig.value[name] }
+}
+
+/** Part 2B：面板展开态按 `${插件名}:${面板 id}` 记账（同 config 的理由：轮询整份替换数组时不受影响） */
+const expandedPanel = ref<Record<string, boolean>>({})
+
+function panelKey(pluginName: string, panelId: string): string {
+  return `${pluginName}:${panelId}`
+}
+
+function togglePanel(pluginName: string, panelId: string): void {
+  const key = panelKey(pluginName, panelId)
+  expandedPanel.value = { ...expandedPanel.value, [key]: !expandedPanel.value[key] }
 }
 
 let pluginTimer: ReturnType<typeof setInterval> | null = null
@@ -153,6 +168,13 @@ async function pluginAction(name: string, action: 'enable' | 'disable' | 'reload
         <span class="settings-status" :class="pluginStatus(plugin).cls">{{ pluginStatus(plugin).label }}</span>
         <span class="settings-card-actions">
           <button
+            v-for="panel in plugin.panels || []" :key="'panel-' + panel.id"
+            type="button" class="settings-btn"
+            :class="{ 'is-active': expandedPanel[panelKey(plugin.name, panel.id)] }"
+            :aria-expanded="expandedPanel[panelKey(plugin.name, panel.id)] ? 'true' : 'false'"
+            @click="togglePanel(plugin.name, panel.id)"
+          >{{ panel.title }}</button>
+          <button
             v-if="hasConfig(plugin)" type="button" class="settings-btn"
             :class="{ 'is-active': expandedConfig[plugin.name] }"
             :aria-expanded="expandedConfig[plugin.name] ? 'true' : 'false'"
@@ -186,6 +208,12 @@ async function pluginAction(name: string, action: 'enable' | 'disable' | 'reload
         v-if="hasConfig(plugin) && expandedConfig[plugin.name]"
         :plugin-name="plugin.name" :schema="plugin.config_schema ?? []"
       />
+      <template v-for="panel in plugin.panels || []" :key="'panel-view-' + panel.id">
+        <PluginPanelView
+          v-if="expandedPanel[panelKey(plugin.name, panel.id)]"
+          :plugin-name="plugin.name" :panel-id="panel.id" :kind="panel.kind"
+        />
+      </template>
       <p v-if="plugin.error" class="settings-msg is-error" role="alert">{{ plugin.error }}</p>
     </article>
     <p v-if="pluginMsg" class="settings-msg" :class="{ 'is-error': pluginMsg.startsWith('✗') }"

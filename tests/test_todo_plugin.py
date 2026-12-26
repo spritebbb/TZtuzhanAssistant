@@ -346,3 +346,36 @@ async def test_default_priority_config_takes_effect(todo, client) -> None:
     await todo.todo_write([{"content": "没有指定优先级的任务"}])
     rows = userdb.db.list_tasks(UID)
     assert rows[0]["priority"] == "P2", rows
+
+
+# ==========================================================================
+# 7) Part 2B：管理面板「当前待办」（只读快照，与工具同一份数据）
+# ==========================================================================
+
+
+@pytest.mark.asyncio
+async def test_panel_current_todos(todo) -> None:
+    """``render_panel("todo", "current")`` 读到的就是刚写进去的那份清单。
+
+    重点不是「渲染出来有字」，而是**同一份数据**：面板走的是 ``todo_read`` 用的
+    那条 ``userdb.db.list_tasks``，所以写入 → 面板看到，中间没有第二条查询路径。
+    """
+    from backend.plugins.context import render_panel
+
+    await todo.todo_write([
+        {"content": "面板里的待办", "status": "in_progress", "priority": "P0"},
+        {"content": "已完成的事", "status": "completed"},
+    ])
+    payload = await render_panel(PLUGIN, "current")
+    assert payload is not None, "todo 应登记了 current 面板"
+    assert payload["ok"] is True, payload
+    assert payload["kind"] == "list"
+    assert payload["error"] == ""
+    # 清单本身在 items 里（title=内容、subtitle=中文状态、meta=优先级）
+    assert [item["title"] for item in payload["items"]] == ["面板里的待办", "已完成的事"]
+    assert payload["items"][0]["subtitle"] == "进行中"
+    assert payload["items"][0]["meta"] == "P0"
+    assert payload["items"][1]["subtitle"] == "已完成"
+    # 状态快照里也能看到这块面板（管理面板据此画按钮）
+    assert loader.plugin_states()[PLUGIN]["panels"] == [
+        {"id": "current", "title": "当前待办", "kind": "list"}]
