@@ -58,7 +58,7 @@ AGENT_DEMO_MODE=0
 
 ```ini
 # .env —— 分号分隔；越权风险自负
-AGENT_ALLOWED_ROOTS=D:\DSH\TZtuzhanAssistant;D:\some\other\dir
+AGENT_ALLOWED_ROOTS=PROJECT_ROOT;D:\some\other\dir
 ```
 
 这**不属于**演示模式的一部分，也不会随演示模式关闭而自动还原。

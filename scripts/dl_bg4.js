@@ -2,7 +2,7 @@
 const fs = require('fs')
 const path = require('path')
 
-const OUT_DIR = 'D:/DSH/TZtuzhanAssistant/assets'
+const OUT_DIR = path.resolve(__dirname, '..', 'assets')
 
 // 插画站搜索页（尝试抓 img 直链）
 const pages = [

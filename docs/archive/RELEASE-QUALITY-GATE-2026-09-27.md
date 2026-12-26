@@ -4,7 +4,7 @@
 
 - 报告时间：2026-09-27（Asia/Shanghai）
 - 报告人：ZCode（GLM）
-- 工作区：`D:\TZtuzhanAssistant`
+- 工作区：`PROJECT_ROOT`
 - 审查基线 HEAD：`8ff23e8`（ST 卡导入向导）；发版提交与 `v3.5.0` tag 在本报告之后生成
 - 发布对象：菟菚桌面助手 `v3.5.0`，schema **v46**（manager_memories 管理记忆权威表），Windows x64 Electron 桌面壳 + 本地 Python 后端
 - 版本跨度：`v3.1.0`（2026-09-20）以来 **97 个提交**（NP 新手保护批 14/14、BUG-HUNT 103 项全修、D9-D12 内在状态四件、L09/L10 本地语音与桌面骨架、P3-04 应用锁等）

@@ -83,8 +83,14 @@ def _needs_migration() -> bool:
         logger.info("[迁移] 存量记忆 {} 条，{}", total, "存在未灌入分区，需要迁移" if missing else "向量库已齐全")
         return missing
     except Exception as exc:
-        logger.debug("[迁移] 迁移判定跳过：{}", exc)
-        return False
+        # 打不开库 ≠ 不需要迁移。
+        # 这里原先 `logger.debug(...)` + `return False`，把两种语义合并了：
+        # 「数完了，向量齐全」（确实不用迁）和「根本没打开库，不知道要不要迁」
+        # （锁定态抛 DatabaseLockedError、加密态抛 file is not a database）。
+        # 后果是一次失败的探测就永久关掉了存量迁移，用户只看到向量库一直缺。
+        # 现在按「需要迁移」处理，真迁移时若仍打不开会各自报错、留到下次启动再试。
+        logger.warning("[迁移] 判定失败，按「需要迁移」处理（可能是锁定态）：{}", exc)
+        return True
 
 
 def _sqlite_rows(table: str) -> list[sqlite3.Row]:

@@ -11,13 +11,13 @@ from backend.core.privacy import redact_log_record, redact_sensitive
 from backend.tools.hardening import sanitize_error_text, structured_tool_error
 
 SECRETS = (
-    "sk-proj-abcdefghijk123456",
+    "sk-test-fixture-bbbbbbbbbbbb",
     "Bearer abcdefghijk.123456",
     "Authorization: top-secret-token",
     "api_key=another-secret",
     "Cookie: session=abcdef123456",
     "恢复口令：blue-horse-seven",
-    r"C:\\Users\\name\\Pictures\\private.png",
+    r"C:\\Users\\ExampleUser\\Pictures\\private.png",
 )
 
 

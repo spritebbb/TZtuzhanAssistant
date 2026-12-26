@@ -11,6 +11,7 @@
 import asyncio
 import json
 import math
+import os
 import re
 from collections import Counter
 
@@ -19,7 +20,11 @@ from ..llm import chat
 from ..log import logger
 from ..userdb import db
 
-LONG_TERM_TOP_K = 3
+# 召回条数。原值是写死的常量 3：问「我说过哪些关于工作的事」这类需要铺开的查询时，
+# 第 4 条之后的记忆永远进不了上下文——三路融合取完候选最后还是被 [:3] 砍掉。
+# 改成可配置（默认 6）。注意：这是经验默认值，没有做过「注入 n 条后提示词预算是多少」
+# 的压力测试；觉得吵就调小，觉得不够就调大。
+LONG_TERM_TOP_K = max(1, int(os.environ.get("TZT_LONG_TERM_TOP_K", "6")))
 
 # 疑似回忆触发词：命中才做 LLM 查询扩展（省一次 LLM 调用）
 _RECALL_HINTS = (

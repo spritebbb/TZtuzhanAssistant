@@ -8,7 +8,7 @@
 - 阶段门：artifact_revisit 只在熟悉及以上表达（初识只放行 resume_reading）；
 - surprise 互斥：已挂回访心事的产物不再当惊喜素材，全部挂过 → 无素材。
 
-运行：D:/TZtuzhanAssistant/.venv/Scripts/python -m tests.test_artifact_revisit
+运行：PROJECT_ROOT/.venv/Scripts/python -m tests.test_artifact_revisit
 """
 from __future__ import annotations
 

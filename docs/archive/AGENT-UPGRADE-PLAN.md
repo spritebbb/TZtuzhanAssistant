@@ -8,7 +8,7 @@
 
 ## 0. 一句话总结
 
-在现有 `D:\DSH\TZtuzhanAssistant` 基础上，重构后端为「对话流水线 + 工具系统 + 确认授权 + 外部 Agent 桥」四层架构：对话层保留菟菚人格与记忆，工具层扩展为可安全操控本机的工具集，新增**每步确认**机制（前端弹窗 → 用户允许/拒绝 → 执行/中止），并新增 `codex_run` / `dsh_run` 两个外部 Agent 工具，同时保留菟菚被 DSH 反向调用的 MCP 通道。
+在现有 `PROJECT_ROOT` 基础上，重构后端为「对话流水线 + 工具系统 + 确认授权 + 外部 Agent 桥」四层架构：对话层保留菟菚人格与记忆，工具层扩展为可安全操控本机的工具集，新增**每步确认**机制（前端弹窗 → 用户允许/拒绝 → 执行/中止），并新增 `codex_run` / `dsh_run` 两个外部 Agent 工具，同时保留菟菚被 DSH 反向调用的 MCP 通道。
 
 ---
 
@@ -182,7 +182,7 @@ execute(name, args, ctx)
 | `open_app` | run | ✅ | 启动应用（路径/命令，如 `notepad`, `calc`, 已知路径） |
 | `screenshot` | read | ❌ | 截取屏幕保存到 `data/screenshots/`，返回图片路径（前端可显示） |
 | `clipboard_get` / `clipboard_set` | read/write | set ✅ | 剪贴板读写 |
-| `file_ops` 升级 | write | 写/删/改名 ✅ | 操作路径限制在**白名单根目录**内（默认 `D:\DSH\TZtuzhanAssistant\workspace` + 用户显式允许的目录），禁止系统目录 |
+| `file_ops` 升级 | write | 写/删/改名 ✅ | 操作路径限制在**白名单根目录**内（默认 `PROJECT_ROOT\workspace` + 用户显式允许的目录），禁止系统目录 |
 | `file_edit` 升级 | write | ✅ | 同上 |
 | `browser_open` | run | ✅ | 打开 URL（默认浏览器） |
 
@@ -320,4 +320,4 @@ LLM 收尾 → SSE: {type:"done", content:"写好了..."}
 - 不做语音实时交互的扩展（TTS 已有，本次不动）。
 - 不做 LLM 换模型（沿用现有 OpenAI 兼容端点）。
 - 不追求 Python 沙箱的绝对安全隔离（本地可信场景，重点是防误操作而非防恶意代码）。
-- 本项目为独立仓库，不依赖/不改动任何外部 QQ bot 代码（原 `D:\DSH\TZtuzhan` 目录已不存在，仅存于历史文档记录中）。
+- 本项目为独立仓库，不依赖/不改动任何外部 QQ bot 代码（原 `PROJECT_ROOT` 目录已不存在，仅存于历史文档记录中）。

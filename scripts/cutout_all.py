@@ -59,7 +59,7 @@ def main() -> int:
         (ROOT / "assets" / "persona.png", "persona_cutout.png", False),
     ]
     # 两张设定图（会话附件）
-    att = Path(r"C:\Users\sprite\.dsh\attachments\v1\objects")
+    att = (Path.home() / ".dsh" / "attachments" / "v1" / "objects")
     set1 = att / "94" / "944a8210aafb2334f504c68076574cc2974ec28cf997522aaea9496d5184ade0"
     set2 = att / "db" / "db6f38bd876c4f88488d63543205e33dd57a12d8e83aa6dd5bdb8d180ab2accc"
     jobs.append((set1, "tuzi_cutout_v1.png", True))

@@ -2,7 +2,7 @@
 const fs = require('fs')
 const path = require('path')
 
-const OUT_DIR = 'D:/DSH/TZtuzhanAssistant/assets'
+const OUT_DIR = path.resolve(__dirname, '..', 'assets')
 
 const candidates = [
   // 暗色植物/叶子特写（偏装饰、淡雅）

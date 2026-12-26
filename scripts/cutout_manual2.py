@@ -12,7 +12,7 @@ from PIL import Image
 from rembg import remove, new_session
 
 ROOT = Path(__file__).resolve().parent.parent
-ATT = Path(r"C:\Users\sprite\.dsh\attachments\v1\objects")
+ATT = (Path.home() / ".dsh" / "attachments" / "v1" / "objects")
 
 
 def cutout(src: Path, out: Path, crop: tuple[int, int, int, int]) -> None:

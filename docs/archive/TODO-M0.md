@@ -1,13 +1,13 @@
 # 开发待办（M0 时代，已归档）
 
-> 归档说明（2026-09-20，执行：ZCode（GLM））：本文档为项目最早期（独立建仓、脱离 QQ、搭 Web 对话链路阶段）的开发待办，全部条目早已完成或被后续路线取代；且文中仓库路径仍为 `D:\DSH\TZtuzhanAssistant`（现已迁移至 `D:\TZtuzhanAssistant`）。归档仅作历史留痕，勿据此排期。当前全项目状态见 `docs/WORKTREE-2026-09-20.md`。
+> 归档说明（2026-09-20，执行：ZCode（GLM））：本文档为项目最早期（独立建仓、脱离 QQ、搭 Web 对话链路阶段）的开发待办，全部条目早已完成或被后续路线取代；且文中仓库路径仍为 `PROJECT_ROOT`（现已迁移至 `PROJECT_ROOT`）。归档仅作历史留痕，勿据此排期。当前全项目状态见 `docs/WORKTREE-2026-09-20.md`。
 
 ---
 
 # 菟菚 Web 助手（TZtuzhanAssistant）— 开发待办
 
 > 目标：把菟菚做成类 DeepSeek Harness 的拟人 Web AI 助手（流式对话 + 执行任务/调工具 + 保留人格/记忆/好感度），完全脱离 QQ。
-> 独立仓库：`D:\DSH\TZtuzhanAssistant\`（core 已从 TZtuzhan 复制，已验证对话链路无 nonebot 依赖，可零改动复用）
+> 独立仓库：`PROJECT_ROOT\`（core 已从 TZtuzhan 复制，已验证对话链路无 nonebot 依赖，可零改动复用）
 
 ---
 
@@ -57,5 +57,5 @@
 - **人格文件**：`persona-菟菚.md`（坚强独立 + 腹黑毒舌 + 地狱笑话，已全面重写）
 - **对话核心**：`core/pipeline.py` 的 `process(user_id, text)`（含人格/记忆/好感度/意图路由/工具循环）
 - **LLM**：`core/llm.py`（OpenAI 兼容，现为非流式，需加 stream）
-- **原项目**：`D:\DSH\TZtuzhan\`（QQ bot，不动；此仓库为独立 Web 助手）
+- **原项目**：`PROJECT_ROOT\`（QQ bot，不动；此仓库为独立 Web 助手）
 - **TZtuzhan 未推送 commit**：本地 9 个（人格重写/人设图/辱骂修复等），需代理后推送并重打包部署包（与本次 Web 助手无关，另办）

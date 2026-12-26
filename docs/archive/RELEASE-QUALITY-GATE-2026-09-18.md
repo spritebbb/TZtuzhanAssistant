@@ -2,11 +2,11 @@
 
 - 报告时间：2026-09-18（Asia/Shanghai）
 - 报告人：Codex
-- 工作区：`D:\TZtuzhanAssistant`
+- 工作区：`PROJECT_ROOT`
 - 当前 HEAD：`833bfac`
 - 远端基线：`origin/main` = `e1beeda`
 - 发布对象：菟菚桌面助手 `v3.1.0`，schema v42，Windows x64 Electron 桌面壳 + 本地 Python 后端
-- 关键制品：`D:\TZtuzhanAssistant\frontend\release\菟菚桌面助手 Setup 3.1.0.exe`
+- 关键制品：`PROJECT_ROOT\frontend\release\菟菚桌面助手 Setup 3.1.0.exe`
 
 ## 结论
 
@@ -31,30 +31,30 @@
 - 目标用户路径：本地单机、本地数据、本地/远程可配置模型服务。
 - 本轮变更面：加密迁移与锁定态启动、加密备份、effect ledger/降级计数、turn context/effect/prompt 拆分、恢复脚本、后端维护循环、CI、前端 Electron 44 升级与桌面外壳冒烟。
 - 安装包边界：打包 Electron 壳、前端构建产物、后端源码、插件、skills、requirements 与示例配置；不内置 Python 运行时和大型模型权重。
-- 真实数据边界：`D:\TZtuzhanAssistant\data\` 是用户真实加密数据，本轮测试均使用 `TZTUZHAN_DATA_DIR` 指向临时目录；未修改真实数据。
+- 真实数据边界：`PROJECT_ROOT\data\` 是用户真实加密数据，本轮测试均使用 `TZTUZHAN_DATA_DIR` 指向临时目录；未修改真实数据。
 
 ## 测试矩阵
 
 | 优先级 | 测试类型 | 范围 | 环境 / 方法 | 结果与证据 | 状态 |
 | --- | --- | --- | --- | --- | --- |
-| P0 | 后端全量回归 | 后端、存储、迁移、加密、API、主动性、记忆与边界用例 | `.venv`，`MEMORY_EMBED_FORCE=1`，临时 `TZTUZHAN_DATA_DIR`，`python -m pytest tests/ -q` | `175 passed in 401.43s`；`D:\TZtuzhanAssistant\.tmp\qa-gate-full-venv-20260918-2012.log` | 已验证 |
-| P0 | CI 同构后端回归 | 与 GitHub Actions 依赖子集一致的轻量 venv | `python -m pytest tests/ -q --basetemp=...` | `175 passed in 269.20s`；`D:\TZtuzhanAssistant\.tmp\qa-gate-full-20260918-1944.log` | 已验证 |
-| P0 | 前端类型检查 | Vue/TypeScript 全量静态检查 | `npx vue-tsc --noEmit` | exit 0；`D:\TZtuzhanAssistant\.tmp\qa-gate-frontend-typecheck.log` | 已验证 |
-| P0 | 前端单元测试 | 25 个测试文件 | `npm test`（Vitest 4.1.11） | `25 files / 115 tests passed`；`D:\TZtuzhanAssistant\.tmp\qa-gate-frontend-unit.log` | 已验证 |
-| P0 | 浏览器端到端 | 对话流、面板、无障碍、人格、阅读、记忆、知识库、锁定/解锁等 15 条关键路径 | `npm run test:e2e`，真实后端 + Playwright | `15 passed in 14.3s`；`D:\TZtuzhanAssistant\.tmp\qa-gate-frontend-e2e.log` | 已验证 |
-| P0 | 桌面外壳冒烟 | 主进程、preload、IPC、随包后端、首屏 DOM | Electron `v44.4.2`，CDP 真实启动，临时数据目录 | `5/5 PASS`；`D:\TZtuzhanAssistant\.tmp\qa-gate-electron-smoke.log` | 已验证 |
-| P0 | 包构建 | 生产前端构建、Electron 打包、NSIS 安装包 | `npx electron-builder --win` | exit 0，326 个归档文件，7-Zip 归档测试 `Everything is Ok`；`D:\TZtuzhanAssistant\.tmp\qa-gate-nsis-final.log`、`qa-gate-nsis-archive-test.log` | 已验证 |
-| P0 | 产物泄露扫描 | 安装包 payload 中的真实 API key/token/secret/password、数据库、keyslot、恢复密钥 | 以 `.env` 中 4 个敏感值与 release 326 个文件逐一比对 | 敏感值匹配 0，真实数据库/密钥文件匹配 0；`D:\TZtuzhanAssistant\.tmp\qa-gate-release-content-scan-final.txt` | 已验证 |
-| P0 | `app.asar` 内容检查 | 前端打包内容与敏感路径 | `asar list` 后匹配 env/db/keyslot/recovery | 669 个条目，敏感路径 0；`D:\TZtuzhanAssistant\.tmp\qa-gate-asar-files-final.txt` | 已验证 |
-| P0 | 测试数据隔离 | 验证真实 `data/` 未被本轮测试改写 | 测试前后临时数据目录隔离；检查真实数据修改时间 | 20:00 后真实 `data/` 修改文件数 0；`D:\TZtuzhanAssistant\.tmp\qa-gate-data-integrity.txt` | 已验证 |
-| P1 | 依赖锁一致性 | `package.json` 与 `package-lock.json` | `npm ci --dry-run --ignore-scripts` | exit 0；`D:\TZtuzhanAssistant\.tmp\qa-gate-npm-ci-dry-run.log` | 已验证 |
+| P0 | 后端全量回归 | 后端、存储、迁移、加密、API、主动性、记忆与边界用例 | `.venv`，`MEMORY_EMBED_FORCE=1`，临时 `TZTUZHAN_DATA_DIR`，`python -m pytest tests/ -q` | `175 passed in 401.43s`；`PROJECT_ROOT\.tmp\qa-gate-full-venv-20260918-2012.log` | 已验证 |
+| P0 | CI 同构后端回归 | 与 GitHub Actions 依赖子集一致的轻量 venv | `python -m pytest tests/ -q --basetemp=...` | `175 passed in 269.20s`；`PROJECT_ROOT\.tmp\qa-gate-full-20260918-1944.log` | 已验证 |
+| P0 | 前端类型检查 | Vue/TypeScript 全量静态检查 | `npx vue-tsc --noEmit` | exit 0；`PROJECT_ROOT\.tmp\qa-gate-frontend-typecheck.log` | 已验证 |
+| P0 | 前端单元测试 | 25 个测试文件 | `npm test`（Vitest 4.1.11） | `25 files / 115 tests passed`；`PROJECT_ROOT\.tmp\qa-gate-frontend-unit.log` | 已验证 |
+| P0 | 浏览器端到端 | 对话流、面板、无障碍、人格、阅读、记忆、知识库、锁定/解锁等 15 条关键路径 | `npm run test:e2e`，真实后端 + Playwright | `15 passed in 14.3s`；`PROJECT_ROOT\.tmp\qa-gate-frontend-e2e.log` | 已验证 |
+| P0 | 桌面外壳冒烟 | 主进程、preload、IPC、随包后端、首屏 DOM | Electron `v44.4.2`，CDP 真实启动，临时数据目录 | `5/5 PASS`；`PROJECT_ROOT\.tmp\qa-gate-electron-smoke.log` | 已验证 |
+| P0 | 包构建 | 生产前端构建、Electron 打包、NSIS 安装包 | `npx electron-builder --win` | exit 0，326 个归档文件，7-Zip 归档测试 `Everything is Ok`；`PROJECT_ROOT\.tmp\qa-gate-nsis-final.log`、`qa-gate-nsis-archive-test.log` | 已验证 |
+| P0 | 产物泄露扫描 | 安装包 payload 中的真实 API key/token/secret/password、数据库、keyslot、恢复密钥 | 以 `.env` 中 4 个敏感值与 release 326 个文件逐一比对 | 敏感值匹配 0，真实数据库/密钥文件匹配 0；`PROJECT_ROOT\.tmp\qa-gate-release-content-scan-final.txt` | 已验证 |
+| P0 | `app.asar` 内容检查 | 前端打包内容与敏感路径 | `asar list` 后匹配 env/db/keyslot/recovery | 669 个条目，敏感路径 0；`PROJECT_ROOT\.tmp\qa-gate-asar-files-final.txt` | 已验证 |
+| P0 | 测试数据隔离 | 验证真实 `data/` 未被本轮测试改写 | 测试前后临时数据目录隔离；检查真实数据修改时间 | 20:00 后真实 `data/` 修改文件数 0；`PROJECT_ROOT\.tmp\qa-gate-data-integrity.txt` | 已验证 |
+| P1 | 依赖锁一致性 | `package.json` 与 `package-lock.json` | `npm ci --dry-run --ignore-scripts` | exit 0；`PROJECT_ROOT\.tmp\qa-gate-npm-ci-dry-run.log` | 已验证 |
 | P1 | Linux CI 定义 | GitHub Actions YAML 与后端/前端 job | YAML 解析 | `yaml_ok jobs=backend,frontend`；`.github/workflows/regression.yml` | 已验证 |
-| P1 | 前端依赖安全 | npm 生产与开发依赖 | `npm audit --json` | 0 漏洞（0 critical / 0 high / 0 moderate）；`D:\TZtuzhanAssistant\.tmp\qa-gate-npm-audit-final.json` | 已验证 |
-| P1 | Python 依赖安全 | `requirements.txt` | `pip-audit -r requirements.txt` | ChromaDB 1.5.9 命中 4 个唯一公告、5 条记录且无 fix version；当前仅走 `chromadb.PersistentClient`，未暴露 HTTP Server；`D:\TZtuzhanAssistant\.tmp\qa-gate-pip-audit.json` | 部分验证 |
+| P1 | 前端依赖安全 | npm 生产与开发依赖 | `npm audit --json` | 0 漏洞（0 critical / 0 high / 0 moderate）；`PROJECT_ROOT\.tmp\qa-gate-npm-audit-final.json` | 已验证 |
+| P1 | Python 依赖安全 | `requirements.txt` | `pip-audit -r requirements.txt` | ChromaDB 1.5.9 命中 4 个唯一公告、5 条记录且无 fix version；当前仅走 `chromadb.PersistentClient`，未暴露 HTTP Server；`PROJECT_ROOT\.tmp\qa-gate-pip-audit.json` | 部分验证 |
 | P1 | 源码密钥启发式扫描 | 非构建源码中的常见密钥模式 | `rg` 启发式扫描 | 唯一命中为 `tests/security/test_secret_redaction.py` 的假 key fixture；`.env` 被 `.gitignore` 忽略且未跟踪 | 已验证 |
 | P1 | 加密迁移/备份测试 | 加密库打开、锁定态、加密备份、恢复脚本 | 已包含在 175 条后端回归中 | 自动化测试通过；真实备份/恢复演练尚未执行 | 部分验证 |
 | P1 | 回滚能力 | 恢复脚本、备份清单、旧版安装包保留 | 自动化测试 + 人工检查 | 脚本与测试通过；未做发布级“升级后回滚到旧版 + 数据恢复”完整演练 | 部分验证 |
-| P1 | 安装包签名 | Authenticode、SmartScreen 信任链 | `Get-AuthenticodeSignature` | 安装包和主程序均为 `NotSigned`；`D:\TZtuzhanAssistant\.tmp\qa-gate-signing.txt` | 阻塞 |
+| P1 | 安装包签名 | Authenticode、SmartScreen 信任链 | `Get-AuthenticodeSignature` | 安装包和主程序均为 `NotSigned`；`PROJECT_ROOT\.tmp\qa-gate-signing.txt` | 阻塞 |
 | P1 | 发布可追溯性 | 制品能否追溯到唯一 Git 提交 | `git status` / `git rev-parse` | HEAD 为 `833bfac`，但仍有已修改/未跟踪的待发布源码，制品来自 dirty working tree | 阻塞 |
 | P1 | 监控与告警 | 生产监控、告警通知、值班链路 | 代码/配置审计 | 有本地日志与 `GET /api/meta` 的 `effect_stats`；无外部告警和具名值班链路 | 部分验证 |
 | P2 | 性能与容量 | 冷启动、长会话、大量记忆、真实 embedding、并发与资源上限 | 无发布负载模型与验收阈值 | 未建立可判定的容量结论 | 未验证 |
@@ -65,22 +65,22 @@
 
 最终 NSIS 安装包：
 
-- 路径：`D:\TZtuzhanAssistant\frontend\release\菟菚桌面助手 Setup 3.1.0.exe`
+- 路径：`PROJECT_ROOT\frontend\release\菟菚桌面助手 Setup 3.1.0.exe`
 - 大小：142,260,616 bytes
 - SHA256：`92237FAF6A4941774DD85FDBE6CD29F606BE48CB5A9072DEE34FA1090E7C03D8`
 
 Blockmap：
 
-- 路径：`D:\TZtuzhanAssistant\frontend\release\菟菚桌面助手 Setup 3.1.0.exe.blockmap`
+- 路径：`PROJECT_ROOT\frontend\release\菟菚桌面助手 Setup 3.1.0.exe.blockmap`
 - SHA256：`FBE5E1F4D7B3C04547CC8FA3B75696E0FB32806405771B6331DC21608449D17F`
 
 `app.asar`：
 
-- 路径：`D:\TZtuzhanAssistant\frontend\release\win-unpacked\resources\app.asar`
+- 路径：`PROJECT_ROOT\frontend\release\win-unpacked\resources\app.asar`
 - 大小：30,838,866 bytes
 - SHA256：`F3C4F6F3AFD08F16D1E5EF619F41013A6B75821AEC9A96BB9EC3DFC5CC1255B8`
 
-哈希清单：`D:\TZtuzhanAssistant\.tmp\qa-gate-release-hashes.json`
+哈希清单：`PROJECT_ROOT\.tmp\qa-gate-release-hashes.json`
 
 ## 已覆盖
 
@@ -153,8 +153,8 @@ Blockmap：
 
 - 已保留历史安装包：2.0.0、2.1.0 仍位于 `frontend\release`。
 - 已具备恢复脚本和加密备份自动化测试。
-- 迁移 journal：`D:\TZtuzhanAssistant\encryption-migration.data.json`，当前状态为 `encrypted`。
-- 真实 keyslots 未在测试中被修改；完整性证据见 `D:\TZtuzhanAssistant\.tmp\qa-gate-data-integrity.txt`。
+- 迁移 journal：`PROJECT_ROOT\encryption-migration.data.json`，当前状态为 `encrypted`。
+- 真实 keyslots 未在测试中被修改；完整性证据见 `PROJECT_ROOT\.tmp\qa-gate-data-integrity.txt`。
 - 回滚链路尚未做发布级演练，不能将自动化测试等同于已演练。
 - 当前单机产品的日志和 `/api/meta.effect_stats` 可作为本地诊断，但生产告警责任人和通知链路尚未建立。
 
@@ -171,20 +171,20 @@ Blockmap：
 
 ## 证据索引
 
-- 后端完整 `.venv` 回归：`D:\TZtuzhanAssistant\.tmp\qa-gate-full-venv-20260918-2012.log`
-- 后端 CI 同构回归：`D:\TZtuzhanAssistant\.tmp\qa-gate-full-20260918-1944.log`
-- 前端类型检查：`D:\TZtuzhanAssistant\.tmp\qa-gate-frontend-typecheck.log`
-- 前端单测：`D:\TZtuzhanAssistant\.tmp\qa-gate-frontend-unit.log`
-- 浏览器 E2E：`D:\TZtuzhanAssistant\.tmp\qa-gate-frontend-e2e.log`
-- Electron 外壳冒烟：`D:\TZtuzhanAssistant\.tmp\qa-gate-electron-smoke.log`
-- 最终 NSIS 构建：`D:\TZtuzhanAssistant\.tmp\qa-gate-nsis-final.log`
-- 归档完整性：`D:\TZtuzhanAssistant\.tmp\qa-gate-nsis-archive-test.log`
-- 产物哈希：`D:\TZtuzhanAssistant\.tmp\qa-gate-release-hashes.json`
-- 产物泄露扫描：`D:\TZtuzhanAssistant\.tmp\qa-gate-release-content-scan-final.txt`
-- `app.asar` 清单：`D:\TZtuzhanAssistant\.tmp\qa-gate-asar-files-final.txt`
-- 依赖锁一致性：`D:\TZtuzhanAssistant\.tmp\qa-gate-npm-ci-dry-run.log`
-- npm 审计：`D:\TZtuzhanAssistant\.tmp\qa-gate-npm-audit-final.json`
-- Python 审计：`D:\TZtuzhanAssistant\.tmp\qa-gate-pip-audit.json`
-- 签名状态：`D:\TZtuzhanAssistant\.tmp\qa-gate-signing.txt`
-- 真实数据隔离与完整性：`D:\TZtuzhanAssistant\.tmp\qa-gate-data-integrity.txt`
-- CI 定义：`D:\TZtuzhanAssistant\.github\workflows\regression.yml`
+- 后端完整 `.venv` 回归：`PROJECT_ROOT\.tmp\qa-gate-full-venv-20260918-2012.log`
+- 后端 CI 同构回归：`PROJECT_ROOT\.tmp\qa-gate-full-20260918-1944.log`
+- 前端类型检查：`PROJECT_ROOT\.tmp\qa-gate-frontend-typecheck.log`
+- 前端单测：`PROJECT_ROOT\.tmp\qa-gate-frontend-unit.log`
+- 浏览器 E2E：`PROJECT_ROOT\.tmp\qa-gate-frontend-e2e.log`
+- Electron 外壳冒烟：`PROJECT_ROOT\.tmp\qa-gate-electron-smoke.log`
+- 最终 NSIS 构建：`PROJECT_ROOT\.tmp\qa-gate-nsis-final.log`
+- 归档完整性：`PROJECT_ROOT\.tmp\qa-gate-nsis-archive-test.log`
+- 产物哈希：`PROJECT_ROOT\.tmp\qa-gate-release-hashes.json`
+- 产物泄露扫描：`PROJECT_ROOT\.tmp\qa-gate-release-content-scan-final.txt`
+- `app.asar` 清单：`PROJECT_ROOT\.tmp\qa-gate-asar-files-final.txt`
+- 依赖锁一致性：`PROJECT_ROOT\.tmp\qa-gate-npm-ci-dry-run.log`
+- npm 审计：`PROJECT_ROOT\.tmp\qa-gate-npm-audit-final.json`
+- Python 审计：`PROJECT_ROOT\.tmp\qa-gate-pip-audit.json`
+- 签名状态：`PROJECT_ROOT\.tmp\qa-gate-signing.txt`
+- 真实数据隔离与完整性：`PROJECT_ROOT\.tmp\qa-gate-data-integrity.txt`
+- CI 定义：`PROJECT_ROOT\.github\workflows\regression.yml`

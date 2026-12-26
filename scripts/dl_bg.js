@@ -2,7 +2,7 @@
 const fs = require('fs')
 const path = require('path')
 
-const OUT_DIR = 'D:/DSH/TZtuzhanAssistant/assets'
+const OUT_DIR = path.resolve(__dirname, '..', 'assets')
 
 // 候选：优先直接的图片直链
 const candidates = [

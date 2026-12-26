@@ -12,7 +12,7 @@ from PIL import Image
 from rembg import remove, new_session
 
 ROOT = Path(__file__).resolve().parent.parent
-ATT = Path(r"C:\Users\sprite\.dsh\attachments\v1\objects")
+ATT = (Path.home() / ".dsh" / "attachments" / "v1" / "objects")
 V2 = ATT / "db" / "db6f38bd876c4f88488d63543205e33dd57a12d8e83aa6dd5bdb8d180ab2accc"
 
 

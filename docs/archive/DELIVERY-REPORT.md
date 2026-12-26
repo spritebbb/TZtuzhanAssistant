@@ -120,7 +120,7 @@ f2c6f2e refactor(P0): 归档旧单文件架构至 _legacy/
 ### 5.1 启动
 
 ```bash
-cd D:\DSH\TZtuzhanAssistant
+cd PROJECT_ROOT
 .\.venv\Scripts\python.exe -m backend.main   # 后端 127.0.0.1:8801
 cd frontend && npm run dev                    # 前端（或 build 后 Electron）
 ```
@@ -140,7 +140,7 @@ cd frontend && npm run dev                    # 前端（或 build 后 Electron�
 ### 5.3 验证测试
 
 ```bash
-cd D:\DSH\TZtuzhanAssistant
+cd PROJECT_ROOT
 .\.venv\Scripts\python.exe tests/test_p1_base.py
 .\.venv\Scripts\python.exe tests/test_p3_confirm.py
 .\.venv\Scripts\python.exe tests/test_p4_system.py

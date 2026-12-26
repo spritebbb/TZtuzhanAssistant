@@ -147,7 +147,7 @@ start.bat
 ## 🚀 快速开始
 
 1. 从上方下载 **轻量部署包** 或 **大杯部署包**。
-2. 解压到英文路径（如 `D:\Tuzhan`），双击 `Start-Tuzhan.bat`。
+2. 解压到英文路径（如 `PROJECT_ROOT`），双击 `Start-Tuzhan.bat`。
 3. 首次运行时在自动打开的 `.env` 中填写 `LLM_API_KEY`，保存后返回终端继续。
 4. 浏览器打开 `http://127.0.0.1:8801` 后即可聊天。
 
@@ -234,7 +234,7 @@ voice: zh-CN-XiaoyiNeural
 1. **下载**：到 [v3.1.0 Releases 页面](https://github.com/spritebbb/TZtuzhanAssistant/releases/tag/v3.1.0) 下载部署包：
    - `TZtuzhanAssistant-Deploy-vX.X.X.zip` — 轻量版（embedding 用 bge-small-zh-v1.5，约 100MB）
    - `TZtuzhanAssistant-Deploy-Full-vX.X.X-Large.zip` — 大杯版 / Large（embedding 用 bge-m3，约 1.2GB，语义检索效果最好）
-2. **解压**到任意目录（建议英文路径，如 `D:\Tuzhan`）。
+2. **解压**到任意目录（建议英文路径，如 `PROJECT_ROOT`）。
 3. **双击 `Start-Tuzhan.bat`**。脚本会自动完成：
    - 检测 / 创建 `.venv` 虚拟环境；
    - 安装 `requirements.txt` 全部依赖（首次较慢，1~2 GB，请耐心等待）；

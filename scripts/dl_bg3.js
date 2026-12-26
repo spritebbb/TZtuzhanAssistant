@@ -1,7 +1,7 @@
 // 用 Unsplash source 服务按关键词拿植物背景图（可复现性差但主题可控）
 const fs = require('fs')
 const path = require('path')
-const OUT_DIR = 'D:/DSH/TZtuzhanAssistant/assets'
+const OUT_DIR = path.resolve(__dirname, '..', 'assets')
 
 // source.unsplash.com 已停用；改用 Pexels API 无 key 不行。改试 pixabay CDN 直达 / unsplash feature
 // 这里用 loremflickr 作植物关键词下载（免费，按关键词给图）

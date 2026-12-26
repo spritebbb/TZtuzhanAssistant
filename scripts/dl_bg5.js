@@ -2,7 +2,7 @@
 const fs = require('fs')
 const path = require('path')
 
-const OUT_DIR = 'D:/DSH/TZtuzhanAssistant/assets'
+const OUT_DIR = path.resolve(__dirname, '..', 'assets')
 const UA = { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36', 'accept': 'text/html,image/*' }
 
 const searches = [
