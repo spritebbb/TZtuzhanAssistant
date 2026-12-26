@@ -41,43 +41,50 @@ MUST_STAY_CHAT = [
     "晚安，明天见",
 ]
 
-fails: list[str] = []
 
-for t in MUST_OPEN_CHANNEL:
-    matched = match_skills(t, SKILLS)
-    if not matched:
-        fails.append(f"未命中任何技能: {t}")
-        continue
-    if not _tool_loop_enabled(t, None, matched, ephemeral=False, mock=False):
-        names = [s.name for s in matched]
-        fails.append(f"命中技能 {names} 但未打开工具通道: {t}")
+def test_main() -> None:
+    """原生入口：命中技能后打开工具通道、纯聊天不误开、工具名词边界 一次校验完。"""
+    fails: list[str] = []
 
-for t in MUST_STAY_CHAT:
-    matched = match_skills(t, SKILLS)
-    if _tool_loop_enabled(t, None, matched, ephemeral=False, mock=False):
-        fails.append(f"纯聊天不应打开工具循环: {t}")
+    for t in MUST_OPEN_CHANNEL:
+        matched = match_skills(t, SKILLS)
+        if not matched:
+            fails.append(f"未命中任何技能: {t}")
+            continue
+        if not _tool_loop_enabled(t, None, matched, ephemeral=False, mock=False):
+            names = [s.name for s in matched]
+            fails.append(f"命中技能 {names} 但未打开工具通道: {t}")
 
-# 工具名词边界：中文紧邻要命中，英文单词内部不能误命中
-BOUNDARY = [
-    (Skill(name="x", description="用 editor 改文件", content=""), "edit", []),
-    (Skill(name="x", description="用edit改文件", content=""), "edit", ["edit"]),
-    (Skill(name="x", description="用agent_fanout并行", content=""), "agent_fanout", ["agent_fanout"]),
-    (Skill(name="x", description="", content="调用 web_search 查资料"), "web_search", ["web_search"]),
-]
-for skill, name, expect in BOUNDARY:
-    got = skills_reference_tools([skill], [name])
-    if got != expect:
-        fails.append(f"词边界错误: {name} 期望 {expect} 实得 {got}")
+    for t in MUST_STAY_CHAT:
+        matched = match_skills(t, SKILLS)
+        if _tool_loop_enabled(t, None, matched, ephemeral=False, mock=False):
+            fails.append(f"纯聊天不应打开工具循环: {t}")
 
-# 临时轮 / 测试模式仍然关闭工具循环（不因技能旁路）
-matched_probe = match_skills("带我看你能做什么", SKILLS)
-for kwargs in ({"ephemeral": True, "mock": False}, {"ephemeral": False, "mock": True}):
-    if _tool_loop_enabled("带我看你能做什么", None, matched_probe, **kwargs):
-        fails.append(f"ephemeral/mock 下不应打开工具循环: {kwargs}")
+    # 工具名词边界：中文紧邻要命中，英文单词内部不能误命中
+    BOUNDARY = [
+        (Skill(name="x", description="用 editor 改文件", content=""), "edit", []),
+        (Skill(name="x", description="用edit改文件", content=""), "edit", ["edit"]),
+        (Skill(name="x", description="用agent_fanout并行", content=""), "agent_fanout", ["agent_fanout"]),
+        (Skill(name="x", description="", content="调用 web_search 查资料"), "web_search", ["web_search"]),
+    ]
+    for skill, name, expect in BOUNDARY:
+        got = skills_reference_tools([skill], [name])
+        if got != expect:
+            fails.append(f"词边界错误: {name} 期望 {expect} 实得 {got}")
 
-assert not fails, "技能→工具通道回归失败:\n" + "\n".join(fails)
-print(
-    f"[OK] 技能→工具通道: {len(MUST_OPEN_CHANNEL)} 条命中技能后打开工具通道, "
-    f"{len(MUST_STAY_CHAT)} 条纯聊天不受影响, {len(BOUNDARY)} 条词边界正确"
-)
-print("\n=== 技能→工具通道回归: 全部通过 ===")
+    # 临时轮 / 测试模式仍然关闭工具循环（不因技能旁路）
+    matched_probe = match_skills("带我看你能做什么", SKILLS)
+    for kwargs in ({"ephemeral": True, "mock": False}, {"ephemeral": False, "mock": True}):
+        if _tool_loop_enabled("带我看你能做什么", None, matched_probe, **kwargs):
+            fails.append(f"ephemeral/mock 下不应打开工具循环: {kwargs}")
+
+    assert not fails, "技能→工具通道回归失败:\n" + "\n".join(fails)
+    print(
+        f"[OK] 技能→工具通道: {len(MUST_OPEN_CHANNEL)} 条命中技能后打开工具通道, "
+        f"{len(MUST_STAY_CHAT)} 条纯聊天不受影响, {len(BOUNDARY)} 条词边界正确"
+    )
+    print("\n=== 技能→工具通道回归: 全部通过 ===")
+
+
+if __name__ == "__main__":
+    test_main()

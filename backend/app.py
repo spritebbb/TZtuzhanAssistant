@@ -46,7 +46,6 @@ from .api import (
     situation,
     offline_recap,
     desktop,
-    tour,
     telemetry,
     possibilities,
     plugins as plugins_api,
@@ -291,7 +290,6 @@ def create_app() -> FastAPI:
     app.include_router(colists.router)
     app.include_router(memory_admin.router)
     app.include_router(shared_resources.router)
-    app.include_router(tour.router)
     app.include_router(telemetry.router)
     app.include_router(companion_requests.router)
     app.include_router(activity_drafts.router)

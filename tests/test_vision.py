@@ -19,19 +19,29 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan_test_vision_"))
-# 测试环境收敛（对齐 test_http_endpoints）：embedding 走哈希、关 Mem0/搜索/天气，
-# 独立子进程运行，显式赋值不泄漏。
+# 测试环境收敛（对齐 test_http_endpoints）：embedding 走哈希、关天气。
+# Phase 0 Slice 0.3：MEMORY_MEM0 开关已随 Mem0 通道删除，不再设置。
 os.environ["MEMORY_EMBED_FORCE"] = "1"
-os.environ["MEMORY_MEM0"] = "0"
 os.environ["MEMORY_V2"] = "0"
 os.environ["MOOD_CITY"] = ""
-os.environ["SEARCH_ENABLED"] = "0"
 
 from backend.core import vision  # noqa: E402
 from backend.core.config import config  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_search(monkeypatch, isolated_data_dir):
+    """本组用例不需要联网检索：只在单个用例内关掉（以前写在模块级 os.environ 上，
+    会一直留到整个 pytest 会话，别的用例一旦 config.reload() 就继承
+    SEARCH_ENABLED=0 而静默拿到空结果）。"""
+    monkeypatch.setenv("SEARCH_ENABLED", "0")
+    monkeypatch.setattr(config, "search_enabled", False)
+
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + b"0" * 16
 

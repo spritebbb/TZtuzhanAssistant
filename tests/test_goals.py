@@ -113,5 +113,10 @@ def main() -> None:
     print("共同目标 M3.3 测试通过")
 
 
+def test_main() -> None:
+    """原生入口：验证共同目标的生命周期、真实进展、提醒克制与事件/产物。"""
+    main()
+
+
 if __name__ == "__main__":
     main()

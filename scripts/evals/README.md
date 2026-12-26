@@ -3,7 +3,7 @@
 默认 smoke 完全离线，以 27 条脱敏 fixture 的参考回复检查确定性规则：
 
 ```powershell
-python -m backend.evals.runner --output .tmp/q1-smoke.json
+python -m scripts.evals.runner --output .tmp/q1-smoke.json
 ```
 
 报告记录固定随机种子、fixture hash、`scorer_version`、配置白名单快照、逐 case hash、失败原因和聚合分数，不记录 API Key。真实模型输出先整理为 `case_id -> CandidateOutput`，自然度使用 1–5 分并附证据，再交给 `run_offline` 和 `release_gate` 比较基线。

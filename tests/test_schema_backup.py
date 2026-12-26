@@ -82,14 +82,31 @@ def main() -> None:
         os.environ["MEMORY_V2"] = "0"
         os.environ["MEMORY_MEM0"] = "0"
         # P3-04 E 惰性化后 config 实例在 import 期就固化了 data_dir，此刻再改 env
-        # 已经太晚（首次连接会去升级另一个库）；直接把权威路径指到本测试的
+        # 已经太晚（首次连接会去升级另一个库）；必须把权威路径指到本测试的
         # runtime 目录，下面的版本守卫断言的才是这里造出来的库。
-        from backend.core.config import config as _config
-
-        _config.data_dir = runtime
+        #
+        # Slice 0.2 驳回 #2：**必须走 db.rebind_data_dir()**，不能只改
+        # config.data_dir——
+        #   1) rebind 会先关掉 conftest 夹具留下的连接。只改 config 的话
+        #      `_ensure_connected()` 看到 _conn 非空直接返回，runtime/bot.db
+        #      永远停在 v0（断言 0 == 51 的根因）；
+        #   2) rebind 不带 template_db → `_template_fast_open` 为 False，
+        #      首次连接才会跑完整 `_prepare_schema`，把 v0 库真升级到 v51
+        #      并留下升级前快照。
         from backend.core.userdb import db
         from backend.session import store
         from backend.agent import session
+
+        db.rebind_data_dir(runtime)
+
+        # store / agent.session 的库路径是 import 期固化的模块常量（只改
+        # config.data_dir 不会跟着走），且建表只在模块级 _initialized 为 False
+        # 时执行一次。这里把两处一起指到本测试的 runtime 目录并清掉初始化位，
+        # 否则 runtime/ 里造出来的 v0 库永远不会被打开升级、也就没有升级前快照。
+        store._DB = runtime / "sessions.db"
+        store._initialized = False
+        session._DB = runtime / "agent_tasks.db"
+        session._initialized = False
 
         # P3-04 E 惰性化：导入不再立即开库/升级，需显式触发首次连接
         # （升级前快照逻辑随首次连接执行，语义不变）
@@ -142,11 +159,16 @@ def main() -> None:
             "bot.db", "sessions.db", "agent_tasks.db",
         }
 
-        db.conn.close()
-        from backend.core.log import logger
-        logger.remove()
+        # 用 db.close() 而不是 db.conn.close()：前者把 _conn 置回 None，
+        # 后者留下一个「已关闭但仍非 None」的连接对象（下一次 .conn 会抛错）。
+        db.close()
 
     print("[OK] schema upgrade snapshot + integrity check + conservative restore")
+
+
+def test_main() -> None:
+    """原生入口：验证库结构升级前快照、完整性校验与不覆盖的保守恢复。"""
+    main()
 
 
 if __name__ == "__main__":

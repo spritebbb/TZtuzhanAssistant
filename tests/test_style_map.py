@@ -76,6 +76,11 @@ async def _capture(uid: str) -> list[dict]:
 
 
 async def test_style_map_injection_gating() -> None:
+    # 自备前置数据：≥2 次的场景由本用例自己登记（以前依赖 test_extract_style_map
+    # 在同一个库里留下的行；每用例独立库后「纳入注入」的断言恒红）。
+    db.ensure_user(UID)
+    db.add_style_map(UID, "倾诉烦恼时", "喜欢用短句+省略号")
+    db.add_style_map(UID, "倾诉烦恼时", "短句为主，偶尔省略号")  # count=2 + 最新风格
     # 只观察到 1 次的场景不注入（不稳定不演化）
     db.add_style_map(UID, "一次性的场景", "一次性风格")
     affection.set_affection(UID, 60)  # 亲密
@@ -115,6 +120,9 @@ async def test_style_map_injection_gating() -> None:
 
 async def test_style_map_sovereignty() -> None:
     # 主权删除：删掉后 get_style_map 不再返回
+    # 自备前置数据（以前靠 test_extract_style_map 留下的「开玩笑时」行）
+    db.ensure_user(UID)
+    db.add_style_map(UID, "开玩笑时", "会接梗反杀")
     rows = db.get_style_map(UID)
     target = next(s for s in rows if s["situation"] == "开玩笑时")
     assert db.del_style_map(UID, target["id"]) is True

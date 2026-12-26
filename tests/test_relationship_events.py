@@ -196,5 +196,10 @@ async def main() -> None:
     print("\n=== M2 Sprint 2 关系事件内核：全部通过 ===")
 
 
+async def test_main() -> None:
+    """原生入口：验证关系事件内核的类型注册、幂等、过期、纠正、级联作废与自然回忆。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

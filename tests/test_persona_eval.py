@@ -11,7 +11,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.evals.persona import evaluate_deterministic, hard_violations, load_cases
+from scripts.evals.persona import evaluate_deterministic, hard_violations, load_cases
 
 
 def test_dataset_and_references() -> None:

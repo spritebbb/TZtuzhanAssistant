@@ -342,3 +342,55 @@ def suite_reference_list_unavailable_is_none_not_empty(monkeypatch):
 
     monkeypatch.setattr(runtime, "database_key_or_none", _locked)
     assert m._referenced_image_names() is None
+
+
+# ---- 14. 数据目录夹具：进程内三处状态必须一起搬走 ----
+
+def suite_isolated_data_dir_rebinds_cleanly(isolated_data_dir):
+    """isolated_data_dir 必须让 config / userdb / features 一起指向临时目录。
+
+    只改 config.data_dir 不够：userdb 持有已打开的连接（惰性重连时按
+    config.data_dir 找库，但也可能沿用旧连接），features 在 import 时就把
+    _FLAGS_PATH 固化成模块常量——漏一处，用例仍会读写真实 data/ 里的实库。
+    """
+    from backend.core import features
+    from backend.core import userdb as userdb_mod
+    from backend.core.config import PROJECT_ROOT
+    from backend.core.config import config as app_config
+
+    target = Path(isolated_data_dir).resolve()
+    real_data = (PROJECT_ROOT / "data").resolve()
+
+    assert Path(app_config.data_dir).resolve() == target, "config.data_dir 未切到临时目录"
+    assert Path(userdb_mod.config.data_dir).resolve() == target, "userdb 侧 config 不一致"
+
+    # userdb.db 实际连的库文件（conn 惰性开库 → 这里会走金模板快开分支）
+    main_file = next(
+        Path(row[2])
+        for row in userdb_mod.db.conn.execute("PRAGMA database_list")
+        if row[1] == "main"
+    )
+    assert main_file.resolve() == (target / "bot.db").resolve(), (
+        f"userdb 连的库不在临时目录：{main_file}"
+    )
+
+    # 功能开关文件（模块常量）也必须在临时目录
+    assert Path(features._FLAGS_PATH).resolve().parent == target, (
+        f"features._FLAGS_PATH 未跟着搬：{features._FLAGS_PATH}"
+    )
+
+    # 真实 data/ 一处都不能被指到（既不是它本身，也不在它下面）
+    for path in (
+        app_config.data_dir,
+        userdb_mod.config.data_dir,
+        features._FLAGS_PATH,
+        main_file,
+    ):
+        resolved = Path(path).resolve()
+        assert resolved != real_data, f"{resolved} 指向真实 data/"
+        assert real_data not in resolved.parents, f"{resolved} 落在真实 data/ 之下"
+
+    # 金模板库确实是 v51 形态：v51 新增表存在（快开跳过了建表，表必须本来就在）
+    assert userdb_mod.db.conn.execute(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='interest_feeds'"
+    ).fetchone()[0] == 1, "金模板库缺 v51 表，快开分支会拿到不完整 schema"

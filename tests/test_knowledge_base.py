@@ -23,7 +23,7 @@ from backend.core import knowledge  # noqa: E402
 from backend.core.knowledge import KnowledgeError  # noqa: E402
 
 
-def _test_chunking() -> None:
+def test_chunking() -> None:
     # 短文本：一整块，不切
     assert knowledge.chunk_text("短短的一段", 600, 120) == ["短短的一段"]
     # 空文本：无块
@@ -45,7 +45,7 @@ def _test_chunking() -> None:
     print("[OK] 分块：边界/重叠/碎渣合并/参数收敛")
 
 
-def _test_parse() -> None:
+def test_parse() -> None:
     # utf-8 文本
     assert knowledge.parse_document("txt", "你好，菟菚".encode("utf-8")) == "你好，菟菚"
     # gb18030 文本
@@ -95,7 +95,7 @@ def _fake_vector_delete(user_id, kind, record_id):
 _FAKE_STORE: dict = {}
 
 
-def _test_ingest_and_recall() -> None:
+def test_ingest_and_recall() -> None:
     from backend.core.memory import vector_store
     from backend.core.userdb import db
 
@@ -188,7 +188,7 @@ def _test_ingest_and_recall() -> None:
     print("[OK] 入库/检索门控/删除/超限拒绝/并发上限")
 
 
-def _test_reset_coverage() -> None:
+def test_reset_coverage() -> None:
     from backend.core import reset as reset_mod
     from backend.core.userdb import db
 
@@ -201,7 +201,7 @@ def _test_reset_coverage() -> None:
     print("[OK] 重置覆盖：kb 两表在 reset 清单且 schema 已建")
 
 
-async def _test_api() -> None:
+async def test_api() -> None:
     from fastapi.testclient import TestClient
 
     from backend.app import create_app
@@ -259,7 +259,7 @@ async def _test_api() -> None:
     print("[OK] API：上传/列表/格式拒绝/大小门控/删除闭环")
 
 
-async def _test_extract_opinions_api() -> None:
+async def test_extract_opinions_api() -> None:
     """书架面板「读出观点」：LLM 提炼 → save_opinion 落库 → 列表/撤销闭环。"""
     from unittest.mock import patch
 
@@ -310,12 +310,12 @@ async def _test_extract_opinions_api() -> None:
 
 
 async def _run() -> None:
-    _test_chunking()
-    _test_parse()
-    _test_ingest_and_recall()
-    _test_reset_coverage()
-    await _test_api()
-    await _test_extract_opinions_api()
+    test_chunking()
+    test_parse()
+    test_ingest_and_recall()
+    test_reset_coverage()
+    await test_api()
+    await test_extract_opinions_api()
 
 
 if __name__ == "__main__":

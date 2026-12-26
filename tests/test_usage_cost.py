@@ -15,25 +15,36 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ["MEMORY_EMBED_FORCE"] = "1"
 os.environ["MEMORY_MEM0"] = "0"
 os.environ["MEMORY_V2"] = "0"
 os.environ["MOOD_CITY"] = ""
-os.environ["SEARCH_ENABLED"] = "0"
 # 不继承外部价格配置，锁定本测试的默认价断言
 os.environ.pop("LLM_PRICE_INPUT_PER_MTOK", None)
 os.environ.pop("LLM_PRICE_OUTPUT_PER_MTOK", None)
 
 _TEST_TMP = Path(tempfile.mkdtemp(prefix="tz_usage_cost_test_"))
 _TEST_TMP.mkdir(parents=True, exist_ok=True)
-os.environ["TZTUZHAN_DATA_DIR"] = str(_TEST_TMP)
+os.environ.setdefault("TZTUZHAN_DATA_DIR", str(_TEST_TMP))  # 收集期不夺 conftest 的隔离目录
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 from backend.app import app  # noqa: E402
 from backend.core.config import config  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_search(monkeypatch, isolated_data_dir):
+    """本组用例不需要联网检索：只在单个用例内关掉（以前写在模块级 os.environ 上，
+    会一直留到整个 pytest 会话，别的用例一旦 config.reload() 就继承
+    SEARCH_ENABLED=0 而静默拿到空结果）。"""
+    monkeypatch.setenv("SEARCH_ENABLED", "0")
+    monkeypatch.setattr(config, "search_enabled", False)
+
 
 # 注意：不 patch PROJECT_ROOT——config.reload() 会连带把人格文件等路径解析搬到
 # 临时目录（2026-09-27 实证 ensure_library 崩）。POST 成功路径改为直接对 config

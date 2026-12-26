@@ -1533,7 +1533,9 @@ async def _process_locked(user_id: str, text: str, *, mock: bool = False, merged
         except Exception:
             logger.exception("[pipeline] 记忆后台任务启动失败")
 
-    # 6.2) 记忆引擎 v2：后台提炼画像 / Mem0 记忆管理（失败静默，不阻塞回复）
+    # 6.2) 记忆引擎 v2 钩子（失败静默，不阻塞回复）。Phase 0 Slice 0.3 起
+    # on_message 是空实现（Mem0 通道已删），保留调用点是为了让「谁在写记忆」
+    # 仍然只有一个入口，等调用方一起清理。
     try:
         from .memory.engine import on_message
 

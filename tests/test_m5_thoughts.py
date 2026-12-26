@@ -9,6 +9,8 @@ import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan_test_m5_"))
@@ -19,8 +21,14 @@ from backend.core.narrative_planner import plan_next  # noqa: E402
 from backend.core.userdb import db, save_promise  # noqa: E402
 
 from backend.core import features  # noqa: E402
-# D12：本组断言「投递成功」，意愿骰子按分钟播种会随机假红；骰子另有专测，这里关掉。
-features.set_flag("willingness_enabled", False)
+
+
+@pytest.fixture(autouse=True)
+def _module_flags(isolated_data_dir):
+    """收集期不留全局开关副作用：用例执行时（数据目录已隔离）再设置。"""
+    # D12：本组断言「投递成功」，意愿骰子按分钟播种会随机假红；骰子另有专测，这里关掉。
+    features.set_flag("willingness_enabled", False)
+    yield
 
 UID = "assistant-main"
 NOW = datetime.now()
@@ -160,6 +168,11 @@ async def main() -> None:
     await _test_express_flow()
     _test_dismiss_and_cascade()
     print("\n=== M5 未完成心事：全部通过 ===")
+
+
+async def test_main() -> None:
+    """原生入口：验证 M5 未完成心事的生产者幂等、Planner 门控、每日一条表达与用户主权。"""
+    await main()
 
 
 if __name__ == "__main__":

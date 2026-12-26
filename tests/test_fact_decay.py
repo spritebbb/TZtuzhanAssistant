@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ["TZTUZHAN_DATA_DIR"] = tempfile.mkdtemp(prefix="tztuzhan_test_decay_")
+os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan_test_decay_"))
 os.environ["MEMORY_V2"] = "0"
 
 from backend.core import affection, daily  # noqa: E402
@@ -141,6 +141,11 @@ async def main() -> None:
     _test_single_scan_instant()
     await _test_empty_batch_and_two_day_trigger()
     print("\n=== M1 事实自然衰减回归全部通过 ===")
+
+
+async def test_main() -> None:
+    """原生入口：验证事实自然衰减的到期清理、pinned 保留、幂等与跨日触发。"""
+    await main()
 
 
 if __name__ == "__main__":

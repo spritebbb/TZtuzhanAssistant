@@ -7,6 +7,7 @@ POST /api/encryption/enable → 迁移完成 → 数据经加密库可读、人�
 """
 from __future__ import annotations
 
+import gc
 import json
 import os
 import shutil
@@ -17,26 +18,88 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-DATA = tempfile.mkdtemp(prefix="tztuzhan_enc_enable_")
-os.environ["TZTUZHAN_DATA_DIR"] = DATA
+# 一次性根目录：DATA 与迁移产生的 ``data.plaintext-*`` 兄弟目录都关在里面。
+_ROOT = tempfile.mkdtemp(prefix="tztuzhan_enc_enable_")
+DATA = str(Path(_ROOT) / "data")
+os.environ.setdefault("TZTUZHAN_DATA_DIR", DATA)  # 收集期不夺 conftest 的隔离目录
 os.environ.setdefault("MEMORY_V2", "0")
 os.environ.setdefault("MEMORY_MEM0", "0")
 
 PASS = "enable-flow 口令"
 
 
-def _make_plaintext_data() -> None:
-    from backend.session import store as session_store
+def _release_vector_store() -> None:
+    """Slice 0.3 驳回 #1：切目录前先放掉 Chroma 的 SQLite 句柄。
 
+    ``chromadb.PersistentClient`` 会钉住 ``DATA/chroma`` 的 SQLite（含 -wal/-shm
+    与迁移用的目录句柄），迁移引擎 rename 整个数据目录时 Windows 报 WinError 5
+    （拒绝访问）。xdist 场景下别的 worker 已把向量库初始化过，_client 往往非空，
+    句柄就更容易残留。``_collections`` 里缓存的 collection 对象自身也持连接，
+    所以连同缓存一起清空，再 gc 收一轮，释放被循环引用挂住的最后引用。
+    """
+    try:
+        from backend.core.memory import vector_store
+
+        vector_store.shutdown()
+        # 缓存对象自己持连接：只清 _client 会留下指向旧目录的 collection。
+        vector_store._collections.clear()
+    except Exception:  # noqa: BLE001 - 释放失败不该掩盖真正的迁移断言
+        pass
+    gc.collect()
+
+
+def _rebind_all_to(data: Path) -> None:
+    """把进程内所有「导入期固化了路径」的东西显式搬到 data。
+
+    Slice 0.2 驳回 #2：conftest 的 isolated_data_dir 已经把 config.data_dir /
+    userdb / session.store._DB / agent.session._DB 搬到用例自己的 tmp_path。
+    只设 TZTUZHAN_DATA_DIR 环境变量对已创建的 config 单例无效——数据会写进
+    tmp_path，而本用例的明文目录是 DATA，迁移时目录切换（rename）撞上仍被
+    tmp_path 连接占用的句柄，报 WinError 5。
+    """
+    # Slice 0.3 驳回 #1：先放句柄再改路径，否则重建出来的 client 又钉住旧目录。
+    _release_vector_store()
+
+    from backend.core import features
+    from backend.core import persona_profiles as profiles
+    from backend.core import userdb as userdb_mod
+    from backend.session import store as session_store
+    from backend.agent import session as agent_session
+
+    userdb_mod.config.rebind_data_dir(data)
+    userdb_mod.db.rebind_data_dir(data)
+    features.rebind_data_dir(data)
+    # 人格库同样要跟过来：_ROOT/_STATE 是一对（_STATE 用旧 _ROOT 拼出来的兄弟
+    # 常量），只改 config.data_dir 的话 ensure_library 仍会往上一份目录里建卡，
+    # 「人格文件库随迁」这条断言就只是在断言上一次的残留。
+    profiles._ROOT = data / "personas"
+    profiles._STATE = profiles._ROOT / "active.json"
+    profiles._cached_active_id = None
+    profiles._cached_state_mtime = 0.0
+
+    session_store._DB = data / "sessions.db"
+    session_store._initialized = False
+    session_store._init()
+    session_store._initialized = True
+
+    agent_session._DB = data / "agent_tasks.db"
+    agent_session._initialized = False
+    agent_session._init()
+    agent_session._initialized = True
+
+
+def _make_plaintext_data() -> None:
     data = Path(DATA)
     data.mkdir(parents=True, exist_ok=True)
+    _rebind_all_to(data)
+
     from backend.core.userdb import db
 
     db._ensure_connected()
     db.ensure_user("assistant-main")
     db.add_fact("assistant-main", "启用加密前的事实")
     db.close()
-    session_store.init()
+
     from backend.agent import session as agent_session
 
     agent_session._connect().close()
@@ -72,6 +135,9 @@ def main() -> None:
         assert r.status_code == 400, r.text
 
         # 一键启用（现场初始化密钥槽 + 迁移 + 向量重建调度）
+        # Slice 0.3 驳回 #1：create_app / status 查询可能已把向量库懒初始化到
+        # DATA/chroma，迁移要 rename 这个目录，先放掉 SQLite 句柄再 POST。
+        _release_vector_store()
         r = client.post("/api/encryption/enable",
                         json={"passphrase": PASS, "passphrase_repeat": PASS})
         assert r.status_code == 200, r.text
@@ -110,8 +176,21 @@ def main() -> None:
         assert st["journal_state"] == "encrypted"
 
     reset_for_testing()
-    shutil.rmtree(DATA, ignore_errors=True)
+    # 收尾：先关常驻连接再删整个一次性根目录（Windows 下 -wal/-shm 句柄未释放
+    # 时 rmtree 会留残骸）。
+    try:
+        from backend.core import telemetry as _telemetry
+
+        _telemetry.close_for_tests()
+    except Exception:  # noqa: BLE001 - 关不掉不影响结论
+        pass
+    shutil.rmtree(_ROOT, ignore_errors=True)
     print("\n=== P3-04 E 启用加密全流程：全部通过 ===")
+
+
+def test_main() -> None:
+    """原生入口：验证「启用加密」一键 API 的迁移、加密态读取、人格与配置随迁及 cleanup 全流程。"""
+    main()
 
 
 if __name__ == "__main__":

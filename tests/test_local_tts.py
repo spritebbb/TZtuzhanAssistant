@@ -219,7 +219,10 @@ def test_synth_cache_and_fallback() -> None:
 
 
 def test_voice_profiles() -> None:
+    # 自备前置数据：声纹档案由本用例自己登记（以前靠 test_synth_cache_and_fallback
+    # 顺手调 _install_profile()，每个用例独立库后那就是「空表断言」恒红）。
     db.ensure_user("ltts-user")
+    _install_profile()
     p1 = enabled_voice_profile(PERSONA)
     assert p1 is not None and p1["provider_version"] == CAPS["provider_version"]
     assert p1["ref_text"] == "这是参考音频"

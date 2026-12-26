@@ -4,11 +4,33 @@ import asyncio
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from backend.plugins import loader
 from backend.tools.base import ToolRegistry
 from backend.tools.builtin.register_all import register_all
 from backend.tools.safety import check_command, check_path, allowed_roots
+
+
+@pytest.fixture(autouse=True)
+def _ensure_tools(isolated_data_dir) -> None:
+    """每个 test_* 用例都装载内置 + 全部插件工具。
+
+    Slice 0.2 审查驳回 #3：工具装载原先只在 ``main()`` 里做，pytest 直接收集
+    用例时 ``ToolRegistry`` 是空的（``run_python`` / ``system_info`` /
+    ``screenshot`` 全部 not found）；xdist 下每个 worker 是独立进程，也不能
+    指望别的用例先装好。故改成逐个用例的 autouse 夹具，且依赖
+    ``isolated_data_dir``——先把数据目录搬到本用例的 tmp_path，再在它上面装载。
+
+    Phase 0 Slice 0.3：system 插件出厂默认禁用（本机操控是可选能力面），本文件
+    测的就是它的工具，故先 ``enable_plugin("system")`` 再全量装载。启用会写
+    ``plugins.json``——落点是本用例的 tmp_path，不碰真实 data/。
+    """
+    register_all()
+    assert loader.enable_plugin("system"), "system 插件应能被显式启用"
+    loader.load_all_plugins()
 
 
 async def test_safety_blacklist() -> None:

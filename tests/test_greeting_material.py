@@ -26,7 +26,12 @@ os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan_f01
 from backend.core import greeting_material as gm
 from backend.core.userdb import db
 
-NOW = datetime(2026, 9, 8, 20, 0)
+# Slice 0.2 驳回 #2：素材收集按「真实当前时间 − 30 天」筛（_collect_activities 用
+# since、_collect_events 走 active_events(within_days=30)，内部都拿
+# datetime.now() 比较）。写死一个过去的 NOW，跑测试的真实日期一旦超出 30 天窗口，
+# 活动/关系事件就整批落选，`len(material) == 3` 与「主动消息里含真实素材」两个
+# 断言会随日历变红。用真实 now（截到秒）保持确定性同时不依赖日历。
+NOW = datetime.now().replace(microsecond=0)
 UID = "f01-user"
 
 

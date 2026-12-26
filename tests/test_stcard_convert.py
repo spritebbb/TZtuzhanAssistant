@@ -12,14 +12,23 @@ import sys
 import zlib
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ.setdefault("MEMORY_EMBED_FORCE", "1")
 os.environ.setdefault("MEMORY_MEM0", "0")
 os.environ.setdefault("MOOD_CITY", "")
-os.environ.setdefault("SEARCH_ENABLED", "0")
 
+from backend.core.config import config  # noqa: E402
 from backend.core.st_card import StCardError, convert_st_card  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_search(monkeypatch, isolated_data_dir):
+    """关检索只在单个用例内生效（原来写在模块级 os.environ 上，会留到整个会话）。"""
+    monkeypatch.setenv("SEARCH_ENABLED", "0")
+    monkeypatch.setattr(config, "search_enabled", False)
 
 
 def _minimal_png_with_chara(card: dict) -> bytes:

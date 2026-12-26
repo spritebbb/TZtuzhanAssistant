@@ -25,10 +25,12 @@ def test_probe_real_call() -> None:
     result = probe_foreground()
     # NP-14 桌面感知契约扩展：+ process_name / idle_seconds / category；
     # #24 标题脱敏级：+ title_context（脱敏标签或空串，永不透传标题原文）
+    # 形状恒定（backend.core.desktop_probe._empty_result）：探测失效（无人值守
+    # 会话/锁屏/前台窗口为 0）只降级值，不缩减键集，故这里可以对七键做等值断言。
     assert set(result) == {
         "fullscreen", "display_id", "window_class",
         "process_name", "idle_seconds", "category", "title_context",
-    }
+    }, result
     assert result["category"] in {"idle", "code", "browse", "fullscreen", "other"}
     assert isinstance(result["idle_seconds"], (int, float))
     # 测试运行时前台是终端/IDE/无人值守桌面，正常不应全屏；就算真全屏也是合法 bool

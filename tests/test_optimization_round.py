@@ -104,4 +104,5 @@ def main():
     print("\n=== 优化轮回归: 全部通过 ===")
 
 
-main()
+if __name__ == "__main__":
+    main()

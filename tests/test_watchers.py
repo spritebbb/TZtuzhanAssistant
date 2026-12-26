@@ -17,6 +17,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan_watch_"))
@@ -25,9 +27,15 @@ from backend.core import watchers as w
 from backend.core.userdb import db
 
 from backend.core import features as _features  # noqa: E402
-# D12：本组断言「投递成功」，主动意愿骰子按分钟播种会引入波动；
-# 意愿层由 test_willingness_roll 专测，这里关掉保持契约确定性。
-_features.set_flag("willingness_enabled", False)
+
+
+@pytest.fixture(autouse=True)
+def _module_flags(isolated_data_dir):
+    """收集期不留全局开关副作用：用例执行时（数据目录已隔离）再设置。"""
+    # D12：本组断言「投递成功」，主动意愿骰子按分钟播种会引入波动；
+    # 意愿层由 test_willingness_roll 专测，这里关掉保持契约确定性。
+    _features.set_flag("willingness_enabled", False)
+    yield
 
 UID = "watch-user"
 

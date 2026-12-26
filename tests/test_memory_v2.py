@@ -80,5 +80,17 @@ async def main() -> None:
     sys.exit(1 if FAIL else 0)
 
 
+async def test_main() -> None:
+    """原生入口：冒烟验证记忆系统 v2 的向量库、检索、回忆检测、查询扩展与事实检索。
+
+    main() 用 ``sys.exit(FAIL ? 1 : 0)`` 收尾（脚本语义），这里把退出码翻译成断言：
+    全通过（退出码 0）算通过，存在失败项则按失败码报红。
+    """
+    try:
+        await main()
+    except SystemExit as exc:  # 脚本入口用退出码表达结果
+        assert exc.code in (0, None), f"脚本入口以退出码 {exc.code} 结束（存在失败项）"
+
+
 if __name__ == "__main__":
     asyncio.run(main())

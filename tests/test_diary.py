@@ -83,5 +83,10 @@ async def _run() -> None:
     print("[OK] C2 日记幂等、七篇研究报告与浏览 API")
 
 
+async def test_main() -> None:
+    """原生入口：日记幂等落库、七篇触发研究与只读 API 一次跑完。"""
+    await _run()
+
+
 if __name__ == "__main__":
     asyncio.run(_run())

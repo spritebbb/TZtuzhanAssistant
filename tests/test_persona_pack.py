@@ -13,31 +13,47 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ["MEMORY_EMBED_FORCE"] = "1"
 os.environ["MEMORY_MEM0"] = "0"
 os.environ["MEMORY_V2"] = "0"
 os.environ["MOOD_CITY"] = ""
-os.environ["SEARCH_ENABLED"] = "0"
 
 _TEST_TMP = Path(tempfile.mkdtemp(prefix="tz_pack_test_"))
 _TEST_TMP.mkdir(parents=True, exist_ok=True)
-os.environ["TZTUZHAN_DATA_DIR"] = str(_TEST_TMP)
+os.environ.setdefault("TZTUZHAN_DATA_DIR", str(_TEST_TMP))  # 收集期不夺 conftest 的隔离目录
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 from backend.app import app  # noqa: E402
 import backend.core.initiative as _initiative  # noqa: E402
 import backend.session.store as _session_store  # noqa: E402
+from backend.core.config import config  # noqa: E402
 
 
 async def _disabled_initiative_loop() -> None:
     return
 
 
-_initiative.initiative_loop = _disabled_initiative_loop
 _session_store._DB = _TEST_TMP / "sessions.db"
+
+
+@pytest.fixture(autouse=True)
+def _no_background_pollution(monkeypatch, isolated_data_dir):
+    """后台主动循环与联网检索只在**单个用例内**关掉（收尾自动还原）。
+
+    Slice 0.2 驳回 #2：这两行以前写在模块级——``initiative.initiative_loop``
+    被永久替换成空协程，后续用例（test_proactive_policy::test_initiative_loop_
+    actually_ticks）再调用它就是空转；``SEARCH_ENABLED=0`` 留在进程环境里，
+    别的用例一旦 config.reload() 就静默关掉检索。
+    """
+    monkeypatch.setattr(_initiative, "initiative_loop", _disabled_initiative_loop)
+    monkeypatch.setenv("SEARCH_ENABLED", "0")
+    monkeypatch.setattr(config, "search_enabled", False)
+
 
 client = TestClient(app)
 
@@ -69,7 +85,8 @@ def _upload(filename: str, data: bytes):
     )
 
 
-def test_import_valid_pack_and_portrait_follows() -> None:
+def _import_catgirl_pack():
+    """导入「测试猫娘」人格包（plain+happy 两档立绘），返回接口响应体。"""
     pack = _make_pack({
         "persona.md": CARD.encode("utf-8"),
         "portraits/plain.png": PNG_BYTES,
@@ -78,7 +95,11 @@ def test_import_valid_pack_and_portrait_follows() -> None:
     })
     r = _upload("catgirl.zip", pack)
     assert r.status_code == 200, r.text
-    d = r.json()
+    return r.json()
+
+
+def test_import_valid_pack_and_portrait_follows() -> None:
+    d = _import_catgirl_pack()
     assert d["ok"] is True
     assert d["persona"]["name"] == "测试猫娘"
     assert d["portraits"] == ["happy", "plain"]
@@ -93,6 +114,10 @@ def test_import_valid_pack_and_portrait_follows() -> None:
 
 
 def test_missing_state_falls_back_to_pack_plain() -> None:
+    # 自备前置数据：本用例自己导入同一份人格包（以前依赖上一个用例把「测试猫娘」
+    # 设成激活人格；每个用例独立数据目录后，激活的仍是默认人格，
+    # /persona/full/low 会落到全局默认而不是包内 plain）。
+    _import_catgirl_pack()
     # 包只带 plain：访问其他档位回退包内 plain（而非全局差分）
     r_low = client.get("/persona/full/low")
     assert r_low.status_code == 200

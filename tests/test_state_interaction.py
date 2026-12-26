@@ -68,5 +68,10 @@ def main() -> None:
     print("[OK] C1 休息真实回能、冲突持久化与分级修复")
 
 
+def test_main() -> None:
+    """原生入口：验证可交互精力休息计时、冲突持久化与分级哄好。"""
+    main()
+
+
 if __name__ == "__main__":
     main()

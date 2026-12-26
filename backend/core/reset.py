@@ -7,7 +7,8 @@
   affection_log、mood_log、activities、activity_notes、tasks、user_meta、kv_store（含 greeting 的 web_last_seen、
   initiative 的 daily 标记等）→ 全部清空。
 - 向量库（memory v2）：按 user 前缀的语义向量 → 全清。
-- Mem0 向量库（data/chroma_mem0，独立目录）：按 user_id 的管理记忆 → 全清。
+- 历史遗留的 Mem0 向量库目录（data/chroma_mem0，独立目录）：整目录删除
+  （Phase 0 Slice 0.3 已删除 Mem0 通道，这里只做残留文件清扫，不再清条目）。
 - 当前会话（sessions.db 'current'）：气泡清空、标题复位为「新会话」。
 - 用户图片：本次删除行引用、且删除后不再被任何行引用的 imgs 文件 → 删除。
 - 物理层：两个库 checkpoint + VACUUM，避免旧内容留在空闲页/WAL 里。
@@ -144,7 +145,7 @@ async def _quiesce_user_writers() -> None:
     await _cancel_tasks(list(remote_api._remote_bg_by_id.values()))
     await _cancel_tasks(list(core_tasks._tasks))
 
-    # pipeline/Mem0 中可能含 asyncio.to_thread。取消外层 Task 无法杀工作线程，
+    # pipeline 中可能含 asyncio.to_thread。取消外层 Task 无法杀工作线程，
     # 所以必须等待真实完成后再清库；超时则拒绝重置，避免“清完又写回来”。
     writers = [
         task for task in [*pipeline._memory_tasks, *engine._message_tasks]
@@ -368,6 +369,24 @@ def _delete_backups() -> int:
     return removed
 
 
+def _purge_legacy_mem0_dir() -> int:
+    """删除历史版本遗留的 Mem0 独立向量库目录（data/chroma_mem0），返回删除文件数。
+
+    Phase 0 Slice 0.3 已整体删除 Mem0 通道（memory_manager 模块随之移除），
+    因此这里不再按 user_id 清条目，只把旧安装残留的目录整块删掉——它不属于
+    vector_store 管理范围，留着等于把旧的「管理记忆」原文留在磁盘上。
+    目录不存在（新安装）返回 0；删不干净（文件被占用）抛错交给调用方记 failure。
+    """
+    legacy = Path(config.data_dir) / "chroma_mem0"
+    if not legacy.is_dir():
+        return 0
+    files = sum(1 for p in legacy.rglob("*") if p.is_file())
+    shutil.rmtree(legacy, ignore_errors=True)
+    if legacy.exists():
+        raise OSError(f"遗留目录无法完全删除：{legacy}")
+    return files
+
+
 def _compact() -> str:
     """checkpoint + VACUUM：DELETE 只回收逻辑页，物理残留要靠重写库文件清掉。"""
     parts: list[str] = []
@@ -472,16 +491,16 @@ async def reset_everything(*, deep: bool = False) -> dict:
                 stats["failures"].append(f"向量库清空失败：{exc}")
                 logger.warning("[重置] 向量库清空失败：{}", exc)
 
-            # Mem0 是独立向量库（data/chroma_mem0），不归 vector_store 管；
-            # 漏掉它会让重置后的长期记忆召回继续命中旧记忆。
+            # Mem0 通道已删除（Slice 0.3），这里只清历史安装留下的独立向量库目录：
+            # 它不归 vector_store 管，漏掉就会把旧的「管理记忆」原文留在磁盘上。
+            # stats["mem0"] 语义随之改为「删除的遗留文件数」（前端只当数字展示）。
             try:
-                from .memory.memory_manager import manager as memory_manager
-
-                stats["mem0"] = await asyncio.to_thread(memory_manager.clear_user, uid)
-                logger.info("[重置] Mem0 管理记忆已清空：{}", stats["mem0"])
+                stats["mem0"] = await asyncio.to_thread(_purge_legacy_mem0_dir)
+                if stats["mem0"]:
+                    logger.info("[重置] 遗留 Mem0 向量库目录已删除：{} 个文件", stats["mem0"])
             except Exception as exc:
-                stats["failures"].append(f"Mem0 管理记忆清空失败：{exc}")
-                logger.warning("[重置] Mem0 管理记忆清空失败：{}", exc)
+                stats["failures"].append(f"遗留 Mem0 向量库目录清理失败：{exc}")
+                logger.warning("[重置] 遗留 Mem0 向量库目录清理失败：{}", exc)
 
             try:
                 from ..session import store as _store

@@ -10,17 +10,28 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ["TZTUZHAN_DATA_DIR"] = tempfile.mkdtemp(prefix="tztuzhan_test_hygiene_")
+os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan_test_hygiene_"))
 os.environ["MEMORY_V2"] = "0"
 os.environ["MEMORY_MEM0"] = "0"
-os.environ["SEARCH_ENABLED"] = "0"
 os.environ["MOOD_CITY"] = ""
 
 from backend.core import pipeline  # noqa: E402
+from backend.core.config import config  # noqa: E402
 from backend.core.output_hygiene import HygieneContext, inspect_reply  # noqa: E402
 from backend.core.userdb import db  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_search(monkeypatch, isolated_data_dir):
+    """本组用例不需要联网检索：只在单个用例内关掉（以前写在模块级 os.environ 上，
+    会一直留到整个 pytest 会话，别的用例一旦 config.reload() 就继承
+    SEARCH_ENABLED=0 而静默拿到空结果）。"""
+    monkeypatch.setenv("SEARCH_ENABLED", "0")
+    monkeypatch.setattr(config, "search_enabled", False)
 
 
 def _ctx(*, explain: bool = False) -> HygieneContext:

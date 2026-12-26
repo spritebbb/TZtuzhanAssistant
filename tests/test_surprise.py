@@ -10,6 +10,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan_test_surprise_"))
@@ -18,10 +20,16 @@ os.environ.setdefault("MEMORY_V2", "0")
 from backend.core import proactive_policy as policy, surprise  # noqa: E402
 
 from backend.core import features  # noqa: E402
-# D12：惊喜走意愿骰子，本组断言投递成功——关掉骰子保持确定性（意愿层另有专测）。
-features.set_flag("willingness_enabled", False)
 from backend.core.config import config  # noqa: E402
 from backend.core.userdb import db, kv_get  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _module_flags(isolated_data_dir):
+    """收集期不留全局开关副作用：用例执行时（数据目录已隔离）再设置。"""
+    # D12：惊喜走意愿骰子，本组断言投递成功——关掉骰子保持确定性（意愿层另有专测）。
+    features.set_flag("willingness_enabled", False)
+    yield
 
 UID = "surprise-user"
 
@@ -101,6 +109,11 @@ async def main() -> None:
     await _test_delivery_and_grounding()
     await _test_material_rotation()
     print("惊喜编排 M5 测试通过")
+
+
+async def test_main() -> None:
+    """原生入口：验证惊喜编排的门控、真实产物接地、统一额度消耗与素材轮换。"""
+    await main()
 
 
 if __name__ == "__main__":

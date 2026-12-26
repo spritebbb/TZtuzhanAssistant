@@ -25,16 +25,17 @@ import time
 import urllib.parse
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# 测试环境收敛：embedding 走哈希（不下载模型）、关 Mem0/画像后台、关搜索与天气。
+# 测试环境收敛：embedding 走哈希（不下载模型）、关画像后台、关天气。
 # 用显式赋值（而非 setdefault）确保覆盖父进程/CI 可能继承的同名变量，避免
-# "旧版检索"路径被错误短路。本脚本以独立子进程运行，环境变量不会泄漏到其它测试。
+# "旧版检索"路径被错误短路。
+# Phase 0 Slice 0.3：MEMORY_MEM0 已随 Mem0 通道一起删除，不再有该开关。
 os.environ["MEMORY_EMBED_FORCE"] = "1"
-os.environ["MEMORY_MEM0"] = "0"
 os.environ["MEMORY_V2"] = "0"
 os.environ["MOOD_CITY"] = ""
-os.environ["SEARCH_ENABLED"] = "0"
 
 # 隔离数据目录：把 DB/审计日志/向量库重定向到临时目录，不触碰真实 data/。
 import tempfile
@@ -43,7 +44,7 @@ _TEST_TMP = Path(tempfile.mkdtemp(prefix="tz_http_test_"))
 _TEST_TMP.mkdir(parents=True, exist_ok=True)
 # 必须在导入 backend.app/userdb 前设置；只重定向 session DB 会让启动期维护任务
 # 仍然把测试人格事件、主动消息和任务状态写进真实 data/bot.db。
-os.environ["TZTUZHAN_DATA_DIR"] = str(_TEST_TMP)
+os.environ.setdefault("TZTUZHAN_DATA_DIR", str(_TEST_TMP))  # 收集期不夺 conftest 的隔离目录
 
 from fastapi.testclient import TestClient
 
@@ -57,13 +58,9 @@ async def _disabled_initiative_loop() -> None:
     return
 
 
-_initiative.initiative_loop = _disabled_initiative_loop
-
 # 双保险：其余网络/模型能力继续直接压属性，保证测试确定性
 config.mood_city = ""
-config.search_enabled = False
 config.memory_v2 = False
-config.memory_mem0 = False
 config.memory_embed_force = True
 
 # 把 DB/审计日志落地路径重定向到临时目录（这些模块级变量在 import 期已捕获路径，
@@ -78,10 +75,28 @@ import backend.agent.session as _agent_session
 _session_store._DB = _TEST_TMP / "sessions.db"
 _audit._LOG_PATH = _TEST_TMP / "tool_log.jsonl"
 _agent_session._DB = _TEST_TMP / "agent_tasks.db"
-# 重定向 _DB 后必须重建表：agent_session 的 _init() 在模块 import 末尾已用旧
-# 路径建过表，指向临时目录后该库是空的，需要补一次 _init() 否则报
-# "no such table: agent_tasks"。
-_agent_session._init()
+
+
+@pytest.fixture(autouse=True)
+def _module_state(monkeypatch, isolated_data_dir):
+    """收集期不留全局副作用：用例执行时（数据目录已隔离）再初始化。
+
+    重定向 _DB 后必须重建表：agent_session 的 _init() 在模块 import 末尾已用
+    旧路径建过表，指向临时目录后该库是空的，需要补一次 _init() 否则报
+    "no such table: agent_tasks"。夹具依赖 isolated_data_dir，故 _init() 落在
+    每个用例自己的临时数据目录上。
+
+    Slice 0.2 驳回 #2：``initiative_loop`` 替换与「关搜索」以前写在模块级，
+    会活到整个会话（test_proactive_policy 的 loop 死活不 tick；
+    ``config.search_enabled=False`` 直接改单例，让别处「应当检索」的断言变红）。
+    改由 monkeypatch 绑定到单个用例，收尾自动还原。
+    """
+    monkeypatch.setattr(_initiative, "initiative_loop", _disabled_initiative_loop)
+    monkeypatch.setenv("SEARCH_ENABLED", "0")
+    monkeypatch.setattr(config, "search_enabled", False)
+    _agent_session._init()
+    yield
+
 
 AGENT_USER = "test-http-agent"
 

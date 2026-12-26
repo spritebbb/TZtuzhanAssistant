@@ -1,19 +1,27 @@
 # -*- coding: utf-8 -*-
-"""Mem0 主通道 vs 自研回退通道：写入→检索端到端召回质量对比（一次性评估脚本）。
+"""自研记忆通道召回质量评估：写入 → 检索端到端（一次性评估脚本）。
 
-背景：memory_manager 默认 MEMORY_MEM0=1，Mem0 为主通道、_FallbackManager 为回退。
-两通道检索器同源（同一 bge-m3 + chroma），差异全在写入侧：Mem0 用主 LLM 把
-用户消息原文提炼成原子事实（去重/冲突合并/重要性评分），自研通道原文直存。
-本脚本在隔离数据目录（TZTUZHAN_DATA_DIR 指向临时目录，绝不碰生产 data/）里
-向两通道灌同一批模拟用户消息，再用确定性 token 匹配（不用 LLM judge，可重复）
-量化 hit@1 / hit@3 / MRR / 过时召回率（矛盾探针命中旧版的比例）。
+背景：本脚本 2026-09-30 起原本对比「Mem0 主通道 vs 自研回退通道」。实测 Mem0
+全面落后（hit@1 0.45 vs 0.85；LLM 提炼把中文改写成英文并引入日期幻觉；矛盾
+新旧并存），且其 chroma_mem0 独立库没有 SQLite 权威源，备份/存储迁移/关系包
+导出均不覆盖。Mem0 通道已于 Phase 0 Slice 0.3 连同 memory_manager 模块一并
+删除（mem0ai 也不再是依赖），因此这里只评估幸存通道：
 
-pytest 不收录（无 test_ 前缀、带 main()）——遵守「只收 tests/ 五文件」约定。
+    SQLite（long_memory，权威源）+ Chroma 语义向量 + TF-IDF 稀疏补召回
+
+检索侧与 core/memory/long_term._with_expansion 同构，但**不做 LLM 查询扩展**：
+本脚本只量「检索本身」，不含改写质量；这样每次跑不烧 LLM 配额，结果可重复。
+
+评估在隔离数据目录（TZTUZHAN_DATA_DIR 指向临时目录，绝不碰生产 data/）里向
+该通道灌一批模拟用户消息，再用确定性 token 匹配（不用 LLM judge）量化
+hit@1 / hit@3 / MRR / 过时召回率（矛盾探针命中旧版的比例）。
+
+pytest 不收录（无 test_ 前缀、带 main()）。
 
 用法：
-    python -m backend.evals.memory_channel_compare            # 全量（32 条消息 / 20 查询）
-    python -m backend.evals.memory_channel_compare --limit 6  # 冒烟：灌前 6 条、查前 5 个
-    python -m backend.evals.memory_channel_compare --skip-mem0 --keep-dir  # 只跑自研通道并留现场
+    python -m scripts.evals.memory_channel_compare            # 全量（32 条消息 / 20 查询）
+    python -m scripts.evals.memory_channel_compare --limit 6  # 冒烟：灌前 6 条、查前 5 个
+    python -m scripts.evals.memory_channel_compare --keep-dir # 保留隔离目录留现场
 """
 from __future__ import annotations
 
@@ -88,8 +96,7 @@ QUERIES: list[dict] = [
 ]
 
 TOP_K = 3
-U_MEM0 = "__cmp_mem0__"
-U_FB = "__cmp_fb__"
+U_EVAL = "__cmp_selfbuilt__"
 
 
 def _rank_of(tokens: list[str], hits: list[dict]) -> int | None:
@@ -134,10 +141,47 @@ def evaluate(name: str, search_fn, queries: list[dict]) -> dict:
     return summary
 
 
+def _write_segments(user_id: str, segs: list[tuple[str, str]]) -> tuple[int, int]:
+    """把消息原文写进权威源（SQLite）并建向量索引，返回 (写入行数, 成功入向量数)。
+
+    与生产写入侧一致：SQLite 是权威源，向量只是检索索引——向量写入失败
+    （embedding 未就绪/维度不匹配）不影响 SQLite 已落库。
+    """
+    from backend.core.memory import embedding as emb
+    from backend.core.memory import vector_store as vec
+    from backend.core.userdb import db
+
+    emb.warmup()  # 同步等 bge-m3 就绪：否则 add 全被「暂缓向量写入」拒掉，检索必空
+    db.ensure_user(user_id)
+    written = 0
+    vectorized = 0
+    for _label, text in segs:
+        rid = db.add_long_memory(user_id, text)
+        written += 1
+        if vec.add(user_id, "lm", rid, text):
+            vectorized += 1
+    return written, vectorized
+
+
+def _fused_search(user_id: str, query: str, top_k: int) -> list[dict]:
+    """向量语义召回在前、TF-IDF 稀疏召回补后（去重），生产检索路径的同构简化版。"""
+    from backend.core.memory import vector_store as vec
+    from backend.core.userdb import db
+
+    texts: list[str] = []
+    for hit in vec.search(user_id, query, top_k, "lm"):
+        if hit.text and hit.text not in texts:
+            texts.append(hit.text)
+    for row in db.search_long_memory_multi(user_id, [query], top_k):
+        content = row["content"]
+        if content and content not in texts:
+            texts.append(content)
+    return [{"text": t} for t in texts[:top_k]]
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Mem0 vs 自研回退通道召回对比")
+    parser = argparse.ArgumentParser(description="自研记忆通道召回评估（Mem0 通道已移除）")
     parser.add_argument("--limit", type=int, default=None, help="只灌前 N 条消息（冒烟用）")
-    parser.add_argument("--skip-mem0", action="store_true", help="跳过 Mem0 通道（只跑自研）")
     parser.add_argument("--keep-dir", action="store_true", help="保留隔离数据目录便于排查")
     args = parser.parse_args()
 
@@ -148,12 +192,6 @@ def main() -> int:
         # 延迟 import：config 单例在 import 时读环境变量（含代理清理 netenv）
         from backend.core.config import config
 
-        if not config.llm_api_key and not args.skip_mem0:
-            print("[abort] LLM_API_KEY 未配置，Mem0 通道无法运行；--skip-mem0 可只测自研")
-            return 2
-
-        from backend.core.memory.memory_manager import Mem0Manager, _FallbackManager
-
         segs = SEGMENTS[: args.limit] if args.limit else SEGMENTS
         queries = QUERIES[: 5] if args.limit else QUERIES
         print(f"[setup] 隔离目录: {tmpdir}")
@@ -162,62 +200,29 @@ def main() -> int:
         results: dict = {"ts": datetime.now().isoformat(timespec="seconds"),
                          "segments": len(segs), "queries": len(queries), "channels": []}
 
-        # ---- 通道 A：Mem0（真实 LLM 提炼）----
-        if not args.skip_mem0:
-            mgr = Mem0Manager()
-            if not mgr._init_mem0():
-                print("[abort] Mem0 初始化失败")
-                return 3
-            t0 = time.perf_counter()
-            add_fail = 0
-            for label, text in segs:
-                ok = mgr.add(U_MEM0, text)
-                if not ok:
-                    add_fail += 1
-                if mgr._mem0 is None:  # 中途降级即作废，避免污染成 fallback 数据
-                    print(f"[abort] Mem0 在灌入 {label} 时降级：{mgr._last_error}")
-                    return 3
-            add_sec = time.perf_counter() - t0
-            stored = len(mgr.get_all(U_MEM0))
-            # 语言分布：Mem0 用主 LLM 提炼，无语言约束——中文输入被改写成英文
-            # 会直接伤害中文 query 的召回（跨语言向量距离 + token 判定双输）
-            def _cjk_ratio(s: str) -> float:
-                return sum(1 for c in s if "\u4e00" <= c <= "\u9fff") / max(1, len(s))
-            langs = [ "zh" if _cjk_ratio(t.get("text") or "") > 0.3 else "non-zh"
-                      for t in mgr.get_all(U_MEM0) ]
-            t1 = time.perf_counter()
-            res = evaluate("mem0", lambda q, k: mgr.search(U_MEM0, q, k), queries)
-            res.update({"add_sec": round(add_sec, 1), "search_sec": round(time.perf_counter() - t1, 1),
-                        "add_fail": add_fail, "stored": stored, "written": len(segs),
-                        "lang_zh": langs.count("zh"), "lang_non_zh": langs.count("non-zh")})
-            results["channels"].append(res)
-            print(f"[mem0] 写入 {add_sec:.1f}s（失败 {add_fail}），提炼后 {stored} 条，检索完成")
-
-        # ---- 通道 B：自研回退（原文直存）----
-        from backend.core.memory import embedding as emb
-
-        emb.warmup()  # 同步等待 bge-m3 就绪：否则 add 全部「暂缓向量写入」，检索必空
-        from backend.core.userdb import db
-        db.ensure_user(U_FB)
-        fb = _FallbackManager()
         t0 = time.perf_counter()
-        for label, text in segs:
-            fb.add(U_FB, text)
+        written, vectorized = _write_segments(U_EVAL, segs)
         add_sec = time.perf_counter() - t0
-        stored = len(fb.get_all(U_FB))
+        print(f"[self-built] 写入 {add_sec:.1f}s：SQLite {written} 条，向量 {vectorized} 条")
+
         t1 = time.perf_counter()
-        res = evaluate("fallback", lambda q, k: fb.search(U_FB, q, k), queries)
-        res.update({"add_sec": round(add_sec, 1), "search_sec": round(time.perf_counter() - t1, 1),
-                    "add_fail": 0, "stored": stored, "written": len(segs)})
+        res = evaluate("self-built", lambda q, k: _fused_search(U_EVAL, q, k), queries)
+        res.update({
+            "add_sec": round(add_sec, 1),
+            "search_sec": round(time.perf_counter() - t1, 1),
+            "stored": written,
+            "vectorized": vectorized,
+            "add_fail": written - vectorized,
+        })
         results["channels"].append(res)
-        print(f"[fallback] 写入 {add_sec:.1f}s，存量 {stored} 条，检索完成")
+        print(f"[self-built] 检索完成（向量化失败 {written - vectorized} 条）")
 
         # ---- 汇总 ----
         print("\n===== 汇总（top-3，token 判定）=====")
-        hdr = f"{'通道':<10} {'hit@1':>7} {'hit@3':>7} {'MRR':>7} {'过时率':>7} {'写入s':>7} {'存量':>5}"
+        hdr = f"{'通道':<12} {'hit@1':>7} {'hit@3':>7} {'MRR':>7} {'过时率':>7} {'写入s':>7} {'存量':>5}"
         print(hdr)
         for ch in results["channels"]:
-            print(f"{ch['channel']:<10} {ch['hit@1']:>7.2f} {ch['hit@3']:>7.2f} {ch['mrr']:>7.3f} "
+            print(f"{ch['channel']:<12} {ch['hit@1']:>7.2f} {ch['hit@3']:>7.2f} {ch['mrr']:>7.3f} "
                   f"{ch['stale_rate']:>7.2f} {ch['add_sec']:>7} {ch['stored']:>5}")
         print("\n===== 逐查询明细（rank=首个命中名次，- = 未命中，S = 过时召回）=====")
         for ch in results["channels"]:
@@ -226,7 +231,6 @@ def main() -> int:
                 mark = "S" if r["stale"] else " "
                 print(f"  {r['qid']} [{r['kind']}] rank={r['rank'] if r['rank'] else '-'}{mark}")
 
-        out = __file__.replace(".py", "_result.json")
         # 结果落在仓库 workspace（不入 data、不入 git 追踪范围的隔离目录）
         out = "workspace/memory_channel_compare_result.json"
         with open(out, "w", encoding="utf-8") as f:

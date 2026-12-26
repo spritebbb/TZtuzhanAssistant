@@ -51,5 +51,10 @@ def main() -> None:
     print("[OK] MEMORY_V2 验收门槛可重复判定退化")
 
 
+def test_main() -> None:
+    """原生入口：验证 MEMORY_V2 验收门槛在完整性、质量、性能和资源退化时会失败。"""
+    main()
+
+
 if __name__ == "__main__":
     main()

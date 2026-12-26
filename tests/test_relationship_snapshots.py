@@ -445,5 +445,10 @@ def main() -> None:
     print("关系快照 M8 测试通过")
 
 
+def test_main() -> None:
+    """原生入口：验证关系快照的资格边界、cutoff 过滤、确定性汇编、隔离与导出恢复。"""
+    main()
+
+
 if __name__ == "__main__":
     main()

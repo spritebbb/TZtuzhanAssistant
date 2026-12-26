@@ -106,7 +106,7 @@ def test_v40_upgrade_and_repeat_idempotency() -> tuple[Path, Path]:
     return data_root, backups[0]
 
 
-def test_interrupted_target_restores_from_verified_snapshot(snapshot: Path) -> None:
+def _case_interrupted_target_restores_from_verified_snapshot(snapshot: Path) -> None:
     from backend.maintenance.schema_backup import restore_sqlite_backup
 
     folder = _root()
@@ -132,9 +132,19 @@ def test_interrupted_target_restores_from_verified_snapshot(snapshot: Path) -> N
     print("[PASS] 中断目标不损坏升级前快照，可验证恢复")
 
 
-def test_reset_after_upgrade(data_root: Path) -> None:
-    _run_import(data_root, "from backend.core.userdb import db; db.reset()")
-    conn = sqlite3.connect(data_root / "bot.db")
+def test_interrupted_target_restores_from_verified_snapshot(tmp_path: Path) -> None:
+    """收集入口：在临时目录自建 v40 旧库并升级，取升级前 schema 快照交给用例主体。"""
+    data_root = tmp_path / "data"
+    _seed(data_root)
+    _run_import(data_root)
+    snapshots = sorted((data_root / "backups").glob(f"schema-bot-v40-to-v{TARGET_VERSION}-*/bot.db"))
+    assert snapshots, "升级未生成升级前快照"
+    _case_interrupted_target_restores_from_verified_snapshot(snapshots[0])
+
+
+def test_reset_after_upgrade(tmp_path: Path) -> None:
+    _run_import(tmp_path, "from backend.core.userdb import db; db.reset()")
+    conn = sqlite3.connect(tmp_path / "bot.db")
     assert _version(conn) == TARGET_VERSION
     assert conn.execute("SELECT COUNT(*) FROM watches").fetchone()[0] == 0
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -144,7 +154,7 @@ def test_reset_after_upgrade(data_root: Path) -> None:
 
 def main() -> None:
     data_root, snapshot = test_v40_upgrade_and_repeat_idempotency()
-    test_interrupted_target_restores_from_verified_snapshot(snapshot)
+    _case_interrupted_target_restores_from_verified_snapshot(snapshot)
     test_reset_after_upgrade(data_root)
     print("\nQ4 old database upgrade: 3/3 passed")
 

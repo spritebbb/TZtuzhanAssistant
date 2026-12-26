@@ -12,17 +12,18 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ["MEMORY_EMBED_FORCE"] = "1"
 os.environ["MEMORY_MEM0"] = "0"
 os.environ["MEMORY_V2"] = "0"
 os.environ["MOOD_CITY"] = ""
-os.environ["SEARCH_ENABLED"] = "0"
 
 _TEST_TMP = Path(tempfile.mkdtemp(prefix="tz_backup_test_"))
 _TEST_TMP.mkdir(parents=True, exist_ok=True)
-os.environ["TZTUZHAN_DATA_DIR"] = str(_TEST_TMP)
+os.environ.setdefault("TZTUZHAN_DATA_DIR", str(_TEST_TMP))  # 收集期不夺 conftest 的隔离目录
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -36,10 +37,25 @@ async def _disabled_initiative_loop() -> None:
     return
 
 
-_initiative.initiative_loop = _disabled_initiative_loop
 _session_store._DB = _TEST_TMP / "sessions.db"
 _agent_session._DB = _TEST_TMP / "agent_tasks.db"
-_agent_session._init()
+
+
+@pytest.fixture(autouse=True)
+def _module_state(monkeypatch, isolated_data_dir):
+    """收集期不留全局副作用的用例级收口。
+
+    - ``initiative.initiative_loop`` / ``SEARCH_ENABLED=0`` 以前写在模块级，
+      会永久改掉模块属性与进程环境（后面 test_proactive_policy 的 loop 死活不
+      tick、test_search_routing 静默拿到空结果）；改由 monkeypatch 在本用例
+      结束时还原；
+    - agent_tasks 库仍在本用例内显式初始化（备份端点要读真实库文件）。
+    """
+    monkeypatch.setattr(_initiative, "initiative_loop", _disabled_initiative_loop)
+    monkeypatch.setenv("SEARCH_ENABLED", "0")
+    _agent_session._init()
+    yield
+
 
 client = TestClient(app)
 
@@ -72,12 +88,23 @@ def test_run_creates_backup_and_status_pass() -> None:
 
 
 def test_status_detects_corrupted_backup() -> None:
-    # 篡改最新备份里的一个数据文件字节 → 演习必须报 fail
-    backups_root = _TEST_TMP / "data" / "backups"
-    if not backups_root.is_dir():
-        backups_root = _TEST_TMP / "backups"
+    # 每个用例都有一份独立的 isolated_data_dir（Slice 0.2：autouse 夹具逐用例
+    # 换目录），所以不能指望上一个用例留下的备份目录——这里先自己跑一次备份，
+    # 再篡改最新那份里的一个字节 → 演习必须报 fail。
+    from backend.core import userdb as _userdb
+    from backend.core.config import config as _config
+
+    _ = _userdb.db.conn  # 惰性连接触发 bot.db 建库，否则备份里没有数据文件
+    assert client.get("/api/sessions/current").status_code == 200
+    r = client.post("/api/backup/run")
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True, r.text
+
+    # 备份根目录以 config.data_dir 为准（夹具换了目录，模块级 _TEST_TMP 已过期）
+    backups_root = Path(_config.data_dir) / "backups"
+    assert backups_root.is_dir(), f"前置失败：{backups_root} 不存在"
     folders = sorted(p for p in backups_root.iterdir() if p.name.startswith("periodic-"))
-    assert folders, "前置失败：没有备份目录"
+    assert folders, f"前置失败：{backups_root} 下没有 periodic-* 备份目录"
     target = folders[-1] / "bot.db"
     raw = bytearray(target.read_bytes())
     raw[-1] ^= 0xFF

@@ -101,8 +101,8 @@ def _plaintext_data(root: Path) -> Path:
     return data
 
 
-def test_encrypted_snapshot_is_consistent_and_restores_into_empty_dir(root: Path) -> None:
-    data, backups, _slot = _fixture(root)
+def test_encrypted_snapshot_is_consistent_and_restores_into_empty_dir(tmp_path: Path) -> None:
+    data, backups, _slot = _fixture(tmp_path)
     folder = create_encrypted_periodic_backup(data, backups, master_key=KEY, keep=7, now=1_700_000_000)
     manifest = load_encrypted_manifest(folder, verify_files=True)
     assert manifest["key_id"] == master_key_id(KEY)
@@ -122,7 +122,7 @@ def test_encrypted_snapshot_is_consistent_and_restores_into_empty_dir(root: Path
     conn.commit()
     conn.close()
 
-    target = root / "restored-data"
+    target = tmp_path / "restored-data"
     result = restore_encrypted_backup(folder, target, master_key=KEY, apply=True)
     assert result["applied"] is True and result["files"] == len(manifest["files"])
     conn = connect_database(target / "bot.db", encrypted_key=KEY)
@@ -148,18 +148,18 @@ def test_encrypted_snapshot_is_consistent_and_restores_into_empty_dir(root: Path
         raise AssertionError("非空目标必须拒绝覆盖")
 
 
-def test_tampered_manifest_and_wrong_key_are_rejected(root: Path) -> None:
-    data, backups, _slot = _fixture(root)
+def test_tampered_manifest_and_wrong_key_are_rejected(tmp_path: Path) -> None:
+    data, backups, _slot = _fixture(tmp_path)
     folder = create_encrypted_periodic_backup(data, backups, master_key=KEY, now=1_700_000_000)
 
     try:
-        restore_encrypted_backup(folder, root / "wrong-key", master_key=b"x" * 32, apply=False)
+        restore_encrypted_backup(folder, tmp_path / "wrong-key", master_key=b"x" * 32, apply=False)
     except EncryptedBackupError as exc:
         assert "key_id" in str(exc)
     else:
         raise AssertionError("错误主密钥必须拒绝")
 
-    hash_copy = root / "tamper-hash"
+    hash_copy = tmp_path / "tamper-hash"
     shutil.copytree(folder, hash_copy)
     with (hash_copy / "bot.db").open("ab") as handle:
         handle.write(b"\x00")
@@ -170,7 +170,7 @@ def test_tampered_manifest_and_wrong_key_are_rejected(root: Path) -> None:
     else:
         raise AssertionError("被篡改的备份文件必须拒绝")
 
-    missing_copy = root / "tamper-missing"
+    missing_copy = tmp_path / "tamper-missing"
     shutil.copytree(folder, missing_copy)
     victim = next(item["path"] for item in load_encrypted_manifest(missing_copy)["files"]
                   if item["kind"] == "plaintext_resource")
@@ -182,7 +182,7 @@ def test_tampered_manifest_and_wrong_key_are_rejected(root: Path) -> None:
     else:
         raise AssertionError("缺文件的备份必须拒绝")
 
-    generation_copy = root / "tamper-generation"
+    generation_copy = tmp_path / "tamper-generation"
     shutil.copytree(folder, generation_copy)
     _edit_manifest(generation_copy, lambda value: value["files"][0].__setitem__("generation", "other"))
     try:
@@ -192,7 +192,7 @@ def test_tampered_manifest_and_wrong_key_are_rejected(root: Path) -> None:
     else:
         raise AssertionError("generation 不一致必须拒绝")
 
-    key_id_copy = root / "tamper-key-id"
+    key_id_copy = tmp_path / "tamper-key-id"
     shutil.copytree(folder, key_id_copy)
     _edit_manifest(key_id_copy, lambda value: value["scope"]["recovery"].__setitem__("slot_key_id", "deadbeefdeadbeef"))
     try:
@@ -203,11 +203,11 @@ def test_tampered_manifest_and_wrong_key_are_rejected(root: Path) -> None:
         raise AssertionError("恢复槽 key_id 不一致必须拒绝")
 
 
-def test_recovery_slot_unlocks_and_rebuilds_local_slot(root: Path) -> None:
-    data, backups, recovery_slot = _fixture(root)
+def test_recovery_slot_unlocks_and_rebuilds_local_slot(tmp_path: Path) -> None:
+    data, backups, recovery_slot = _fixture(tmp_path)
     folder = create_encrypted_periodic_backup(data, backups, master_key=KEY, now=1_700_000_000)
     local_slot = data / "keyslots" / "local.dpapi"
-    target = root / "new-machine-data"
+    target = tmp_path / "new-machine-data"
 
     # 同机：本机槽即可 dry-run 校验
     assert _encrypted_verify_or_restore(
@@ -216,7 +216,7 @@ def test_recovery_slot_unlocks_and_rebuilds_local_slot(root: Path) -> None:
     assert not target.exists()
 
     # 换机：恢复槽指纹不符 / 口令错误都必须失败，且不留目标目录
-    bogus = root / "bogus-recovery.json"
+    bogus = tmp_path / "bogus-recovery.json"
     bogus.write_text(recovery_slot.read_text(encoding="utf-8") + " ", encoding="utf-8")
     try:
         _encrypted_verify_or_restore(
@@ -246,11 +246,11 @@ def test_recovery_slot_unlocks_and_rebuilds_local_slot(root: Path) -> None:
     assert read_local_slot(target / "keyslots") == KEY
 
 
-def test_failure_paths_leave_no_success_snapshot(root: Path) -> None:
-    data, backups, _slot = _fixture(root)
+def test_failure_paths_leave_no_success_snapshot(tmp_path: Path) -> None:
+    data, backups, _slot = _fixture(tmp_path)
 
     # 缺恢复槽：拒绝创建不可恢复的「成功」备份
-    missing = root / "missing-slot"
+    missing = tmp_path / "missing-slot"
     data2, backups2, slot2 = _fixture(missing)
     slot2.unlink()
     try:
@@ -285,10 +285,10 @@ def test_failure_paths_leave_no_success_snapshot(root: Path) -> None:
     assert not list(backups.glob(".partial-encrypted-*"))
 
 
-def test_cli_lists_verifies_and_restores_both_families(root: Path) -> None:
-    data, backups, recovery_slot = _fixture(root)
+def test_cli_lists_verifies_and_restores_both_families(tmp_path: Path) -> None:
+    data, backups, recovery_slot = _fixture(tmp_path)
     folder = create_encrypted_periodic_backup(data, backups, master_key=KEY, now=1_700_000_000)
-    plain_backup = create_periodic_backup(_plaintext_data(root), backups, now=1_700_000_100)
+    plain_backup = create_periodic_backup(_plaintext_data(tmp_path), backups, now=1_700_000_100)
     local_slot = data / "keyslots" / "local.dpapi"
 
     out = _run(["--backup-root", str(backups), "list"])
@@ -304,7 +304,7 @@ def test_cli_lists_verifies_and_restores_both_families(root: Path) -> None:
     ]) == 2
     assert _run_rc(["--backup-root", str(backups), "verify", str(plain_backup), "--local-slot", str(local_slot)]) == 2
 
-    target = root / "cli-restored-data"
+    target = tmp_path / "cli-restored-data"
     out = _run([
         "--backup-root", str(backups), "restore", str(folder),
         "--target", str(target), "--local-slot", str(local_slot),
@@ -319,7 +319,7 @@ def test_cli_lists_verifies_and_restores_both_families(root: Path) -> None:
     assert "RESTORED" in out and (target / "bot.db").is_file()
     assert read_local_slot(target / "keyslots") == KEY
 
-    plain_target = root / "cli-plain-target"
+    plain_target = tmp_path / "cli-plain-target"
     out = _run([
         "--backup-root", str(backups), "restore", str(plain_backup),
         "--target", str(plain_target), "--apply",

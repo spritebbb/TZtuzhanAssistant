@@ -67,6 +67,11 @@ async def _capture(uid: str) -> list[dict]:
 
 
 async def test_terms_injection_gating() -> None:
+    # 自备前置数据：≥2 次共同语言由本用例自己登记（以前依赖 test_extract_terms
+    # 在同一个库里留下的行；每用例独立库后「纳入注入」的断言恒红）。
+    db.ensure_user(UID)
+    db.add_term(UID, "走外包", "slang", "把活丢给 AI 干")
+    db.add_term(UID, "走外包", "slang", "把活丢给 AI 干")  # count=2
     # 只出现 1 次的词不注入（不稳定不演化）
     db.add_term(UID, "一面之缘词", "catchphrase", "")
     affection.set_affection(UID, 60)  # 亲密

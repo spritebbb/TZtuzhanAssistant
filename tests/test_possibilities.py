@@ -280,5 +280,10 @@ async def main() -> None:
     print("\n=== M8.6 梦境/平行可能性：全部通过 ===")
 
 
+async def test_main() -> None:
+    """原生入口：验证梦境/平行可能性的草稿不落库、收藏持久化、人格隔离与虚构隔离。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

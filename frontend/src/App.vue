@@ -11,7 +11,6 @@ import { NOTIFY_EVENT, notify, type NotifyPayload } from './utils/notify'
 import AgentPanel from './components/AgentPanel.vue'
 import DiaryPanel from './components/DiaryPanel.vue'
 import KnowledgePanel from './components/KnowledgePanel.vue'
-import TourPanel from './components/TourPanel.vue'
 import MemoryPanel from './components/MemoryPanel.vue'
 import UsagePanel from './components/UsagePanel.vue'
 import TavernPanel from './components/TavernPanel.vue'
@@ -44,7 +43,6 @@ const activityOpen = ref(false)
 const sidebarOpen = ref(false)
 const personaOpen = ref(false)
 const moreOpen = ref(false)
-const tourOpen = ref(false)
 const moreQuery = ref('')
 const compactUi = ref(true)
 // P3-04 应用锁：locked 时遮罩整个应用（面板全关，等 LockScreen 解锁）
@@ -179,7 +177,7 @@ watch(theme, (t) => applyTheme(t, false), { immediate: false })
 const dialogFlags = () => [
   settingsOpen.value, agentOpen.value, diaryOpen.value, knowledgeOpen.value,
   memoryOpen.value, cornerOpen.value, usageOpen.value, dashboardOpen.value,
-  activityOpen.value, personaOpen.value, moreOpen.value, tourOpen.value,
+  activityOpen.value, personaOpen.value, moreOpen.value,
   resetOpen.value,
 ]
 let focusBeforeDialog: HTMLElement | null = null
@@ -214,7 +212,6 @@ function closeDialogs() {
   knowledgeOpen.value = false
   personaOpen.value = false
   moreOpen.value = false
-  tourOpen.value = false
   closeResetConfirm()
 }
 
@@ -255,7 +252,7 @@ const moreTools = [
   { id: 'usage', label: '用量账本' }, { id: 'knowledge', label: '书架' },
   { id: 'agent', label: '任务代理' }, { id: 'archive', label: '归档当前对话' },
   { id: 'theme', label: '切换主题' }, { id: 'motion', label: '切换动效' },
-  { id: 'tour', label: '能力演示' }, { id: 'tavern', label: '酒馆同玩' },
+  { id: 'tavern', label: '酒馆同玩' },
   { id: 'settings', label: '设置' }, { id: 'reset', label: '重新开始' },
 ]
 const recentToolIds = ref<string[]>([])
@@ -288,7 +285,6 @@ function useMoreTool(id: string) {
   else if (id === 'archive') void archiveNow()
   else if (id === 'theme') toggleTheme()
   else if (id === 'motion') void toggleMotion().catch(() => window.alert?.('动效设置保存失败'))
-  else if (id === 'tour') tourOpen.value = true
   else if (id === 'settings') openSettings()
   else if (id === 'reset') openResetConfirm()
 }
@@ -318,7 +314,7 @@ function onPersonaSwitched(profile: PersonaProfile) {
 function onAppLocked(): void {
   lockScreenOpen.value = true
   for (const key of [settingsOpen, agentOpen, diaryOpen, knowledgeOpen, memoryOpen,
-    cornerOpen, usageOpen, dashboardOpen, activityOpen, personaOpen, tourOpen]) {
+    cornerOpen, usageOpen, dashboardOpen, activityOpen, personaOpen]) {
     key.value = false
   }
   moreOpen.value = false
@@ -545,7 +541,6 @@ onUnmounted(() => {
     <SettingsPanel :show="settingsOpen" :persona-name="activePersona.name" @close="closeSettings" />
     <FirstRunWizard :show="wizardOpen" :persona-name="activePersona.name" @close="wizardOpen = false" />
     <AgentPanel :show="agentOpen" :persona-name="activePersona.name" @close="agentOpen = false" />
-    <TourPanel :show="tourOpen" :persona-name="activePersona.name" @close="tourOpen = false" @use="discussActivity" />
     <DiaryPanel :show="diaryOpen" :persona-name="activePersona.name" @close="diaryOpen = false" />
     <KnowledgePanel :show="knowledgeOpen" :persona-name="activePersona.name" @close="knowledgeOpen = false" />
     <MemoryPanel :show="memoryOpen" :persona-name="activePersona.name" @close="memoryOpen = false" />

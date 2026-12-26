@@ -341,5 +341,10 @@ async def main() -> None:
     print("\n=== D3 共同活动（共读）：全部通过 ===")
 
 
+async def test_main() -> None:
+    """原生入口：验证共读活动的生命周期、聊天注入、观点与事件、API 与级联清理。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

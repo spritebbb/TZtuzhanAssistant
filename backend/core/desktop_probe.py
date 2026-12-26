@@ -41,13 +41,34 @@ def _user32():
     return ctypes.windll.user32
 
 
+def _empty_result() -> dict:
+    """探测失效时的返回值：**结构恒定**，只把值降级成「未全屏/未知」。
+
+    以前失效路径只返回 fullscreen/display_id/window_class 三个键，成功路径才
+    追加 process_name/idle_seconds/category/title_context——同一函数的返回形状
+    随环境变化（无人值守会话、锁屏、前台窗口为 0 时拿不到后四个键），消费端
+    与断言都得写两套分支。降级改值不改形：调用方永远拿到同一组键。
+    """
+    return {
+        "fullscreen": False,
+        "display_id": "",
+        "window_class": "",
+        "process_name": "",
+        "idle_seconds": 0.0,
+        "category": "other",
+        "title_context": "",
+    }
+
+
 def probe_foreground() -> dict:
     """探测前台窗口。永不满屏断言系统可用性——内部异常一律降级为未全屏。
 
-    返回 {"fullscreen": bool, "display_id": str, "window_class": str}；
-    window_class 仅用于诊断与用户排除进程配置（不含窗口标题/内容）。
+    返回固定七键 {"fullscreen", "display_id", "window_class", "process_name",
+    "idle_seconds", "category", "title_context"}；失效时值为降级默认（详见
+    ``_empty_result``）。window_class / process_name 仅用于诊断与用户排除进程
+    配置（不含窗口标题/内容），title_context 只出脱敏标签。
     """
-    result = {"fullscreen": False, "display_id": "", "window_class": ""}
+    result = _empty_result()
     try:
         u32 = _user32()
         hwnd = u32.GetForegroundWindow()
@@ -96,7 +117,8 @@ def probe_foreground() -> dict:
         )
         return result
     except Exception:
-        return {"fullscreen": False, "display_id": "", "window_class": ""}
+        # 任何异常都退回「结构恒定 + 值降级」，形状与成功路径一致
+        return _empty_result()
 
 
 # ---- NP-14 桌面感知：类别归类（纯函数，可离线测试）----

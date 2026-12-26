@@ -112,5 +112,10 @@ async def main() -> None:
     print("共同清单 M3.4 测试通过")
 
 
+async def test_main() -> None:
+    """原生入口：验证共同清单的生命周期、条目增删、版本化产物与语境门控。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

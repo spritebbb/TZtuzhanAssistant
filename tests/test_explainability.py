@@ -39,5 +39,10 @@ def main() -> None:
     print("[OK] B5 解释快照状态、行为、记忆与工具边界")
 
 
+def test_main() -> None:
+    """原生入口：验证回复解释快照的状态、行为帧、记忆去重与长度边界。"""
+    main()
+
+
 if __name__ == "__main__":
     main()

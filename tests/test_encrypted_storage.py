@@ -38,15 +38,15 @@ def test_domain_keys_are_stable_and_separated() -> None:
     assert len(media) == 32
 
 
-def test_multichunk_file_roundtrip_uses_random_object_name(root: Path) -> None:
+def test_multichunk_file_roundtrip_uses_random_object_name(tmp_path: Path) -> None:
     original_name = "private-profile-and-photo.txt"
     plaintext = ("不应出现在密文里的内容。" * 50).encode("utf-8")
-    source = root / original_name
+    source = tmp_path / original_name
     source.write_bytes(plaintext)
 
     container, encrypted = encrypt_file(
         source,
-        root / "objects",
+        tmp_path / "objects",
         MASTER_KEY,
         key_id=KEY_ID,
         domain="persona",
@@ -92,53 +92,53 @@ def test_multichunk_file_roundtrip_uses_random_object_name(root: Path) -> None:
     with pytest.raises(FileContainerError, match="plaintext limit"):
         decrypt_to_bytes(container, MASTER_KEY, max_plaintext_bytes=len(plaintext) - 1)
 
-    target = root / "restored" / original_name
+    target = tmp_path / "restored" / original_name
     file_info = decrypt_file(container, target, MASTER_KEY)
     assert target.read_bytes() == plaintext and file_info == decrypted
 
 
-def test_wrong_key_tamper_and_truncation_leave_no_plaintext(root: Path) -> None:
-    source = root / "secret.bin"
+def test_wrong_key_tamper_and_truncation_leave_no_plaintext(tmp_path: Path) -> None:
+    source = tmp_path / "secret.bin"
     source.write_bytes(b"private-payload-" * 100)
     container, _ = encrypt_file(
-        source, root / "objects", MASTER_KEY, key_id=KEY_ID, domain="media", chunk_size=64
+        source, tmp_path / "objects", MASTER_KEY, key_id=KEY_ID, domain="media", chunk_size=64
     )
 
     with pytest.raises(FileContainerError):
         decrypt_to_bytes(container, b"x" * 32)
 
     variants: list[Path] = []
-    tampered = root / "tampered.tzenc"
+    tampered = tmp_path / "tampered.tzenc"
     tampered_raw = bytearray(container.read_bytes())
     tampered_raw[-1] ^= 1
     tampered.write_bytes(tampered_raw)
     variants.append(tampered)
-    truncated = root / "truncated.tzenc"
+    truncated = tmp_path / "truncated.tzenc"
     truncated.write_bytes(container.read_bytes()[:-7])
     variants.append(truncated)
 
     for index, broken in enumerate(variants):
-        target = root / f"must-not-remain-{index}.bin"
+        target = tmp_path / f"must-not-remain-{index}.bin"
         with pytest.raises(FileContainerError):
             decrypt_file(broken, target, MASTER_KEY)
         assert not target.exists()
 
 
-def test_decrypt_refuses_to_overwrite_existing_file(root: Path) -> None:
-    source = root / "source.bin"
+def test_decrypt_refuses_to_overwrite_existing_file(tmp_path: Path) -> None:
+    source = tmp_path / "source.bin"
     source.write_bytes(b"payload")
     container, _ = encrypt_file(
-        source, root / "objects", MASTER_KEY, key_id=KEY_ID, domain="attachment"
+        source, tmp_path / "objects", MASTER_KEY, key_id=KEY_ID, domain="attachment"
     )
-    target = root / "existing.bin"
+    target = tmp_path / "existing.bin"
     target.write_bytes(b"keep")
     with pytest.raises(FileExistsError):
         decrypt_file(container, target, MASTER_KEY)
     assert target.read_bytes() == b"keep"
 
 
-def test_encrypted_vectors_rebuild_and_search_in_memory(root: Path) -> None:
-    database = root / "vectors.db"
+def test_encrypted_vectors_rebuild_and_search_in_memory(tmp_path: Path) -> None:
+    database = tmp_path / "vectors.db"
     with EncryptedVectorStore(database, MASTER_KEY, key_id=KEY_ID) as store:
         store.upsert("fact:1", "chunk:1", "model-a", [1.0, 0.0, 0.0], "hash-1")
         store.upsert("fact:2", "chunk:1", "model-a", [0.0, 1.0, 0.0], "hash-2")

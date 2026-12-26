@@ -97,4 +97,5 @@ def main():
     print("\n=== 第二梯队回归: 全部通过 ===")
 
 
-main()
+if __name__ == "__main__":
+    main()

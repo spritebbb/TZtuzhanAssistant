@@ -106,5 +106,10 @@ async def main() -> None:
     print("\n=== M6 在场感与共同空间：全部通过 ===")
 
 
+async def test_main() -> None:
+    """原生入口：验证共同空间的真实产物陈列与情绪声线的确定性映射。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

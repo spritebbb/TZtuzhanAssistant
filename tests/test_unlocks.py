@@ -37,7 +37,7 @@ def _clean(user_id: str) -> None:
         db.conn.commit()
 
 
-def _test_crossing_detection() -> None:
+def test_crossing_detection() -> None:
     uid = "c4-cross"
     db.ensure_user(uid)
     _clean(uid)
@@ -78,7 +78,7 @@ def _test_crossing_detection() -> None:
     print("[OK] 跨越检测：首见登记/同级波动/单级/连跨两级/防重复")
 
 
-def _test_easter_eggs() -> None:
+def test_easter_eggs() -> None:
     uid = "c4-easter"
     db.ensure_user(uid)
     _clean(uid)
@@ -138,7 +138,7 @@ def _test_easter_eggs() -> None:
     print("[OK] 彩蛋：满分/连续7天/首次投喂/不足天数不触发/防重复")
 
 
-def _test_queue_delivery() -> None:
+def test_queue_delivery() -> None:
     uid = "c4-queue"
     db.ensure_user(uid)
     _clean(uid)
@@ -174,7 +174,7 @@ def _test_queue_delivery() -> None:
     print("[OK] 队列消化：每轮一条/不过期/9 槽位/剧透控制")
 
 
-async def _test_pipeline_injection() -> None:
+async def test_pipeline_injection() -> None:
     from backend.core import pipeline
 
     uid = "c4-pipe"
@@ -218,7 +218,7 @@ async def _test_pipeline_injection() -> None:
     print("[OK] pipeline 注入与落账：锚点进 system/回复后 delivered/不重复注入")
 
 
-def _test_reset_coverage() -> None:
+def test_reset_coverage() -> None:
     from backend.core import reset as reset_mod
 
     assert "unlocks" in reset_mod._TABLES
@@ -229,7 +229,7 @@ def _test_reset_coverage() -> None:
     print("[OK] 重置覆盖：unlocks 在 reset 清单且 schema 已建")
 
 
-async def _test_api() -> None:
+async def test_api() -> None:
     from fastapi.testclient import TestClient
 
     from backend.app import create_app
@@ -247,12 +247,12 @@ async def _test_api() -> None:
 
 
 async def _run() -> None:
-    _test_crossing_detection()
-    _test_easter_eggs()
-    _test_queue_delivery()
-    await _test_pipeline_injection()
-    _test_reset_coverage()
-    await _test_api()
+    test_crossing_detection()
+    test_easter_eggs()
+    test_queue_delivery()
+    await test_pipeline_injection()
+    test_reset_coverage()
+    await test_api()
 
 
 if __name__ == "__main__":

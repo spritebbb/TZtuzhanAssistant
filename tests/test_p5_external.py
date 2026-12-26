@@ -8,6 +8,8 @@ import asyncio
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.plugins import loader
@@ -16,10 +18,27 @@ from backend.tools.builtin.register_all import register_all
 
 
 def _load_all_tools() -> None:
-    """memory 内置 + 全部插件加载（与后端 startup 行为一致）。"""
+    """memory 内置 + 全部插件加载（与后端 startup 行为一致，另启用默认禁用者）。
+
+    Phase 0 Slice 0.3：system 插件出厂默认禁用；本文件的工具数断言（≥32）与
+    agent_run 元数据检查都按「全量工具」口径，故显式启用后再装。
+    """
     register_all()
+    assert loader.enable_plugin("system"), "system 插件应能被显式启用"
     loaded = loader.load_all_plugins()
     assert "subagent" in loaded, f"subagent 插件应加载成功: {loader.plugin_states().get('subagent')}"
+
+
+@pytest.fixture(autouse=True)
+def _ensure_tools(isolated_data_dir) -> None:
+    """每个 test_* 用例前按后端 startup 行为装载全部工具。
+
+    Slice 0.2 审查驳回 #3：``_load_all_tools()`` 原先只在 ``main()`` 里调用，
+    pytest 收集时注册表是空的，``test_mcp_metadata`` 的工具数断言（≥32）必红；
+    xdist 各 worker 独立进程，只能每用例自己装。依赖 ``isolated_data_dir``
+    保证先切到本用例的 tmp_path 数据目录再装载。
+    """
+    _load_all_tools()
 
 
 async def test_mcp_metadata() -> None:

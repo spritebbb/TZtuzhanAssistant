@@ -228,5 +228,10 @@ async def main() -> None:
     print("\n=== M8 双视角叙事：全部通过 ===")
 
 
+async def test_main() -> None:
+    """原生入口：验证双视角叙事的锚点校验、双栏读写、草稿不落库、人格隔离与导出恢复。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

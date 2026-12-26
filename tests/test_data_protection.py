@@ -44,9 +44,9 @@ def _plaintext_fixture(path: Path) -> dict:
     return manifest
 
 
-def test_sqlcipher_export_is_encrypted_verified_and_equivalent(root: Path) -> None:
-    source = root / "plain.db"
-    target = root / "encrypted.db"
+def test_sqlcipher_export_is_encrypted_verified_and_equivalent(tmp_path: Path) -> None:
+    source = tmp_path / "plain.db"
+    target = tmp_path / "encrypted.db"
     expected = _plaintext_fixture(source)
     key = bytes(range(32))
 
@@ -63,9 +63,9 @@ def test_sqlcipher_export_is_encrypted_verified_and_equivalent(root: Path) -> No
         connect_database(target, encrypted_key=b"x" * 32)
 
 
-def test_export_refuses_bad_keys_and_existing_targets(root: Path) -> None:
-    source = root / "plain.db"
-    target = root / "encrypted.db"
+def test_export_refuses_bad_keys_and_existing_targets(tmp_path: Path) -> None:
+    source = tmp_path / "plain.db"
+    target = tmp_path / "encrypted.db"
     _plaintext_fixture(source)
     with pytest.raises(ValueError, match="32 bytes"):
         create_encrypted_copy(source, target, b"short")
@@ -75,9 +75,9 @@ def test_export_refuses_bad_keys_and_existing_targets(root: Path) -> None:
     assert target.read_bytes() == b"do-not-overwrite"
 
 
-def test_export_removes_its_target_when_final_verification_fails(root: Path) -> None:
-    source = root / "plain.db"
-    target = root / "encrypted.db"
+def test_export_removes_its_target_when_final_verification_fails(tmp_path: Path) -> None:
+    source = tmp_path / "plain.db"
+    target = tmp_path / "encrypted.db"
     _plaintext_fixture(source)
 
     with patch(

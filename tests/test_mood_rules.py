@@ -125,4 +125,5 @@ def main():
     print("\n=== 心情规则可配置化: 4 项全部通过 ===")
 
 
-main()
+if __name__ == "__main__":
+    main()

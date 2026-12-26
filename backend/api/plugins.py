@@ -27,22 +27,22 @@ async def api_plugins_list():
 
 @router.post("/plugins/{name}/enable")
 async def api_plugin_enable(name: str):
-    """启用插件：先加载，成功后再清除禁用标记（失败保持禁用，避免半注册状态残留）。"""
+    """启用插件：先加载，成功后再清除禁用标记（失败保持禁用，避免半注册状态残留）。
+
+    Phase 0 Slice 0.3 起 system 插件出厂默认禁用，启用逻辑收口到
+    ``loader.enable_plugin``（清标记 → 加载 → 失败回滚），与测试/启动脚本共用
+    同一条路径，避免这里和 loader 各写一份顺序不同的实现。
+    """
     if not loader.plugin_name_ok(name):
         return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
     if not (loader.PLUGINS_DIR / f"{name}.py").exists():
         return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
-    # 先临时移除禁用标记（load_plugin 会因 disabled 跳过），加载成功后再持久化
-    loader.set_disabled(name, False)
-    path = loader.PLUGINS_DIR / f"{name}.py"
     # 注：load_plugin 不挪线程池——插件顶层代码会用 ctx.schedule 注册定时
     # 任务，其要求在事件循环所在线程执行（工作线程无 running loop 会直接
     # RuntimeError）。插件加载是低频管理操作，exec 的阻塞时长可接受。
-    ok = loader.load_plugin(path)
+    ok = loader.enable_plugin(name)
     st = loader.plugin_states().get(name, {})
     if not ok:
-        # 加载失败：回滚禁用标记，保持「禁用」状态，避免热加载反复重试半注册插件
-        loader.set_disabled(name, True)
         return JSONResponse({
             "ok": False,
             "error": st.get("error") or "加载失败",

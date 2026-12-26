@@ -14,17 +14,18 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ["MEMORY_EMBED_FORCE"] = "1"
 os.environ["MEMORY_MEM0"] = "0"
 os.environ["MEMORY_V2"] = "0"
 os.environ["MOOD_CITY"] = ""
-os.environ["SEARCH_ENABLED"] = "0"
 
 _TEST_TMP = Path(tempfile.mkdtemp(prefix="tz_coax_test_"))
 _TEST_TMP.mkdir(parents=True, exist_ok=True)
-os.environ["TZTUZHAN_DATA_DIR"] = str(_TEST_TMP)
+os.environ.setdefault("TZTUZHAN_DATA_DIR", str(_TEST_TMP))  # 收集期不夺 conftest 的隔离目录
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -37,7 +38,20 @@ async def _disabled_initiative_loop() -> None:
     return
 
 
-_initiative.initiative_loop = _disabled_initiative_loop
+@pytest.fixture(autouse=True)
+def _no_background_pollution(monkeypatch, isolated_data_dir):
+    """后台主动循环与联网检索只在**单个用例内**关掉（收尾自动还原）。
+
+    Slice 0.2 驳回 #2：这两行以前写在模块级——``initiative.initiative_loop``
+    会被永久替换成空协程，整个 pytest 会话里后续用例（test_proactive_policy::
+    test_initiative_loop_actually_ticks）再调用它自然什么都不做；``SEARCH_ENABLED=0``
+    留在进程环境里，别的用例一旦 config.reload() 就静默关掉检索
+    （test_search_routing::test_empty_track_falls_back_to_next_engine 拿到空结果）。
+    """
+    monkeypatch.setattr(_initiative, "initiative_loop", _disabled_initiative_loop)
+    monkeypatch.setenv("SEARCH_ENABLED", "0")
+
+
 _session_store._DB = _TEST_TMP / "sessions.db"
 
 client = TestClient(app)
@@ -113,9 +127,13 @@ def test_apology_repairs_negative_emotion_via_pipeline() -> None:
     ) as resp:
         assert resp.status_code == 200
         "".join(chunk for chunk in resp.iter_text())
-    _time.sleep(1.0)
+    _time.sleep(1.0)  # 留时间给后台感知任务跑完（若它要误修，这一步之后会看出来）
     after2 = active_emotions_map(uid).get("anger", 0.0)
-    assert abs(after2 - after) < 1e-6, (after, after2)
+    # 判据是「没有第二次 −0.2 修复」，不是浮点恒等：两次读数之间隔着一次 chat +
+    # sleep(1.0)≈2~3s，anger 半衰期 4h 的正常消退足以让第 4 位小数变动（实测
+    # 0.5 → 0.4999），旧断言 abs(Δ)<1e-6 必红，且红得与「每日一次防刷」无关。
+    # 容差 0.05 远小于一次修复的 0.2，重复修复或又新增 anger 仍会被抓到。
+    assert abs(after2 - after) < 0.05, (after, after2)
     print("[OK] 同日第二次道歉不再重复修复（每日一次防刷）")
 
     _ = load_emotions  # noqa: F841 - 引用保持 import 语义

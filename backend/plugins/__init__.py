@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """插件系统包。"""
 from .loader import (
+    DEFAULT_DISABLED_PLUGINS,
     PLUGINS_DIR,
+    enable_plugin,
     load_all_plugins,
     load_plugin,
     plugin_states,
@@ -11,6 +13,6 @@ from .loader import (
     watch_plugins,
 )
 
-__all__ = ["PLUGINS_DIR", "load_all_plugins", "load_plugin",
-           "unload_plugin", "watch_plugins", "start_watch",
+__all__ = ["DEFAULT_DISABLED_PLUGINS", "PLUGINS_DIR", "enable_plugin", "load_all_plugins",
+           "load_plugin", "unload_plugin", "watch_plugins", "start_watch",
            "plugin_states", "set_disabled"]

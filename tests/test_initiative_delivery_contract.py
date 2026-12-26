@@ -28,7 +28,7 @@ from unittest.mock import AsyncMock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ["TZTUZHAN_DATA_DIR"] = tempfile.mkdtemp(prefix="tztuzhan_test_delivery_")
+os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan_test_delivery_"))
 os.environ.setdefault("MEMORY_V2", "0")
 
 from unittest.mock import patch  # noqa: E402

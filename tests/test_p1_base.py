@@ -37,5 +37,10 @@ async def main() -> None:
     ToolRegistry.set_confirm_hook(None)
 
 
+async def test_main() -> None:
+    """原生入口：验证工具注册、类别、压缩与确认钩子的 P1 基础改动。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

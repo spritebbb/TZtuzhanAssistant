@@ -12,10 +12,12 @@
 - activity_notes 共同活动的分段书签/笔记
 """
 import re
+import shutil
 import sqlite3
 import threading
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from .config import config
 from .log import logger
@@ -1161,6 +1163,10 @@ class UserDB:
         # P3-04 E：连接惰性化——加密模式下应用锁定时 MK 不在内存，库要等
         # 解锁后首次访问才打开（明文模式行为与惰性化前一致：首次访问即连）。
         self._conn: sqlite3.Connection | None = None
+        # 金模板快开：rebind_data_dir 从一份已含 v51 schema 的库拷出 bot.db 时
+        # 置位，下次连接只补连接级 PRAGMA，跳过整套 _prepare_schema（建表脚本
+        # + 逐列 ALTER 在测试里是主要耗时；模板已是最终形态，无需再迁移）。
+        self._template_fast_open = False
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -1194,6 +1200,9 @@ class UserDB:
             key = runtime.database_key_or_none()
             config.data_dir.mkdir(parents=True, exist_ok=True)
             path = config.data_dir / "bot.db"
+            # 先判断再连：connect_database 会顺手建出空库文件，连完再判断就永远
+            # 为真，模板拷贝失败时会被误当成「已含 schema 的库」跳过建表。
+            template_fast_open = self._template_fast_open and path.exists()
             if key is None:
                 # 明文模式维持升级前快照语义；加密库的备份由 F 片接管，
                 # 明文快照流程对 SQLCipher 文件只会得到「非数据库」错误。
@@ -1202,7 +1211,14 @@ class UserDB:
                 path, check_same_thread=False, timeout=30.0, row_factory=True,
                 encrypted_key=key,
             )
-            self._prepare_schema()
+            if template_fast_open:
+                # 金模板已是 v51 最终形态：只补连接级 PRAGMA，不跑建表/ALTER。
+                self._conn.execute("PRAGMA busy_timeout = 5000")
+                _enable_wal(self._conn)
+                self._conn.execute("PRAGMA synchronous = NORMAL")
+                self._template_fast_open = False
+            else:
+                self._prepare_schema()
 
     @_locked
     def close(self) -> None:
@@ -1212,6 +1228,39 @@ class UserDB:
                 self._conn.close()
             finally:
                 self._conn = None
+
+    @_locked
+    def rebind_data_dir(
+        self,
+        path: str | Path | None = None,
+        *,
+        template_db: str | Path | None = None,
+    ) -> Path:
+        """把库切到新数据目录（测试夹具用），可选从金模板库拷出一份 bot.db。
+
+        - 先关掉当前连接，避免旧目录的连接被后续写入复用；
+        - path 为 None 时沿用 ``config.data_dir``（不重复 rebind）；
+        - template_db 是文件时：清掉目标目录里残留的 bot.db-wal/-shm（旧 WAL
+          帧对不上新主库，SQLite 会直接报错），拷成 bot.db，并置金模板快开位。
+        """
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            finally:
+                self._conn = None
+        target_dir = Path(config.rebind_data_dir(path)) if path is not None else Path(config.data_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        template = Path(template_db) if template_db is not None else None
+        if template is not None and template.is_file():
+            for stale in ("bot.db-wal", "bot.db-shm"):
+                stale_path = target_dir / stale
+                if stale_path.exists():
+                    stale_path.unlink()
+            shutil.copyfile(template, target_dir / "bot.db")
+            self._template_fast_open = True
+        else:
+            self._template_fast_open = False
+        return target_dir
 
     def _prepare_schema(self) -> None:
         assert self._conn is not None
@@ -3133,6 +3182,15 @@ def update_sticker_emotion(sticker_id: int, emotion: str) -> None:
 
 
 db = UserDB()
+
+
+def rebind_data_dir(
+    path: str | Path | None = None,
+    *,
+    template_db: str | Path | None = None,
+) -> Path:
+    """模块级便捷入口：委托 ``db.rebind_data_dir``（测试夹具用）。"""
+    return db.rebind_data_dir(path, template_db=template_db)
 
 
 # ---- kv_store（通用键值存储，用于每日奖励去重等）----

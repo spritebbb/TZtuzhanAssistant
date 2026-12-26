@@ -213,4 +213,51 @@ def main():
     print("\n=== 插件系统 v2: 全部通过 ===")
 
 
-main()
+def test_main() -> None:
+    """原生入口：插件加载/网关分发/启停/持久化全流程一次跑完。"""
+    main()
+
+
+SYSTEM_TOOLS = ("system_info", "list_process", "kill_process", "list_window", "activate_window",
+                "open_app", "screenshot", "clipboard_get", "clipboard_set", "browser_open")
+
+
+def test_system_plugin_disabled_by_default(isolated_data_dir) -> None:
+    """Phase 0 Slice 0.3：system 插件出厂默认禁用；enable_plugin 后加载并持久化。
+
+    默认禁用的判据是「状态文件不存在」（全新安装 / 用户从未动过插件开关）。
+    一旦启用过，plugins.json 就会存在，之后重启也不会被默认值顶回去——本用例
+    把这条语义两头都锁住：缺失时有默认值，启用后写盘且不再禁用。
+    """
+    assert loader.DEFAULT_DISABLED_PLUGINS == frozenset({"system"}), "默认禁用集合应只有 system"
+
+    # 同 worker 内别的用例可能已全量装载过 system：先清干净，才能验证「全新安装」语义
+    loader.unload_plugin("system")
+    ToolRegistry.unregister_many(list(SYSTEM_TOOLS))
+    loader._PLUGIN_STATE.pop("system", None)
+    loader._disabled_cache = None
+
+    assert not loader._STATE_FILE.exists(), f"全新数据目录里不该有状态文件: {loader._STATE_FILE}"
+    assert loader._load_disabled() == {"system"}, "_load_disabled 缺失状态文件时应返回默认禁用集合"
+
+    loaded = loader.load_all_plugins()
+    assert "system" not in loaded, f"system 应默认禁用、不进加载清单: {loaded}"
+    assert ToolRegistry.get("system_info") is None, "默认禁用时不应注册 system 工具"
+    st = loader.plugin_states()["system"]
+    assert st["disabled"] and not st["loaded"], f"状态应为禁用未加载: {st}"
+    assert not loader._STATE_FILE.exists(), "只做扫描/跳过不该凭空写出状态文件"
+
+    assert loader.enable_plugin("system"), "enable_plugin 应启用成功"
+    st = loader.plugin_states()["system"]
+    assert st["loaded"] and not st["disabled"], f"启用后应为已加载: {st}"
+    assert ToolRegistry.get("system_info") is not None, "启用后应注册 system 工具"
+    saved = json.loads(loader._STATE_FILE.read_text(encoding="utf-8"))
+    assert "system" not in saved.get("disabled", []), f"启用应写入状态文件并摘掉 system: {saved}"
+
+    # 收尾：不留工具给后续用例（它们各自按需装载）
+    loader.unload_plugin("system")
+    print("[OK] system 插件出厂默认禁用；enable_plugin 后加载并持久化启用")
+
+
+if __name__ == "__main__":
+    main()

@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "backend" / "evals" / "fixtures" / "search_queries.jsonl"
+FIXTURE = ROOT / "scripts" / "evals" / "fixtures" / "search_queries.jsonl"
 PROVIDERS = {
     "tavily": {"key_ref": "TAVILY_API_KEY", "url": "https://api.tavily.com/search"},
     "bocha": {"key_ref": "BOCHA_API_KEY", "url": "https://api.bochaai.com/v1/web-search"},

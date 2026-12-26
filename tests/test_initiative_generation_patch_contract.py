@@ -28,9 +28,11 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ["TZTUZHAN_DATA_DIR"] = tempfile.mkdtemp(prefix="tztuzhan_test_genpatch_")
+os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan_test_genpatch_"))
 os.environ.setdefault("MEMORY_V2", "0")
 
 from backend.core import initiative as ini  # noqa: E402
@@ -63,7 +65,11 @@ class Ctx:
         return False
 
 
-db.ensure_user("gp-u1")
+@pytest.fixture(autouse=True)
+def _module_state(isolated_data_dir):
+    """收集期不留全局 DB 副作用：用例执行时（数据目录已隔离）再初始化。"""
+    db.ensure_user("gp-u1")
+    yield
 
 
 # ------------------------------------------------- generate_proactive_message

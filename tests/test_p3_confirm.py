@@ -91,14 +91,27 @@ async def test_default_hook_no_channel() -> None:
     """无 SSE 通道：写/命令/外部工具默认拒绝，只读放行。"""
     from backend.tools.confirm import default_confirm_hook
 
-    current_sse_push.set(None)
-    decision = await default_confirm_hook("run_command", {"command": "echo hi"}, _spec(), {})
-    assert decision == "deny", decision
-    # 只读工具（read 类）无通道时仍放行
-    read_spec = ToolSpec(name="web_search", description="t", input_schema={},
-                         category="read", danger_level="info", needs_confirm=False)
-    decision_read = await default_confirm_hook("web_search", {}, read_spec, {})
-    assert decision_read == "allow", decision_read
+    # 本用例测的是「默认策略」。这三个开关任一被外部改动（用户 .env 写了
+    # AGENT_CONFIRM_NO_CHANNEL=allow / AGENT_DEMO_MODE=1 / AGENT_CONFIRM_ENABLED=0，
+    # 或同 worker 里上一个用例改过 config 属性），钩子都会在走到「无通道」判定
+    # 之前就放行——断言的就不是代码对错了。这里显式钉住前提，finally 还原。
+    saved = (_cfg.agent_confirm_no_channel, _cfg.agent_demo_mode, _cfg.agent_confirm_enabled)
+    _cfg.agent_confirm_no_channel = "deny"
+    _cfg.agent_demo_mode = False
+    _cfg.agent_confirm_enabled = True
+    try:
+        current_sse_push.set(None)
+        decision = await default_confirm_hook("run_command", {"command": "echo hi"}, _spec(), {})
+        assert decision == "deny", decision
+        # 只读工具（read 类）无通道时仍放行
+        read_spec = ToolSpec(name="web_search", description="t", input_schema={},
+                             category="read", danger_level="info", needs_confirm=False)
+        decision_read = await default_confirm_hook("web_search", {}, read_spec, {})
+        assert decision_read == "allow", decision_read
+    finally:
+        (_cfg.agent_confirm_no_channel,
+         _cfg.agent_demo_mode,
+         _cfg.agent_confirm_enabled) = saved
     print("[OK] 无通道：写/命令类拒绝、只读放行")
 
 

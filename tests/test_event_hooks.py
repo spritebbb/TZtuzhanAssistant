@@ -117,5 +117,10 @@ def main() -> None:
     print("=== 事件钩子回归：全部通过 ===")
 
 
+def test_main() -> None:
+    """原生入口：验证 commit=False 生产者落库后气质证据与初历标记的事件钩子真正执行。"""
+    main()
+
+
 if __name__ == "__main__":
     main()

@@ -154,5 +154,10 @@ async def main() -> None:
     print("\n=== M4 关系季节：全部通过 ===")
 
 
+async def test_main() -> None:
+    """原生入口：验证关系季节的推导优先级、行为帧接入与解释快照。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

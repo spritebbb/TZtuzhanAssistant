@@ -10,21 +10,35 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan_test_arbiter_"))
 os.environ.setdefault("MEMORY_V2", "0")
-# 这组契约专门验证「额度为 1 时跨源共享」。不能继承开发机 .env 的个性化
-# 上限，否则本机配置为 2 时第二个来源本来就应当获准，测试会产生假失败。
-os.environ["PROACTIVE_DAILY_MAX"] = "1"
 
 from backend.core import focus, initiative, proactive_policy as policy  # noqa: E402
 
 from backend.core import features  # noqa: E402
-# D12：本组契约断言「投递成功」，主动意愿骰子会引入按分钟波动的随机性；
-# 意愿层自身由 test_willingness_roll 覆盖，这里关掉保持确定性。
-features.set_flag("willingness_enabled", False)
+from backend.core.config import config  # noqa: E402
 from backend.core.userdb import db, get_due_promises, save_promise  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _module_flags(isolated_data_dir, monkeypatch):
+    """收集期不留全局开关副作用：用例执行时（数据目录已隔离）再设置。
+
+    Slice 0.2 驳回 #2：本组契约断言「共享每日额度=1」，以前靠模块级
+    ``os.environ["PROACTIVE_DAILY_MAX"] = "1"``——那是导入期写入，对已创建的
+    config 单例无效（开发机 .env 里是 2 时第二个来源本来就该获准，用例假红），
+    同时把该变量留在进程环境里污染别的用例。这里显式钉属性 + 只在用例内设环境。
+    """
+    monkeypatch.setenv("PROACTIVE_DAILY_MAX", "1")
+    config.proactive_daily_max = 1
+    # D12：本组契约断言「投递成功」，主动意愿骰子会引入按分钟波动的随机性；
+    # 意愿层自身由 test_willingness_roll 覆盖，这里关掉保持确定性。
+    features.set_flag("willingness_enabled", False)
+    yield
 
 UID = "arbiter-user-1"
 
@@ -177,6 +191,11 @@ async def main() -> None:
     await _test_focus_quiet_mode()
     await _test_secondary_chain_awaitable()
     print("统一主动仲裁器测试通过")
+
+
+async def test_main() -> None:
+    """原生入口：验证统一主动仲裁器的跨源额度共享、一轮单发、失败冷却与专注静默。"""
+    await main()
 
 
 if __name__ == "__main__":

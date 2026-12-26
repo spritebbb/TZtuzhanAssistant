@@ -13,13 +13,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ["MEMORY_EMBED_FORCE"] = "1"
 os.environ["MEMORY_MEM0"] = "0"
 os.environ["MEMORY_V2"] = "0"
 os.environ["MOOD_CITY"] = ""
-os.environ["SEARCH_ENABLED"] = "0"
 # 锁定默认关闭断言：必须用 setdefault 而非 pop——本机 .env 若写了
 # DESKTOP_AWARENESS=1，import 时 load_dotenv（不覆盖已存在变量）会保留
 # 我们设的 0；用 pop 则 .env 的 1 原样进入 config，用户机上此用例恒红。
@@ -27,7 +28,7 @@ os.environ.setdefault("DESKTOP_AWARENESS", "0")
 
 _TEST_TMP = Path(tempfile.mkdtemp(prefix="tz_aware_test_"))
 _TEST_TMP.mkdir(parents=True, exist_ok=True)
-os.environ["TZTUZHAN_DATA_DIR"] = str(_TEST_TMP)
+os.environ.setdefault("TZTUZHAN_DATA_DIR", str(_TEST_TMP))  # 收集期不夺 conftest 的隔离目录
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -42,8 +43,21 @@ async def _disabled_initiative_loop() -> None:
     return
 
 
-_initiative.initiative_loop = _disabled_initiative_loop
 _session_store._DB = _TEST_TMP / "sessions.db"
+
+
+@pytest.fixture(autouse=True)
+def _no_background_pollution(monkeypatch, isolated_data_dir):
+    """后台主动循环与联网检索只在**单个用例内**关掉（收尾自动还原）。
+
+    Slice 0.2 驳回 #2：这两行以前写在模块级——``initiative.initiative_loop``
+    被永久替换成空协程，整个 pytest 会话里后续用例（test_proactive_policy::
+    test_initiative_loop_actually_ticks）再调它自然什么都不做；``SEARCH_ENABLED=0``
+    留在进程环境里，别的用例一旦 config.reload() 就静默关掉检索。
+    """
+    monkeypatch.setattr(_initiative, "initiative_loop", _disabled_initiative_loop)
+    monkeypatch.setenv("SEARCH_ENABLED", "0")
+
 
 client = TestClient(app)
 
@@ -68,7 +82,14 @@ def test_categorize_matrix() -> None:
     print("[OK] 类别归类矩阵：10 例全中（全屏最优先 / 不猜游戏 / 未知归 other）")
 
 
-def test_api_off_by_default_and_no_probe() -> None:
+def test_api_off_by_default_and_no_probe(monkeypatch) -> None:
+    # 「默认关闭」只在环境里没有 DESKTOP_AWARENESS 时成立。用户本机 .env 若写了
+    # DESKTOP_AWARENESS=1，load_dotenv 在 config import 期就已把 1 并进 os.environ，
+    # 这里断言就恒红（与本模块的 setdefault 无关：config 早于本模块被导入）。
+    # 故先摘掉该变量并重读一次配置来还原「默认」，不改 .env；config 属性本身由
+    # conftest 的 isolated_data_dir 在收尾时回填，不会漏给后面的用例。
+    monkeypatch.delenv("DESKTOP_AWARENESS", raising=False)
+    config._read()
     assert config.desktop_awareness is False, "默认必须关闭（隐私默认）"
     probed = {"n": 0}
 
@@ -106,7 +127,7 @@ def test_foreground_enabled_shape() -> None:
     print("[OK] 开启后返回类别/空闲/全屏三字段，无标题无内容")
 
 
-def test_initiative_fullscreen_gate(monkeypatch_like=None) -> None:
+def test_initiative_fullscreen_gate() -> None:
     import backend.core.initiative as initiative
 
     config.desktop_awareness = True
@@ -140,8 +161,10 @@ def test_initiative_fullscreen_gate(monkeypatch_like=None) -> None:
 def test_awareness_line_semantics() -> None:
     from backend.core import pipeline as _pipeline
 
-    # 关闭时恒空（不探测）
-    assert config.desktop_awareness is False
+    # 关闭时恒空（不探测）。这里显式置关而不是断言「config 恰好是关的」：
+    # 后者依赖环境（用户 .env 若写 DESKTOP_AWARENESS=1，config import 期就是开的），
+    # 断言会因用户机器而红。config 属性由 conftest 的 isolated_data_dir 收尾回填。
+    config.desktop_awareness = False
     assert _pipeline._awareness_line() == ""
     # 开启 + code 类别 → 有分寸提示；fullscreen → 恒空（她该闭嘴而非提及）
     config.desktop_awareness = True

@@ -18,23 +18,25 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ["MEMORY_EMBED_FORCE"] = "1"
 os.environ["MEMORY_MEM0"] = "0"
 os.environ["MEMORY_V2"] = "0"
 os.environ["MOOD_CITY"] = ""
-os.environ["SEARCH_ENABLED"] = "0"
 
 _TEST_TMP = Path(tempfile.mkdtemp(prefix="tz_df8_test_"))
 _TEST_TMP.mkdir(parents=True, exist_ok=True)
-os.environ["TZTUZHAN_DATA_DIR"] = str(_TEST_TMP)
+os.environ.setdefault("TZTUZHAN_DATA_DIR", str(_TEST_TMP))  # 收集期不夺 conftest 的隔离目录
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 from backend.app import app  # noqa: E402
 import backend.core.initiative as _initiative  # noqa: E402
 import backend.session.store as _session_store  # noqa: E402
+from backend.core.config import config  # noqa: E402
 from backend.core.state import apply_impulse, recall_event_memory  # noqa: E402
 from backend.core.userdb import db, kv_get, kv_set  # noqa: E402
 
@@ -43,8 +45,20 @@ async def _disabled_initiative_loop() -> None:
     return
 
 
-_initiative.initiative_loop = _disabled_initiative_loop
 _session_store._DB = _TEST_TMP / "sessions.db"
+
+
+@pytest.fixture(autouse=True)
+def _no_background_pollution(monkeypatch, isolated_data_dir):
+    """后台主动循环与联网检索只在**单个用例内**关掉（收尾自动还原）。
+
+    Slice 0.2 驳回 #2：以前写在模块级，``initiative.initiative_loop`` 被永久
+    替换成空协程（test_proactive_policy::test_initiative_loop_actually_ticks
+    因此恒红）、``SEARCH_ENABLED=0`` 留在进程环境里污染后续用例。
+    """
+    monkeypatch.setattr(_initiative, "initiative_loop", _disabled_initiative_loop)
+    monkeypatch.setenv("SEARCH_ENABLED", "0")
+    monkeypatch.setattr(config, "search_enabled", False)
 
 client = TestClient(app)
 

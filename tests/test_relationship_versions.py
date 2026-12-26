@@ -426,5 +426,10 @@ async def main() -> None:
     print("M8.7 不同版本的我们：全部回归通过")
 
 
+async def test_main() -> None:
+    """原生入口：验证关系版本检查点的隐私白名单、不可变比较、隔离删除与导出恢复。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

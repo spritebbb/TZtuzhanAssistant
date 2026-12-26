@@ -10,20 +10,51 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 _PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_PROJECT))
-_ROOT = Path(tempfile.mkdtemp(prefix="tztuzhan-observability-"))
-os.environ["TZTUZHAN_DATA_DIR"] = str(_ROOT)
+os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan-observability-"))
 os.environ["FEATURE_TELEMETRY_ENABLED"] = "1"
 
 from backend.core.config import config  # noqa: E402
 from backend.core import telemetry  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _telemetry_defaults(isolated_data_dir) -> None:
+    """本组用例断言 30 天 / 事件 7 天的保留上限，且 telemetry 必须开着。
+
+    直接压 config 属性（夹具收尾会按快照回填）：模块级 env 写入对已存在的
+    config 单例无效，别处 reload 过的值也不该决定本组用例的红绿。
+    """
+    config.telemetry_retention_days = 30
+    config.telemetry_event_retention_days = 7
+
+
+def _db_dir() -> Path:
+    """telemetry.db 的权威目录：config.data_dir（随用例夹具切换）。
+
+    以前这里用模块级 ``_ROOT``（导入期 mkdtemp）——夹具把数据目录搬到 tmp_path
+    之后，_reset 删的是空目录里的文件，而 sqlite3.connect(_ROOT/...) 只会新建
+    一个空库，于是断言报 "no such table: telemetry_events"。
+    """
+    return Path(config.data_dir)
+
+
 def _reset() -> None:
     telemetry.close_for_tests()
+    # 再兜一层：常驻连接没关干净时 Windows 上删文件会 WinError 32，
+    # 直接按 close_for_tests 的语义把连接对象置空。
+    if getattr(telemetry, "_conn", None) is not None:
+        try:
+            telemetry._conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        telemetry._conn = None
+        telemetry._conn_path = None
     for suffix in ("", "-wal", "-shm"):
-        path = _ROOT / f"telemetry.db{suffix}"
+        path = _db_dir() / f"telemetry.db{suffix}"
         if path.exists():
             path.unlink()
 
@@ -49,7 +80,7 @@ def test_schema_and_field_allowlist() -> None:
     except ValueError:
         pass
 
-    conn = sqlite3.connect(_ROOT / "telemetry.db")
+    conn = sqlite3.connect(_db_dir() / "telemetry.db")
     columns = {row[1] for row in conn.execute("PRAGMA table_info(telemetry_events)")}
     conn.close()
     forbidden = {"prompt", "reply", "content", "fact_text", "account", "recovery_material"}
@@ -57,7 +88,7 @@ def test_schema_and_field_allowlist() -> None:
     assert "user_id" not in columns
     telemetry.close_for_tests()
     on_disk = b"".join(
-        p.read_bytes() for p in _ROOT.glob("telemetry.db*") if p.is_file()
+        p.read_bytes() for p in _db_dir().glob("telemetry.db*") if p.is_file()
     )
     assert b"private-user-id" not in on_disk
     print("[PASS] 字段白名单与用户作用域哈希")
@@ -109,7 +140,7 @@ def test_ephemeral_disable_retention_cap_and_clear() -> None:
         telemetry.record_event(
             "bounded-user", {"event_name": "chat_started", "outcome": "started"}, now=now
         )
-    conn = sqlite3.connect(_ROOT / "telemetry.db")
+    conn = sqlite3.connect(_db_dir() / "telemetry.db")
     scope = telemetry.user_scope_hash("bounded-user")
     event_count = conn.execute(
         "SELECT COUNT(*) FROM telemetry_events WHERE user_scope_hash=? AND day=?",

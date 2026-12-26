@@ -134,5 +134,10 @@ async def main() -> None:
     print("\n=== M8-B 全活动感想栏：全部通过 ===")
 
 
+async def test_main() -> None:
+    """原生入口：验证全活动感想栏在各活动壳类型下的感想读写与感想草稿生成。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

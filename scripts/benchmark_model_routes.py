@@ -16,8 +16,8 @@ sys.path.insert(0, str(ROOT))
 from backend.core.config import config  # noqa: E402
 from backend.core.llm import _client_for_route  # noqa: E402
 from backend.core.model_routes import resolve_route  # noqa: E402
-from backend.evals.persona import load_cases  # noqa: E402
-from backend.evals.persona import evaluate_deterministic  # noqa: E402
+from scripts.evals.persona import load_cases  # noqa: E402
+from scripts.evals.persona import evaluate_deterministic  # noqa: E402
 
 RUN_VERSION = 1
 

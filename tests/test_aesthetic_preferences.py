@@ -138,5 +138,10 @@ def main():
     print('[OK] L07 source lifetime, rollback, bounds, isolation, preferences, restore and API')
 
 
+def test_main() -> None:
+    """原生入口：验证审美偏好的来源生命周期、事务回滚、人格隔离与房间状态导入导出。"""
+    main()
+
+
 if __name__ == '__main__':
     main()

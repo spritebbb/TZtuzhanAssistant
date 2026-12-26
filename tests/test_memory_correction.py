@@ -132,6 +132,10 @@ def test_correction_detection() -> None:
 def test_proactive_surface_policy() -> None:
     from backend.core.initiative import _build_proactive_prompt
 
+    # 自备前置数据：users 行必须存在——_build_proactive_prompt 第一件事就是
+    # db.get_user(user_id)，拿不到用户直接返回 None。以前靠 test_fact_crud 里的
+    # _seed_facts()->ensure_user 建的那一行，每用例独立库后就恒红了。
+    db.ensure_user(UID)
     fid = db.add_fact(UID, "用户不想主动聊工作压力", confidence=0.9)
     assert fid is not None
     assert update_fact_surface_policy(UID, fid, "do_not_proactively_surface")

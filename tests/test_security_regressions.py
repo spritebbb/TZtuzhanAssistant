@@ -13,23 +13,18 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# 本文件被 pytest 导入以发现 suite_* 时，不得改动父进程环境或初始化应用；
-# suite runner 会在独立子进程中直接执行它，届时再配置轻量测试环境。
+# 本文件被 pytest 收集时，不得改动父进程环境、也不得在收集期初始化应用：
+# app / TestClient 等一律改到使用处惰性导入，本块只在直接执行脚本时配置轻量测试环境。
 if __name__ == "__main__":
     os.environ["MEMORY_EMBED_FORCE"] = "1"
     os.environ["MEMORY_V2"] = "0"
     os.environ["MEMORY_MEM0"] = "0"
     os.environ["MOOD_CITY"] = ""
 
-    from fastapi.testclient import TestClient
-
-    from backend.app import app
-    from backend.tools.base import FunctionTool, tool_failure
-    from backend.tools.confirm import ConfirmService
-    from backend.tools.safety import resolve_public_url
-
 
 async def _tool_checks() -> None:
+    from backend.tools.base import FunctionTool, tool_failure
+
     expected = FunctionTool("expected", "", lambda: tool_failure("no"), is_async=False)
     result = await expected.execute({})
     assert result.ok is False and result.error == "no"
@@ -43,6 +38,8 @@ async def _tool_checks() -> None:
 
 
 def _ssrf_checks() -> None:
+    from backend.tools.safety import resolve_public_url
+
     mixed = [
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80)),
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80)),
@@ -58,6 +55,8 @@ def _ssrf_checks() -> None:
 
 
 async def _confirm_eviction_check() -> None:
+    from backend.tools.confirm import ConfirmService
+
     old = ConfirmService._PENDING_MAX
     ConfirmService._PENDING_MAX = 1
     first = {"event": asyncio.Event(), "decision": None, "ts": 0}
@@ -121,6 +120,10 @@ async def _remote_task_lifecycle_check() -> None:
 
 
 def _http_checks() -> None:
+    from fastapi.testclient import TestClient
+
+    from backend.app import app
+
     # 通过替换鉴权判定验证敏感 GET 确实进入统一中间件；健康探针保持公开。
     with patch("backend.tools.safety.remote_token_ok_by_peer", return_value=False) as auth:
         with TestClient(app) as client:
@@ -193,6 +196,11 @@ def main() -> None:
     asyncio.run(_remote_task_lifecycle_check())
     _http_checks()
     print("[OK] security regressions")
+
+
+def test_main() -> None:
+    """原生入口：验证工具失败、SSRF 拦截、确认淘汰、远程任务取消、LAN 鉴权与输入上限。"""
+    main()
 
 
 if __name__ == "__main__":

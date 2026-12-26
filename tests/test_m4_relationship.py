@@ -122,5 +122,10 @@ async def main() -> None:
     print("\n=== M4 双向关系与修复：全部通过 ===")
 
 
+async def test_main() -> None:
+    """原生入口：验证冲突→修复多轮回归、初识不越界、迎合防线与偏好可查看重置。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

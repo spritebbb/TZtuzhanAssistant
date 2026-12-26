@@ -157,7 +157,18 @@ def test_judge_failopen_unit() -> int:
 
 
 def test_superseded_not_recalled() -> int:
-    from backend.core.knowledge import relevant_opinions
+    from backend.core.knowledge import relevant_opinions, save_opinion
+
+    # 自备前置数据：本用例自建「旧观点 → 被复测推翻」这条链（以前依赖
+    # test_supersede_chain 在同一个库里留下的 superseded 行；每用例独立库后
+    # superseded_ids 为空，断言恒红）。
+    doc1, chunk1 = _fake_doc(UID, "recall-v1")
+    old = save_opinion(UID, doc1, "框架X的吞吐显著优于Y",
+                       [{"chunk_id": chunk1, "start": 0, "end": 10}])
+    doc2, chunk2 = _fake_doc(UID, "recall-v2")
+    save_opinion(UID, doc2, "复测显示Y反超X约四成",
+                 [{"chunk_id": chunk2, "start": 0, "end": 10}],
+                 verdict={"action": "supersede", "target_id": old["id"], "reason": "复测推翻旧结论"})
 
     hits = relevant_opinions(UID, "吞吐 复测", limit=4)
     for h in hits:

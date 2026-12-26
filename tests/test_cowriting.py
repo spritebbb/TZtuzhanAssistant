@@ -148,5 +148,10 @@ def main() -> None:
     print("共同创作 M3.4 首切片测试通过")
 
 
+def test_main() -> None:
+    """原生入口：验证共同创作的生命周期、轮流续写、版本化产物与虚构隔离。"""
+    main()
+
+
 if __name__ == "__main__":
     main()

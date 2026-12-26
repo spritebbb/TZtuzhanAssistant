@@ -11,6 +11,14 @@ from backend.app import app
 
 
 def main() -> None:
+    # Phase 0 Slice 0.3：system 插件（本机操控）出厂默认禁用，本 smoke 按
+    # 「全量能力面」口径验证（工具数 ≥34、/mcp/call system_info），故启动前
+    # 显式启用。启用写的是本用例隔离数据目录里的 plugins.json，不碰真实 data/。
+    from backend.plugins import loader
+
+    assert loader.enable_plugin("system"), \
+        f"system 插件应能被启用: {loader.plugin_states().get('system')}"
+
     client = TestClient(app)
     # 触发 startup（register_all + confirm hook 注册）
     with client:
@@ -70,4 +78,10 @@ def main() -> None:
     print("\n=== P6 端到端 smoke: 7 项全部通过 ===")
 
 
-main()
+def test_main() -> None:
+    """原生入口：启动应用 + 7 条关键路由端到端 smoke 一次跑完。"""
+    main()
+
+
+if __name__ == "__main__":
+    main()

@@ -52,7 +52,7 @@ def _seed() -> None:
         db.conn.commit()
 
 
-def _test_history_and_summary() -> None:
+def test_history_and_summary() -> None:
     _seed()
     with db._lock:
         affection_rows = db.conn.execute(
@@ -83,7 +83,7 @@ def _test_history_and_summary() -> None:
     print("[OK] C5 历史落账与 30 天聚合")
 
 
-def _test_api_and_reset_coverage() -> None:
+def test_api_and_reset_coverage() -> None:
     from fastapi.testclient import TestClient
 
     from backend.app import create_app
@@ -102,5 +102,5 @@ def _test_api_and_reset_coverage() -> None:
 
 
 if __name__ == "__main__":
-    _test_history_and_summary()
-    _test_api_and_reset_coverage()
+    test_history_and_summary()
+    test_api_and_reset_coverage()

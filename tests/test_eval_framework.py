@@ -10,10 +10,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.evals.blind_review import build_blind_review, flag_review_disagreements
-from backend.evals.replay import load_replay, redact_text
-from backend.evals.runner import load_quality_cases, reference_smoke, release_gate, run_offline
-from backend.evals.schema import CASE_GROUPS, CASE_VARIANTS, CandidateOutput, fixture_hash
+from scripts.evals.blind_review import build_blind_review, flag_review_disagreements
+from scripts.evals.replay import load_replay, redact_text
+from scripts.evals.runner import load_quality_cases, reference_smoke, release_gate, run_offline
+from scripts.evals.schema import CASE_GROUPS, CASE_VARIANTS, CandidateOutput, fixture_hash
 
 
 def test_fixture_matrix_and_reference_smoke() -> None:

@@ -78,7 +78,10 @@ async def test_extract_promises() -> None:
 async def test_proactive_followup() -> None:
     from backend.core import initiative
 
-    # 已被前两个测试留下的到期约定：「用户答应明天把照片给菟菚看」(follow_up=今天)
+    # 自备前置数据：本用例自己造一条「今天到期」的约定（以前依赖前两个用例
+    # 在同一个库里留下的行；每用例独立库后 get_due_promises 为空，断言恒红）。
+    db.ensure_user(UID)
+    save_promise(UID, "用户答应明天把照片给菟菚看", follow_up=date.today().isoformat())
     due = get_due_promises(UID, date.today())
     assert len(due) == 1, due
 

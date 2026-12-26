@@ -374,5 +374,10 @@ async def main() -> None:
     print("未来信件 M8 测试通过")
 
 
+async def test_main() -> None:
+    """原生入口：验证 M8 未来信件的解锁边界、锁定正文不泄露、拆信幂等、删除级联与导出恢复。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

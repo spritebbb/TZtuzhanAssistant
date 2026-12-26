@@ -16,12 +16,10 @@ import asyncio
 
 from backend.tools import mcp_server as m
 
-# 关键：把持久化路径强制指向临时目录。仅靠 TZTUZHAN_DATA_DIR + setdefault 不够——
-# 在 pytest 会话里 config.data_dir 可能已被其它模块解析为真实 data/，本测试的
-# 卸载流程会把真实 mcp_servers.json 写成 []（2026-09-09 实测踩到）。
-m._PERSIST_PATH = Path(tempfile.mkdtemp(prefix="tztuzhan_test_mcp_")) / "mcp_servers.json"
-_PERSIST_PATH = m._PERSIST_PATH
-
+# 关键：持久化路径由运行期数据目录决定。**不要在模块级读一次存成常量**——
+# conftest 的 isolated_data_dir 每个用例都会把 mcp_server._PERSIST_PATH 改到
+# 该用例自己的 tmp_path，模块级快照会一直指着导入期那个目录（断言
+# `_PERSIST_PATH.exists()` 恒假、读回也读不到刚写的记录）。
 from backend.tools.mcp_server import (  # noqa: E402
     _EXTERNAL_SERVERS,
     _load_persisted,
@@ -32,6 +30,11 @@ from backend.tools.mcp_server import (  # noqa: E402
 )
 
 
+def _persist_path() -> Path:
+    """每次都现取 mcp_server 模块上的当前路径（夹具换目录后自动跟随）。"""
+    return Path(m._PERSIST_PATH)
+
+
 def test_persist_roundtrip():
     """注册落盘 → 清内存 → 从盘恢复登记。"""
     # 伪造一个外部服务器登记（不真正连网），直接写入内存表并落盘
@@ -39,7 +42,7 @@ def test_persist_roundtrip():
         "name": "fake-server", "url": "http://127.0.0.1:9999", "tools": 2
     }
     m._persist_servers()
-    assert _PERSIST_PATH.exists(), "持久化文件应已创建"
+    assert _persist_path().exists(), f"持久化文件应已创建：{_persist_path()}"
 
     # 清空内存（模拟重启）
     _EXTERNAL_SERVERS.clear()

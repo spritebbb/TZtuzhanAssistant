@@ -70,8 +70,8 @@ def _make_data_root(root: Path) -> None:
     (root / "bot.log").write_text("log", encoding="utf-8")
 
 
-def test_full_migration_roundtrip_and_cleanup(root: Path) -> None:
-    data = root / "data"
+def test_full_migration_roundtrip_and_cleanup(tmp_path: Path) -> None:
+    data = tmp_path / "data"
     _make_data_root(data)
     original_rows = sqlite3.connect(data / "bot.db").execute(
         "SELECT count(*) FROM facts").fetchone()[0]
@@ -124,11 +124,11 @@ def test_full_migration_roundtrip_and_cleanup(root: Path) -> None:
     journal = finish_cleanup(data)
     assert journal["state"] == "encrypted"
     assert not keep.exists()
-    shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(tmp_path, ignore_errors=True)
 
 
-def test_export_failure_leaves_original_untouched(root: Path) -> None:
-    data = root / "data"
+def test_export_failure_leaves_original_untouched(tmp_path: Path) -> None:
+    data = tmp_path / "data"
     _make_data_root(data)
     before = {p.name: p.stat().st_mtime_ns for p in data.rglob("*") if p.is_file()}
 
@@ -148,15 +148,15 @@ def test_export_failure_leaves_original_untouched(root: Path) -> None:
     journal = read_journal(data)
     assert journal["state"] == "failed" and "simulated" in journal["error"]
     # 暂存区已清理、原目录原封不动（仍是明文 SQLite）
-    assert not list(root.glob("data.encrypted-staging-*"))
+    assert not list(tmp_path.glob("data.encrypted-staging-*"))
     assert (data / "bot.db").read_bytes()[:16] == SQLITE_HEADER
     after = {p.name: p.stat().st_mtime_ns for p in data.rglob("*") if p.is_file()}
     assert before == after
-    shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(tmp_path, ignore_errors=True)
 
 
-def test_switch_failure_rolls_back_directory(root: Path) -> None:
-    data = root / "data"
+def test_switch_failure_rolls_back_directory(tmp_path: Path) -> None:
+    data = tmp_path / "data"
     _make_data_root(data)
 
     # 引擎里目录切换用 os.rename（journal 写用 os.replace），只注入 rename：
@@ -179,12 +179,12 @@ def test_switch_failure_rolls_back_directory(root: Path) -> None:
     assert (data / "imgs" / "photo.png").is_file()
     journal = read_journal(data)
     assert journal["state"] == "failed"
-    assert not list(root.glob("data.encrypted-staging-*"))
-    shutil.rmtree(root, ignore_errors=True)
+    assert not list(tmp_path.glob("data.encrypted-staging-*"))
+    shutil.rmtree(tmp_path, ignore_errors=True)
 
 
-def test_journal_guards_against_reentry(root: Path) -> None:
-    data = root / "data"
+def test_journal_guards_against_reentry(tmp_path: Path) -> None:
+    data = tmp_path / "data"
     _make_data_root(data)
 
     real_verify = __import__("backend.storage.migration", fromlist=["_run_verify_child"])._run_verify_child
@@ -204,12 +204,12 @@ def test_journal_guards_against_reentry(root: Path) -> None:
     assert journal["state"] == "cleanup_pending"
     with pytest.raises(MigrationError, match="未完结的迁移"):
         migrate_data_root(data, KEY)
-    shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(tmp_path, ignore_errors=True)
 
 
-def test_cleanup_relocates_stale_journal_path(root: Path) -> None:
+def test_cleanup_relocates_stale_journal_path(tmp_path: Path) -> None:
     """journal 的绝对路径失效时按名重定位；顺带清掉旧版本留在加密目录里的明文快照。"""
-    data = root / "data"
+    data = tmp_path / "data"
     _make_data_root(data)
     journal = migrate_data_root(data, KEY)
     keep = Path(journal["plaintext_keep"])
@@ -217,7 +217,7 @@ def test_cleanup_relocates_stale_journal_path(root: Path) -> None:
 
     # 模拟数据目录搬迁：journal 里仍是搬走前的旧绝对路径（实测就是这么发生的）
     written = read_journal(data)
-    written["plaintext_keep"] = str(root / "old-drive" / keep.name)
+    written["plaintext_keep"] = str(tmp_path / "old-drive" / keep.name)
     _write_journal(data, written)
 
     # 旧版本迁移把 staging 内的明文快照留在了加密目录里
@@ -230,12 +230,12 @@ def test_cleanup_relocates_stale_journal_path(root: Path) -> None:
     assert not keep.exists(), "失效路径必须按目录名重定位后真删"
     assert not legacy.exists(), "加密目录里的明文快照必须一起清掉"
     assert set(journal["removed_paths"]) == {str(keep), str(legacy)}
-    shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(tmp_path, ignore_errors=True)
 
 
-def test_cleanup_refuses_when_plaintext_missing(root: Path) -> None:
+def test_cleanup_refuses_when_plaintext_missing(tmp_path: Path) -> None:
     """明文目录真找不到时报错，绝不静默把状态改成 encrypted。"""
-    data = root / "data"
+    data = tmp_path / "data"
     _make_data_root(data)
     journal = migrate_data_root(data, KEY)
     shutil.rmtree(Path(journal["plaintext_keep"]))
@@ -243,7 +243,7 @@ def test_cleanup_refuses_when_plaintext_missing(root: Path) -> None:
     with pytest.raises(MigrationError, match="明文目录不存在"):
         finish_cleanup(data)
     assert read_journal(data)["state"] == "cleanup_pending", "失败不得留下假成功的 encrypted"
-    shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(tmp_path, ignore_errors=True)
 
 
 def main() -> None:

@@ -3,6 +3,10 @@
 
 v2 迁移后：memory 保留内置（记忆系统），其余 11 个工具模块均在 plugins/ 目录，
 由插件系统加载（与后端 startup 行为一致）。
+
+Phase 0 Slice 0.3：system 插件出厂默认禁用，本文件仍按「全量工具」口径校验，
+因此走 ``tests._helpers.load_all_tools()``——它会先 enable_plugin(DEFAULT_DISABLED_PLUGINS)
+再全量装载，与 startup 的差异只在这句话（并在文档里写明）。
 """
 import sys
 from pathlib import Path
@@ -68,6 +72,11 @@ async def main():
 
 
 import asyncio
+
+async def test_main() -> None:
+    """原生入口：验证全部工具经插件系统装载、owner 与插件状态元信息正确。"""
+    await main()
+
 
 if __name__ == "__main__":
     asyncio.run(main())

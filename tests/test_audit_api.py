@@ -49,4 +49,10 @@ def main():
     print("\n=== 审计模块: 5 项全部通过 ===")
 
 
-main()
+def test_main() -> None:
+    """原生入口：审计写入/过滤/计数/路由全流程一次跑完。"""
+    main()
+
+
+if __name__ == "__main__":
+    main()

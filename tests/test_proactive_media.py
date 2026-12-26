@@ -48,6 +48,11 @@ def main() -> None:
     print("\n=== A2 主动发图策略：4 项全部通过 ===")
 
 
+def test_main() -> None:
+    """原生入口：验证主动发图的关系、状态、概率与视觉锚点策略。"""
+    main()
+
+
 if __name__ == "__main__":
     main()
 

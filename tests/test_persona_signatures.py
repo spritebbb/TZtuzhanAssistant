@@ -7,8 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.evals.persona import PersonaCase, evaluate_deterministic, load_cases
-from backend.evals.signatures import SIGNATURES
+from scripts.evals.persona import PersonaCase, evaluate_deterministic, load_cases
+from scripts.evals.signatures import SIGNATURES
 from scripts.run_persona_eval import blind_pair
 
 

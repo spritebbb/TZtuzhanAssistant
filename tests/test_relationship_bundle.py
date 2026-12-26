@@ -183,5 +183,10 @@ async def main() -> None:
     print("关系导出与恢复 E03 测试通过")
 
 
+async def test_main() -> None:
+    """原生入口：验证关系导出与恢复的计数一致、引用完整与非法包体拒绝。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

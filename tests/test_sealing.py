@@ -122,5 +122,10 @@ async def main() -> None:
     print("\n=== M8 阶段封存与告别：全部通过 ===")
 
 
+async def test_main() -> None:
+    """原生入口：验证阶段封存的纪念包导出、告别信回退、可恢复与只导出不删除。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

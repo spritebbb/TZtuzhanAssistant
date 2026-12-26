@@ -47,6 +47,19 @@ PLUGINS_DIR = Path(__file__).resolve().parents[2] / "plugins"
 # 禁用状态持久化文件：默认 data/plugins.json；测试/部署可随数据目录隔离。
 _STATE_FILE = config.data_dir / "plugins.json"
 
+# 出厂默认禁用的插件（Phase 0 Slice 0.3）。
+#
+# system = 本机操控（system_info / 进程 / 窗口 / 截图 / 剪贴板 / 打开应用），
+# 装完就能读屏、结束进程、启动任意程序——默认发行版不该自带这份能力面，
+# 需要的人在插件管理里点「启用」即可（启用会写 plugins.json 持久化，之后
+# 热加载/重启都保持启用）。
+#
+# 语义边界很重要：默认禁用只在「状态文件不存在」（= 全新安装 / 用户从未
+# 改过插件开关）时生效。一旦用户启用过 system，plugins.json 里就只剩
+# {"disabled": []}，之后即使升级代码也不会被重新禁用——不能让默认值覆盖
+# 用户的显式选择。
+DEFAULT_DISABLED_PLUGINS: frozenset[str] = frozenset({"system"})
+
 
 def plugin_name_ok(name: str) -> bool:
     """插件名必须是非空、纯 [A-Za-z0-9_-] 的单层文件名。
@@ -67,12 +80,19 @@ _disabled_cache: tuple[float, set[str]] | None = None
 
 
 def _load_disabled() -> set[str]:
-    """读取持久化的禁用插件集合（带 mtime 缓存；文件缺失/损坏返回空集）。"""
+    """读取持久化的禁用插件集合（带 mtime 缓存）。
+
+    文件缺失（全新安装 / 从未改过插件开关）时返回 ``DEFAULT_DISABLED_PLUGINS``
+    ——出厂默认禁用的插件（见上方常量）；文件损坏时返回空集（宁可多加载，
+    也不要因为一个坏 JSON 把所有插件锁死，用户还能在管理面板里改回来）。
+    """
     global _disabled_cache
     try:
         mtime = _STATE_FILE.stat().st_mtime
     except FileNotFoundError:
-        return set()
+        # 不写缓存：这个分支可能在用户点「启用」前被反复调用（热加载每 2s 一次），
+        # 返回一份新 set 也避免调用方（set_disabled）就地修改到共享常量。
+        return set(DEFAULT_DISABLED_PLUGINS)
     except OSError:
         mtime = 0.0
     cached = _disabled_cache
@@ -82,7 +102,8 @@ def _load_disabled() -> set[str]:
         data = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
         disabled = {str(n) for n in data.get("disabled", [])} if isinstance(data, dict) else set()
     except FileNotFoundError:
-        disabled = set()
+        # stat 与 read 之间被删掉：按「全新安装」处理，与上面的默认禁用语义一致
+        return set(DEFAULT_DISABLED_PLUGINS)
     except Exception:
         logger.exception("[插件] 禁用状态文件读取失败（忽略）")
         disabled = set()
@@ -320,6 +341,32 @@ def set_disabled(name: str, disabled: bool) -> bool:
     else:
         disabled_set.discard(name)
     _save_disabled(disabled_set)
+    return True
+
+
+def enable_plugin(name: str) -> bool:
+    """启用插件：清禁用标记（持久化）→ 加载 → 成功才算启用。
+
+    顺序有讲究：``load_plugin`` 遇到禁用名单里的插件会直接跳过，所以必须先
+    落「不再禁用」的状态。启用成功时 ``plugins.json`` 一定被写出来（哪怕内容
+    是 ``{"disabled": []}``）——这样出厂默认禁用（``DEFAULT_DISABLED_PLUGINS``，
+    只在状态文件缺失时生效）就不会在下次启动时把用户的显式启用顶回去。
+
+    加载失败则回滚禁用标记（保持禁用），避免半注册的插件被热加载反复重试。
+    返回是否真的启用成功。
+    """
+    if not plugin_name_ok(name):
+        return False
+    path = PLUGINS_DIR / f"{name}.py"
+    if not path.exists():
+        return False
+    set_disabled(name, False)
+    if load_plugin(path) is None:
+        set_disabled(name, True)
+        return False
+    st = _PLUGIN_STATE.get(name)
+    if st is not None:
+        st.disabled = False
     return True
 
 

@@ -232,5 +232,10 @@ async def main() -> None:
     print("\n=== M3.2 专注陪伴：全部通过 ===")
 
 
+async def test_main() -> None:
+    """原生入口：验证专注陪伴的状态机、互斥、到点结算、静默与复盘资格。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

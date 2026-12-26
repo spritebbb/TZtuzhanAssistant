@@ -113,5 +113,10 @@ async def main() -> None:
     print("每日批处理触发回归通过")
 
 
+async def test_main() -> None:
+    """原生入口：验证连续聊天时昨日每日批处理的调度、多日补跑与幂等。"""
+    await main()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

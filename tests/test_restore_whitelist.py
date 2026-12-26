@@ -11,24 +11,35 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ["MEMORY_EMBED_FORCE"] = "1"
 os.environ["MEMORY_MEM0"] = "0"
 os.environ["MEMORY_V2"] = "0"
 os.environ["MOOD_CITY"] = ""
-os.environ["SEARCH_ENABLED"] = "0"
 
 _TEST_TMP = Path(tempfile.mkdtemp(prefix="tz_restore_wl_test_"))
 _TEST_TMP.mkdir(parents=True, exist_ok=True)
-os.environ["TZTUZHAN_DATA_DIR"] = str(_TEST_TMP)
+os.environ.setdefault("TZTUZHAN_DATA_DIR", str(_TEST_TMP))  # 收集期不夺 conftest 的隔离目录
 
+from backend.core.config import config  # noqa: E402
 from backend.core.relationship_export import (  # noqa: E402
     BundleError,
     CATEGORIES,
     preview_restore,
     restore_bundle,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_search(monkeypatch, isolated_data_dir):
+    """本组用例不需要联网检索：只在单个用例内关掉（以前写在模块级 os.environ 上，
+    会一直留到整个 pytest 会话，别的用例一旦 config.reload() 就继承
+    SEARCH_ENABLED=0 而静默拿到空结果）。"""
+    monkeypatch.setenv("SEARCH_ENABLED", "0")
+    monkeypatch.setattr(config, "search_enabled", False)
 
 
 def _base_bundle() -> dict:

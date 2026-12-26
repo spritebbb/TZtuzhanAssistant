@@ -67,5 +67,10 @@ def main() -> None:
     print("[OK] L08 unified presence, quiet mode, reduced motion and compatible endpoints")
 
 
+def test_main() -> None:
+    """原生入口：验证统一 VisualState 与 presence 接口的来源、静默与减弱动效。"""
+    main()
+
+
 if __name__ == "__main__":
     main()

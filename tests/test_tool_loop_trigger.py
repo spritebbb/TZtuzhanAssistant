@@ -33,14 +33,21 @@ MUST_MISS = [
     "别乱删我的文件呀",
 ]
 
-fails = []
-for t in MUST_HIT:
-    if not _needs_tool_loop(t, None):
-        fails.append(f"应命中未命中: {t}")
-for t in MUST_MISS:
-    if _needs_tool_loop(t, None):
-        fails.append(f"不应命中却命中: {t}")
 
-assert not fails, "触发词回归失败:\n" + "\n".join(fails)
-print(f"[OK] 工具循环触发: {len(MUST_HIT)} 条全部命中, {len(MUST_MISS)} 条纯聊天不受影响")
-print("\n=== 触发词回归: 全部通过 ===")
+def test_main() -> None:
+    """原生入口：工具循环触发词命中/不命中一次校验完。"""
+    fails = []
+    for t in MUST_HIT:
+        if not _needs_tool_loop(t, None):
+            fails.append(f"应命中未命中: {t}")
+    for t in MUST_MISS:
+        if _needs_tool_loop(t, None):
+            fails.append(f"不应命中却命中: {t}")
+
+    assert not fails, "触发词回归失败:\n" + "\n".join(fails)
+    print(f"[OK] 工具循环触发: {len(MUST_HIT)} 条全部命中, {len(MUST_MISS)} 条纯聊天不受影响")
+    print("\n=== 触发词回归: 全部通过 ===")
+
+
+if __name__ == "__main__":
+    test_main()

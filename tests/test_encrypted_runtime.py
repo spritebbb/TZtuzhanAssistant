@@ -21,8 +21,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-DATA = tempfile.mkdtemp(prefix="tztuzhan_enc_runtime_")
-os.environ["TZTUZHAN_DATA_DIR"] = DATA
+# 一次性根目录：DATA 与迁移产生的 ``data.plaintext-*`` 兄弟目录都关在里面，
+# 收尾只删这一个根，不往系统临时目录留残留。
+_ROOT = tempfile.mkdtemp(prefix="tztuzhan_enc_runtime_")
+DATA = str(Path(_ROOT) / "data")
+os.environ.setdefault("TZTUZHAN_DATA_DIR", DATA)  # 收集期不夺 conftest 的隔离目录
 os.environ.setdefault("MEMORY_V2", "0")
 os.environ.setdefault("MEMORY_MEM0", "0")
 
@@ -36,23 +39,51 @@ PASS = "runtime-e2e 口令"
 Facts = 3
 
 
+def _rebind_all_to(data: Path) -> None:
+    """把进程内所有「导入期固化了路径」的东西显式搬到 data。
+
+    Slice 0.2 驳回 #2：conftest 的 isolated_data_dir 每个用例都会把
+    config.data_dir / userdb / session.store._DB / agent.session._DB 搬到用例
+    自己的 tmp_path。只设 TZTUZHAN_DATA_DIR 环境变量对已创建的 config 单例无效，
+    于是库写到 tmp_path、DATA 里只剩 keyslots——迁移面对的是空目录，启动后
+    「锁定态」断言必然全红。这里逐个 rebind，测试自己造的数据才真落在 DATA。
+    """
+    from backend.core import features
+    from backend.core import userdb as userdb_mod
+    from backend.session import store as session_store
+    from backend.agent import session as agent_session
+
+    userdb_mod.config.rebind_data_dir(data)
+    # 不带 template_db：明文库要走完整 _prepare_schema（金模板快开会跳过建表）
+    userdb_mod.db.rebind_data_dir(data)
+    features.rebind_data_dir(data)
+
+    session_store._DB = data / "sessions.db"
+    session_store._initialized = False
+    session_store._init()
+    session_store._initialized = True
+
+    agent_session._DB = data / "agent_tasks.db"
+    agent_session._initialized = False
+    agent_session._init()
+    agent_session._initialized = True
+
+
 def _make_plaintext_data() -> None:
     """用真实代码路径造数据（迁移引擎在现实中面对的就是这些库）。"""
-    from backend.session import store as session_store
-
     data = Path(DATA)
     data.mkdir(parents=True, exist_ok=True)
+    _rebind_all_to(data)
 
     from backend.core.userdb import db
 
-    db._ensure_connected()  # 明文态：建真实 v41 schema
+    db._ensure_connected()  # 明文态：建真实 v51 schema
     db.ensure_user("assistant-main")
     # 三条互异内容（add_fact 按二元组重叠去重，相似句会被合并）
     for content in ("加密前住在江边", "养了一盆绿萝叫素材", "周五回老家看外婆"):
         db.add_fact("assistant-main", content)
     db.close()
 
-    session_store.init()  # sessions.db（真实 schema）
     conn = connect_database(data / "sessions.db", row_factory=True)
     conn.execute(
         "INSERT INTO sessions (id, title, created_at, updated_at) VALUES ('s1','E2E',1,1)")
@@ -121,7 +152,7 @@ def main() -> None:
     # ---- 明文模式回归：子进程 + 全新空目录（config/_DB 是导入期单例，须进程隔离） ----
     import subprocess
 
-    plain_dir = tempfile.mkdtemp(prefix="tztuzhan_enc_plain_")
+    plain_dir = str(Path(_ROOT) / "plain")
     code = (
         "import sys, os, tempfile\n"
         "sys.path.insert(0, r'%s')\n"
@@ -142,9 +173,22 @@ def main() -> None:
     assert "PLAIN-OK" in proc.stdout, (proc.stdout[-500:], proc.stderr[-800:])
     print("[OK] 明文模式：inactive、业务照常（零行为变化）")
 
+    # 收尾：先关常驻连接（userdb / telemetry），再删整个一次性根目录——否则
+    # Windows 上 -wal/-shm 句柄未释放，rmtree 会留一堆删不掉的残骸。
     reset_for_testing()
-    shutil.rmtree(DATA, ignore_errors=True)
+    try:
+        from backend.core import telemetry as _telemetry
+
+        _telemetry.close_for_tests()
+    except Exception:  # noqa: BLE001 - 关不掉不影响结论
+        pass
+    shutil.rmtree(_ROOT, ignore_errors=True)
     print("\n=== P3-04 E 运行时接线：全部通过 ===")
+
+
+def test_main() -> None:
+    """原生入口：验证加密数据目录上后端启动/锁定/本机解锁全链路与明文模式零行为变化回归。"""
+    main()
 
 
 if __name__ == "__main__":

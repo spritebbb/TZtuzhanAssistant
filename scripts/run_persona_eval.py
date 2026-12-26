@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.evals.persona import (  # noqa: E402
+from scripts.evals.persona import (  # noqa: E402
     EvalResult,
     evaluate_deterministic,
     judge_with_llm,

@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ["TZTUZHAN_DATA_DIR"] = tempfile.mkdtemp(prefix="tztuzhan-job-provider-")
+os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan-job-provider-"))
 os.environ["MEMORY_V2"] = "0"
 os.environ["MEMORY_MEM0"] = "0"
 

@@ -157,3 +157,18 @@ def all_flags() -> dict[str, bool]:
     for k, default in FLAG_DEFAULTS.items():
         result[k] = data.get(k, default)
     return result
+
+
+def rebind_data_dir(path: str | Path | None = None) -> Path:
+    """切换开关文件所在目录（测试夹具用）并清进程内缓存。
+
+    path 为 None 时沿用当前 ``config.data_dir``；只改内存状态，不搬文件。
+    清缓存（data 清空 + ts 归零）保证下一次 flag() 重新读新目录的文件，
+    而不是继续用旧目录的 5 秒缓存。
+    """
+    global _FLAGS_PATH
+    with _write_lock:
+        _FLAGS_PATH = (Path(path) if path is not None else config.data_dir) / "feature_flags.json"
+        _cache["data"] = {}
+        _cache["ts"] = 0.0
+        return _FLAGS_PATH

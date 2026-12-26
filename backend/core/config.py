@@ -116,13 +116,6 @@ class Config:
         os.environ["HF_ENDPOINT"] = self.hf_endpoint
         # 记忆引擎总开关：关闭时完全退回 SQLite + TF-IDF 行为
         self.memory_v2: bool = os.getenv("MEMORY_V2", "1") != "0"
-        # Mem0 记忆管理器开关：默认关（实验分支）。2026-09-30 对比实验
-        # （backend/evals/memory_channel_compare.py）实测 Mem0 通道召回全面
-        # 落后自研（hit@1 0.45 vs 0.85；LLM 提炼将中文改写为英文并引入日期
-        # 幻觉；矛盾新旧并存），且其 chroma_mem0 库无 SQLite 权威源——备份、
-        # 存储迁移、关系包导出均不覆盖（详见 memory_manager 模块说明）。
-        # 设 MEMORY_MEM0=1 可重新启用作对照实验。
-        self.memory_mem0: bool = os.getenv("MEMORY_MEM0", "0") != "0"
 
         # 图像生成（SiliconFlow 文生图；不配置则生图功能关闭）
         self.image_base_url: str = os.getenv("IMAGE_BASE_URL", "https://api.siliconflow.cn/v1").strip()
@@ -304,12 +297,34 @@ class Config:
         # .env 若被写进代理变量也拦掉，维持无代理直连策略
         force_direct_network()
 
+    def rebind_data_dir(self, path: str | Path) -> Path:
+        """把数据目录切到 path（相对路径按 PROJECT_ROOT 解析）并返回该目录。
+
+        只改进程内状态与 TZTUZHAN_DATA_DIR 环境变量，不写 .env、不搬旧数据；
+        供测试夹具在运行期把库/JSON 产物指到临时目录。其它模块缓存的
+        data 子路径需调用方另行重置（见 tests/conftest.py 的
+        _rebind_cached_module_paths）。
+        """
+        p = Path(path)
+        if not p.is_absolute():
+            p = PROJECT_ROOT / p
+        p = p.resolve()
+        p.mkdir(parents=True, exist_ok=True)
+        os.environ["TZTUZHAN_DATA_DIR"] = str(p)
+        self.data_dir = p
+        return p
+
 
 config = Config()
 # 无代理直连（core/netenv.py）：必须在进程内任何 HTTP 客户端构造之前执行。
 # config 是全项目最早的共享 import，落在这里生效最早；STT worker（独立进程）
 # 在自己的 main() 里另行调用。
 force_direct_network()
+
+
+def rebind_data_dir(path: str | Path) -> Path:
+    """模块级便捷入口：委托 ``config.rebind_data_dir(path)``（测试夹具用）。"""
+    return config.rebind_data_dir(path)
 
 
 def update_env_file(updates: dict[str, str]) -> list[str]:
