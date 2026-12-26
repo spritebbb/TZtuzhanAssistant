@@ -5,7 +5,7 @@
 
 - **没有降级链**：Bing/DDG/博查/Tavily 已物理删除。留下任何一条「失败就换引擎」
   的分支，用户就永远看不到「搜索坏了」——只会看到模型凭空编的答案；
-- **参数优先级**：环境变量 > 插件配置，且**不**读旧 ``SEARCH_API_KEY`` /
+- **参数优先级**：``api_key`` 插件配置 > 环境变量 > DeepSeek 域名复用主 Key（其余参数环境变量 > 插件配置），且**不**读旧 ``SEARCH_API_KEY`` /
   ``TAVILY_API_KEY`` / ``LLM_API_KEY``（拿错 key 等于拿别人的账户付费）；
 - **错误文案**：401/402/422/429/5xx/超时各有各的原因，混成一句「搜索失败」
   用户没法自救；
@@ -165,12 +165,12 @@ def test_failure_returns_empty_with_reason_and_no_retry(monkeypatch) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_env_key_wins_over_plugin_config(monkeypatch) -> None:
+def test_plugin_config_key_wins_over_env(monkeypatch) -> None:
     _base_env(monkeypatch, key="sk-env-key-123456")
     _write_plugin_config({"api_key": "sk-plugin-key-999999"})
     calls = _install_transport(monkeypatch)
     s.web_search("优先级", 3)
-    assert calls[0]["headers"]["Authorization"] == "Bearer sk-env-key-123456"
+    assert calls[0]["headers"]["Authorization"] == "Bearer sk-plugin-key-999999"
 
 
 def test_plugin_config_key_used_when_env_absent(monkeypatch) -> None:

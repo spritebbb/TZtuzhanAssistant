@@ -174,7 +174,7 @@ def web_search(query: str, max_results: int = 5, *, force_refresh: bool = False)
 
 
 # --------------------------------------------------------------------------- #
-# 参数解析（环境变量 > 插件配置 > 默认值；key 多一层「DeepSeek 域名下的主 Key 复用」）
+# 参数解析（api_key: 插件配置 > 环境变量 > DeepSeek 域名复用主 Key；其余: 环境变量 > 插件配置 > 默认值）
 # --------------------------------------------------------------------------- #
 
 
@@ -238,16 +238,17 @@ def _reusable_llm_key() -> str:
 
 
 def _effective_api_key() -> str:
-    """优先级：环境变量 → 插件配置 → （仅 DeepSeek 域名时）复用主 Key。
+    """优先级：插件配置 api_key → 环境变量 DEEPSEEK_API_KEY → （仅 DeepSeek 域名时）复用主 Key。
 
+    用户在扩展面板显式保存的 api_key 应覆盖宿主机遗留的环境变量；
     刻意**不**读旧 SEARCH_API_KEY / TAVILY_API_KEY：把它们默默当搜索 key 用，
     会让「换了个模型的 key」变成「搜索突然开始花另一个账户的钱」。
     主 Key 复用是同一账户内的显式放宽，所以额外卡死了域名（见
     :func:`_reusable_llm_key`）。
     """
     return (
-        os.getenv("DEEPSEEK_API_KEY", "").strip()
-        or _plugin_text(_plugin_values(), "api_key")
+        _plugin_text(_plugin_values(), "api_key")
+        or os.getenv("DEEPSEEK_API_KEY", "").strip()
         or _reusable_llm_key()
     )
 
