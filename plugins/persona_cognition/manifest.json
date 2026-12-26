@@ -1,0 +1,51 @@
+{
+  "name": "交互认知与节奏",
+  "version": "1.0.0",
+  "entry": "plugin.py",
+  "author": "tuzhan",
+  "description": "反讨好红队模式（按信任度自动开启，敢直接指出逻辑硬伤与可行性风险而不盲从夸赞）+ 输入节奏自适应（按最近几轮的字数与诉求线索切换简短/均衡/展开）+ 透明的「她眼中的你」认知面板（习惯/偏好/边界逐条可见、可增删改查、只在相关时轻注入），零触发不花任何 token",
+  "provides": ["persona_cognition"],
+  "config_schema": {
+    "enabled": {
+      "type": "boolean",
+      "default": true,
+      "label": "启用交互认知与节奏自适应",
+      "description": "关闭后既不统计节奏也不提炼认知，更不注入任何提示（对 prompt 的贡献为零）"
+    },
+    "contrarian_mode": {
+      "type": "select",
+      "default": "auto",
+      "label": "反讨好红队模式",
+      "options": [
+        {"value": "auto", "label": "按信任度自动开启"},
+        {"value": "always", "label": "始终开启"},
+        {"value": "off", "label": "关闭"}
+      ],
+      "description": "开启后她会直接指出方案里的逻辑硬伤与可行性风险，不为了让你舒服而附和夸赞"
+    },
+    "contrarian_trust_threshold": {
+      "type": "number",
+      "default": 50,
+      "min": 0,
+      "max": 100,
+      "step": 5,
+      "label": "自动开启红队所需信任度",
+      "description": "仅在「按信任度自动开启」模式下生效：信任度达到该值后开始红队，低于它仍以陪伴为主"
+    },
+    "adaptive_cadence": {
+      "type": "boolean",
+      "default": true,
+      "label": "启用输入节奏自适应",
+      "description": "按最近 8 轮的字数与「要求简短 / 要求详述」线索切换回复篇幅；均衡档不注入任何提示"
+    },
+    "max_impressions": {
+      "type": "number",
+      "default": 30,
+      "min": 5,
+      "max": 100,
+      "step": 5,
+      "label": "最多保留“她眼中的你”条数",
+      "description": "超出后按最近更新时间淘汰最旧的认知条目"
+    }
+  }
+}

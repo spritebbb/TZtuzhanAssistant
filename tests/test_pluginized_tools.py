@@ -43,6 +43,9 @@ EXPECTED = {
     # 共创项目档案 / 概念词典 / 防跑偏：两个写入工具（项目档案 + 词典），状态落在
     # 插件私有 kv 的 state 键（``plugin:cocreation_projects:state``）。
     "cocreation_projects": {"project_manage", "glossary_manage"},
+    # 交互认知与节奏：「她眼中的你」认知条目的唯一写入口（节奏统计与红队开关都由
+    # 配置/信任度驱动，不需要模型动手），状态落在插件私有 kv 的 cadence / impressions 键。
+    "persona_cognition": {"impression_manage"},
     # Prune-1：currency 插件（汇率）已物理删除。
 }
 
