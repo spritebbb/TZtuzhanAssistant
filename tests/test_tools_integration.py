@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
 """核心工具集成测试（真实文件/命令操作，非 mock）。
 
-覆盖：file_ops、file_edit、file_search、run_command、code_exec
+覆盖：``plugins/workspace/`` 目录包里的全部 7 个工具——read_file / write_file /
+edit / list_dir / glob / grep / run（shell 与 python 双模式）。
 测试在项目临时目录中进行，运行后自动清理。
 
-v2：工具已插件化——通过插件系统加载后取插件模块里的实现函数。
+v2：工具已插件化——通过插件系统加载后直接取包内实现函数。目录包化之后
+（file_ops / file_edit / file_search / code_exec → 一个 ``plugins/workspace/``），
+插件名从四个变成一个：``loader.resolve_plugin_source("workspace")`` 解析目录包，
+``import plugin_workspace`` 拿到的模块上 re-export 了全部工具函数。
 """
 import sys
 import tempfile
@@ -20,25 +24,27 @@ from backend.tools.builtin.register_all import register_all
 
 
 def _plugin(name: str):
-    """加载全部插件并返回对应插件模块。"""
+    """解析插件来源（目录包或单文件）、加载并返回模块 ``plugin_<name>``。"""
     register_all()
-    if loader.load_plugin(loader.PLUGINS_DIR / f"{name}.py") is None:
+    source = loader.resolve_plugin_source(name)
+    if source is None:
+        raise RuntimeError(f"插件来源不存在: {name}")
+    if loader.load_plugin(source) is None:
         raise RuntimeError(f"插件加载失败: {name} -> {loader.plugin_states().get(name)}")
     return importlib.import_module(f"plugin_{name}")
 
 
-_file_ops = _plugin("file_ops")
-_file_edit = _plugin("file_edit")
-_file_search = _plugin("file_search")
-_code_exec = _plugin("code_exec")
+_workspace = _plugin("workspace")
 
-write_file, read_file, list_dir = _file_ops._write_file, _file_ops._read_file, _file_ops._list_dir
-edit_file = _file_edit._edit_file
-grep_text, search_files = _file_search._grep, _file_search._glob
-code_exec, run_command_impl = _code_exec._run_python, _code_exec._run_command
+write_file = _workspace.write_file
+read_file = _workspace.read_file
+list_dir = _workspace.list_dir
+edit_file = _workspace.edit
+grep_text = _workspace.grep
+search_files = _workspace.glob
+run_tool = _workspace.run
 
-from backend.tools.safety import check_path, check_command, check_cwd
-from backend.core.config import config
+from backend.tools.safety import check_command, check_cwd
 
 _TEST_WORKSPACE = Path(__file__).resolve().parents[1] / ".tmp"
 _TEST_WORKSPACE.mkdir(exist_ok=True)
@@ -62,10 +68,16 @@ async def test_file_ops():
     assert "已写入" in r, f"写文件返回异常: {r}"
     assert f.exists()
 
-    # 读
+    # 读（全文）
     r = await read_file(str(f))
     assert "Hello World" in r
     assert "第二行" in r
+
+    # 读（行号分页：1 起、闭区间）
+    r = await read_file(str(f), start_line=2, end_line=3)
+    assert "第二行" in r and "第三行" in r, f"分页读取异常: {r}"
+    assert "Hello World" not in r, f"第 1 行不该出现在 2-3 行分页里: {r}"
+    assert "共 3 行" in r, f"分页结果应附总行数: {r}"
 
     # 路径安全：拒绝越界
     bad = "C:\\Windows\\System32\\test.txt"
@@ -78,7 +90,7 @@ async def test_file_ops():
 
     # 清理
     f.unlink(missing_ok=True)
-    print("[OK] 文件读写/列表/越界拦截")
+    print("[OK] 文件读写/分页/列表/越界拦截")
 
 
 async def test_file_edit():
@@ -127,11 +139,15 @@ async def test_file_search():
     print("[OK] 文件搜索（grep/通配符）")
 
 
-async def test_run_command():
-    """命令执行 + 安全拦截。"""
-    # 安全命令（Windows: echo 是 cmd 内建，需经 cmd /c；用实际可执行命令）
-    r = await run_command_impl('cmd /c echo hello from tuzhan')
+async def test_run_shell():
+    """run 的 shell 模式 + 安全拦截。"""
+    # 安全命令（Windows: echo 是 cmd 内建，工具内部走 cmd /c）
+    r = await run_tool(mode="shell", command="echo hello from tuzhan")
     assert "hello from tuzhan" in r, f"命令执行失败: {r}"
+
+    # 普通命令（不带 mode 时自动推断为 shell）
+    r = await run_tool(command="echo auto inferred shell")
+    assert "auto inferred shell" in r, f"自动推断 shell 失败: {r}"
 
     # CWD 安全检测
     ok, err = check_cwd("D:\\Windows\\System32")
@@ -146,33 +162,45 @@ async def test_run_command():
     ok, err = check_command("dir")
     assert ok is True, "dir 不应被拦截"
 
-    print("[OK] 命令执行 + 安全拦截")
+    # 经工具走一遍黑名单（不是只测 safety 函数）
+    r = await run_tool(mode="shell", command="format c: /q")
+    assert "拒绝" in r, f"危险命令应被工具拒绝: {r}"
+
+    print("[OK] run(shell) + 安全拦截")
 
 
-async def test_code_exec():
-    """Python 代码执行。"""
+async def test_run_python():
+    """run 的 python 模式（表达式 / 变量 / 空输入 / 危险模块）。"""
     # 简单表达式（代码执行捕获 stdout，需要用 print 输出）
-    r = await code_exec("print(2 + 3 * 4)")
+    r = await run_tool(mode="python", code="print(2 + 3 * 4)")
     assert "14" in r, f"代码执行失败: {r}"
 
     # 变量
-    r = await code_exec("x = 10; y = 20; print(x + y)")
+    r = await run_tool(mode="python", code="x = 10; y = 20; print(x + y)")
     assert "30" in r
 
+    # 不带 mode：只给 code → 自动推断为 python
+    r = await run_tool(code="print('inferred python')")
+    assert "inferred python" in r, f"自动推断 python 失败: {r}"
+
     # 空输入
-    r = await code_exec("")
+    r = await run_tool(mode="python", code="")
     assert "缺少" in r or "no" in r.lower() or not r
 
-    print("[OK] 代码执行（表达式/变量/空输入）")
+    # 危险模块拒绝（AST 静态扫描）
+    r = await run_tool(mode="python", code="import os\nprint('x')")
+    assert "不允许" in r, f"应拒绝 os 模块: {r}"
+
+    print("[OK] run(python)（表达式/变量/空输入/危险模块）")
 
 
 async def main():
     await test_file_ops()
     await test_file_edit()
     await test_file_search()
-    await test_run_command()
-    await test_code_exec()
-    print("\n=== 核心工具集成测试: 5 项全部通过 ===")
+    await test_run_shell()
+    await test_run_python()
+    print("\n=== 工作区插件集成测试: 5 项全部通过 ===")
 
 
 if __name__ == "__main__":

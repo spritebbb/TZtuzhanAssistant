@@ -54,11 +54,11 @@ async def test_safety_blacklist() -> None:
 
 
 async def test_python_sandbox() -> None:
-    """run_python 沙箱：拒绝危险模块。"""
-    r = await ToolRegistry.execute("run_python", {"code": "import os\nprint('x')"})
+    """run(python) 沙箱：拒绝危险模块。"""
+    r = await ToolRegistry.execute("run", {"mode": "python", "code": "import os\nprint('x')"})
     assert r.ok is False or "不允许" in (r.error or r.output), f"应拒绝 os 模块: {r}"
     # 正常代码
-    r2 = await ToolRegistry.execute("run_python", {"code": "print(1+1)"})
+    r2 = await ToolRegistry.execute("run", {"mode": "python", "code": "print(1+1)"})
     assert "2" in r2.output, f"应输出 2: {r2.output}"
     print("[OK] Python 沙箱：拒绝 os，正常执行 1+1=2")
 

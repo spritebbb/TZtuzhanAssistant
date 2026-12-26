@@ -186,7 +186,7 @@ class StdioBridge:
 
         terminate() 只杀直接子进程：实际命令是 npx.cmd → cmd.exe → node 多层，
         node 孙进程会残留吃内存。Windows 用 taskkill /T /F 杀树（与
-        plugins/code_exec 的 _kill_tree 同口径），POSIX 先 terminate 再兜底 kill。
+        plugins/workspace/_exec.py 的 _kill_tree 同口径），POSIX 先 terminate 再兜底 kill。
         """
         proc = getattr(self, "_proc", None)
         if proc is None:

@@ -1,0 +1,34 @@
+{
+  "name": "任务规划 (TODO)",
+  "version": "2.0.0",
+  "entry": "plugin.py",
+  "author": "tuzhan",
+  "description": "todo_write（整体写入本次待办清单，原子替换）+ todo_read（只读查询）：把多步工作落成可跟进的清单，同一时刻最多 1 项进行中",
+  "config_schema": {
+    "default_priority": {
+      "type": "select",
+      "default": "P1",
+      "label": "默认任务优先级",
+      "options": [
+        {"value": "P0", "label": "P0 最高"},
+        {"value": "P1", "label": "P1 高"},
+        {"value": "P2", "label": "P2 普通"},
+        {"value": "P3", "label": "P3 低"}
+      ]
+    },
+    "max_items": {
+      "type": "number",
+      "default": 50,
+      "min": 10,
+      "max": 200,
+      "step": 5,
+      "label": "最大待办条数"
+    },
+    "single_in_progress": {
+      "type": "boolean",
+      "default": true,
+      "label": "同时仅允许 1 项进行中",
+      "description": "符合 dsh 专注执行规范：同一时刻最多 1 条 status=in_progress"
+    }
+  }
+}

@@ -364,10 +364,71 @@ class OpsRepo:
         set_clause = ", ".join(f"{name} = ?" for name in updates)
         params = list(updates.values()) + [user_id, int(task_id)]
         with self._gateway.transaction() as conn:
-            conn.execute(
+            cur = conn.execute(
                 f"UPDATE tasks SET {set_clause} WHERE user_id = ? AND id = ?", params
             )
-        return True
+        # rowcount 才是「真改到了那一行」的证据：不存在的 task_id 走同一条 SQL
+        # 不会报错，旧实现无条件 return True 会把「没这个任务」伪装成更新成功。
+        return bool(cur.rowcount)
+
+    def replace_tasks(self, user_id: str, items: list[dict], *,
+                      preserve_agent: bool = True) -> list[dict]:
+        """用 ``items`` 整体替换该用户的任务清单（TODO 面板的全量改写语义）。
+
+        为什么必须原子：``todo_write`` 的语义是「这份清单就是最新的全部待办」。
+        分两条语句先删后插时，中途异常会留下「删光了但没插上」的空清单——用户
+        的待办直接消失，且没有任何错误信号。整段包进一次事务，要么全换、要么不动。
+
+        ``preserve_agent=True``（默认）时保护 ``phase == "agent"`` 的行：那是
+        ``turn_effects`` 为「聊天派活」建的 ``[Agent任务]`` 关联待办，属于 Agent
+        面板的产物，不该被一次 TODO 重写顺手抹掉。传入的条目里本身就带
+        ``phase="agent"`` 时不适用这条保护（调用方明确要写 agent 行）。
+
+        返回：**提交之后**重新查出来的最新清单（含自增 id）。
+        """
+        moment = datetime.now().isoformat()
+        rows = [self._normalize_task_row(user_id, item, moment)
+                for item in (items or []) if isinstance(item, dict)]
+        keep_agent = preserve_agent and not any(
+            str(item.get("phase") or "") == "agent" for item in (items or [])
+            if isinstance(item, dict)
+        )
+        with self._gateway.transaction() as conn:
+            if keep_agent:
+                conn.execute(
+                    "DELETE FROM tasks WHERE user_id = ? AND COALESCE(phase, '') != 'agent'",
+                    (user_id,),
+                )
+            else:
+                conn.execute("DELETE FROM tasks WHERE user_id = ?", (user_id,))
+            if rows:
+                conn.executemany(
+                    "INSERT INTO tasks (user_id, content, status, phase, priority, "
+                    "progress, blocked_reason, created_at, updated_at, completed_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows,
+                )
+        return self.list_tasks(user_id)
+
+    @staticmethod
+    def _normalize_task_row(user_id: str, item: dict, moment: str) -> tuple:
+        """把一条待办 dict 规范成 INSERT 的绑定元组（列顺序与 ``replace_tasks`` 一致）。"""
+        status = str(item.get("status") or "pending")
+        completed_at = item.get("completed_at")
+        if not completed_at and status == "completed":
+            completed_at = moment
+        return (
+            user_id,
+            str(item.get("content") or ""),
+            status,
+            str(item.get("phase") or ""),
+            str(item.get("priority") or "P1"),
+            str(item.get("progress") or ""),
+            str(item.get("blocked_reason") or ""),
+            str(item.get("created_at") or moment),
+            moment,
+            completed_at,
+        )
 
     def delete_task(self, user_id: str, task_id: int) -> bool:
         with self._gateway.transaction() as conn:

@@ -1,8 +1,13 @@
 # -*- coding: utf-8 -*-
 """工具插件化冒烟测试：全部工具经插件系统装载，owner/状态正确。
 
-v2 迁移后：memory 保留内置（记忆系统），其余 11 个工具模块均在 plugins/ 目录，
-由插件系统加载（与后端 startup 行为一致）。
+v2 迁移后：memory 保留内置（记忆系统），其余工具模块均在 plugins/ 目录，由插件
+系统加载（与后端 startup 行为一致）。
+
+目录包化（dsh 范式）：``plugins/workspace/`` 收编了原 file_ops / file_edit /
+file_search / code_exec 四个单文件插件（7 个工具，``run_command`` + ``run_python``
+合并成 ``run``）；``plugins/todo/`` 收编了原 ``plugins/todo.py`` 的六个 todo_*
+工具（只剩 ``todo_write`` + ``todo_read`` 两个）。
 
 Phase 0 Slice 0.3：system 插件出厂默认禁用，本文件仍按「全量工具」口径校验，
 因此走 ``tests._helpers.load_all_tools()``——它会先 enable_plugin(DEFAULT_DISABLED_PLUGINS)
@@ -17,17 +22,13 @@ from backend.plugins import loader
 from backend.tools.base import ToolRegistry
 
 # 插件名 → 该插件应注册的工具
-# Slice：联网搜索与网页抓取已从两个单文件插件收编成一个目录包 plugins/web_search/，
-# web_fetch 与 web_search 同属该插件（owner 都是 "web_search"）。
+# 三个目录包：web_search / workspace / todo；四个单文件：subagent / skill / system。
 EXPECTED = {
     "web_search": {"web_search", "web_fetch"},
-    "file_ops": {"read_file", "write_file", "list_dir"},
-    "file_search": {"glob", "grep"},
-    "file_edit": {"edit"},
-    "todo": {"todo_create", "todo_list", "todo_get", "todo_update", "todo_complete", "todo_delete"},
+    "workspace": {"read_file", "write_file", "edit", "list_dir", "glob", "grep", "run"},
+    "todo": {"todo_write", "todo_read"},
     "subagent": {"agent_run", "agent_fanout"},
     "skill": {"skill_search", "skill_load"},
-    "code_exec": {"run_python", "run_command"},
     "system": {"system_info", "list_process", "kill_process", "list_window", "activate_window",
                "open_app", "screenshot", "clipboard_get", "clipboard_set", "browser_open"},
     # Prune-1：currency 插件（汇率）已物理删除。
@@ -43,7 +44,7 @@ async def main():
     print(f"[OK] 全部 {len(loaded)} 个插件加载成功")
 
     registry = {t.name: t for t in ToolRegistry.list_tools()}
-    # 1) 每个插件的工具都在，且 owner 正确
+    # 1) 每个插件的工具都在，且 owner 正确（目录包内的工具 owner 统一是包名）
     for pname, tools in EXPECTED.items():
         miss = tools - set(registry)
         assert not miss, f"插件 {pname} 缺少工具: {miss}"
@@ -51,24 +52,40 @@ async def main():
         assert not bad_owner, f"插件 {pname} 工具 owner 不正确: {bad_owner}"
     print(f"[OK] {sum(len(v) for v in EXPECTED.values())} 个插件工具全部注册且 owner 正确")
 
-    # 2) 记忆系统保留内置
+    # 2) 旧的单文件插件名不该再有工具残留（改名不是「再加一份」）
+    for retired in ("file_ops", "file_edit", "file_search", "code_exec"):
+        leftover = [t.name for t in ToolRegistry.list_tools() if t.owner == retired]
+        assert not leftover, f"已删除的插件 {retired} 仍有工具: {leftover}"
+    for retired_tool in ("run_command", "run_python", "todo_create", "todo_list"):
+        assert retired_tool not in registry, f"{retired_tool} 应已被收编/改名"
+    print("[OK] 旧单文件插件与旧工具名无残留")
+
+    # 3) 记忆系统保留内置
     mem_tools = {n: t for n, t in registry.items() if n.startswith("memory_")}
     assert mem_tools, "记忆工具应保留内置"
     assert all(t.owner == "builtin" for t in mem_tools.values()), f"记忆工具应为 builtin: {mem_tools}"
     print(f"[OK] 记忆工具保留内置: {sorted(mem_tools)}")
 
-    # 3) 插件状态带元信息
+    # 4) 插件状态带元信息（目录包的 meta 来自 manifest.json）
     states = loader.plugin_states()
-    assert states["file_ops"]["display_name"] == "文件操作"
+    assert states["workspace"]["kind"] == "package", states["workspace"]
+    assert states["workspace"]["display_name"] == "工作区工程与执行", states["workspace"]
+    assert states["workspace"]["version"] == "2.0.0", states["workspace"]
+    assert states["todo"]["kind"] == "package", states["todo"]
+    assert states["todo"]["display_name"] == "任务规划 (TODO)", states["todo"]
     assert states["system"]["version"] == "1.0.0"
-    assert states["file_ops"]["loaded"] and not states["file_ops"]["disabled"]
-    print("[OK] 插件元信息/状态正确（管理面板可直接展示）")
+    assert states["workspace"]["loaded"] and not states["workspace"]["disabled"]
+    assert states["todo"]["loaded"] and not states["todo"]["disabled"]
+    # 自描述配置：两个新插件都必须暴露可配置项（管理面板据此渲染表单）
+    assert len(states["workspace"]["config_schema"]) == 6, states["workspace"]["config_schema"]
+    assert len(states["todo"]["config_schema"]) == 3, states["todo"]["config_schema"]
+    print("[OK] 插件元信息/状态/配置声明正确（管理面板可直接展示）")
 
-    # 4) 工具总数下限：Prune-1 删掉 6 个插件后实测 32 个（memory 内置 + 插件工具），
+    # 5) 工具总数下限：目录包化后实测 27（memory 内置 + 6 个插件），
     # 下限按实测值往下留一格——低于它就是「某个插件整片没装载上」。
     total = len(registry)
-    assert total >= 31, f"工具总数应≥31: {total}"
-    print(f"[OK] 工具总数 {total}（Prune-1 后 32）")
+    assert total >= 26, f"工具总数应≥26: {total}"
+    print(f"[OK] 工具总数 {total}（目录包化后 27）")
 
     print("\n=== 工具插件化冒烟: 全部通过 ===")
 

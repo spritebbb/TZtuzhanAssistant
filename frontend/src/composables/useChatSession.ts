@@ -107,16 +107,23 @@ export interface ChatSession {
 }
 
 // 工具名 → 中文描述（进度展示用）
+// 旧键（run_python / run_command / todo_create …）保留：历史会话回放里存的是
+// 当时的工具名，删掉只会让老记录退化成原始英文名。
 const TOOL_LABELS: Record<string, string> = {
   web_search: '正在联网搜索…',
   web_fetch: '正在抓取网页…',
   memory_search: '正在回想记忆…',
   memory_add: '正在记下来…',
   todo_create: '正在记待办…',
+  todo_write: '正在更新待办…',
+  todo_read: '正在查待办…',
+  run: '正在执行…',
   run_python: '正在跑代码…',
   run_command: '正在执行命令…',
   read_file: '正在读文件…',
   write_file: '正在写文件…',
+  edit: '正在编辑文件…',
+  list_dir: '正在列目录…',
   glob: '正在找文件…',
   grep: '正在搜代码…',
   agent_run: '正在派子代理…',

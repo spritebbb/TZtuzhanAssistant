@@ -1,0 +1,55 @@
+{
+  "name": "工作区工程与执行",
+  "version": "2.0.0",
+  "entry": "plugin.py",
+  "author": "tuzhan",
+  "description": "工程文件读写（read_file / write_file / edit）、目录与检索（list_dir / glob / grep）以及统一的代码/命令执行（run，shell 与 python 双模式）",
+  "config_schema": {
+    "enable_exec": {
+      "type": "boolean",
+      "default": true,
+      "label": "允许执行代码与系统命令",
+      "description": "关闭后拦截 run 工具，仅保留文件读写与检索"
+    },
+    "command_timeout": {
+      "type": "number",
+      "default": 30,
+      "min": 5,
+      "max": 300,
+      "step": 5,
+      "label": "Shell 命令超时（秒）"
+    },
+    "python_timeout": {
+      "type": "number",
+      "default": 60,
+      "min": 5,
+      "max": 300,
+      "step": 5,
+      "label": "Python 代码超时（秒）"
+    },
+    "max_output_chars": {
+      "type": "number",
+      "default": 5000,
+      "min": 1000,
+      "max": 50000,
+      "step": 1000,
+      "label": "执行输出最大字符数"
+    },
+    "max_read_chars": {
+      "type": "number",
+      "default": 10000,
+      "min": 2000,
+      "max": 100000,
+      "step": 2000,
+      "label": "文件读取最大字符数"
+    },
+    "max_search_results": {
+      "type": "number",
+      "default": 100,
+      "min": 10,
+      "max": 500,
+      "step": 10,
+      "label": "glob / grep 最大返回条数"
+    }
+  }
+}

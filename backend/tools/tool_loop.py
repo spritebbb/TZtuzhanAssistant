@@ -155,6 +155,7 @@ _INSTRUCTION_PREFIXES = [
 # "用" 前缀：LLM 在"用 X 工具做 Y"时把整句塞进参数，需要剥离
 _INSTRUCTION_PREFIXES.extend([
     "用子代理", "用子代理工具", "用代理工具",
+    "用 run 工具", "用 run ",
     "用 run_python", "用 run_command", "用 python 执行",
     "用 glob 工具", "用 grep 工具", "用 read_file 工具",
     "用 skill_load", "用 skill_search", "用 skill 工具",
@@ -405,7 +406,7 @@ async def _execute_calls(
 
 def _tool_hint_text(predicate: Callable[[Any], bool] | None = None) -> str:
     """回退模式的文本工具提示（predicate 用于按需隐藏 MCP 工具）。"""
-    tools = [t for t in ToolRegistry.list() if t.name not in ("run_python", "run_command")]
+    tools = [t for t in ToolRegistry.list() if t.name not in ("run", "run_python", "run_command")]
     if predicate is not None:
         specs = {t.name: t for t in ToolRegistry.list_tools()}
         tools = [s for s in tools if s.name not in specs or predicate(specs[s.name])]
@@ -511,7 +512,7 @@ async def _run_native(
     # 首轮注入一条强制提醒：记忆/画像里提到的旧事不替代工具调用
     _REINFORCE = (
         "⚠️ 注意：用户要求你「记录/记住/待办/搜索/查询/回忆」时，必须调用对应的工具"
-        "（todo_create / memory_add / web_search / memory_search），"
+        "（todo_write / memory_add / web_search / memory_search），"
         "不能依赖你的内部记忆或对话上下文。"
         "即使你觉得已经知道或已经记住了，也要先把工具调了再说。"
         "工具结果是唯一可靠的记录来源。你上下文里的记忆提示仅供参考，不替代工具操作。"

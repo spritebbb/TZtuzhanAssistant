@@ -116,7 +116,7 @@ async def test_default_hook_no_channel() -> None:
 
 
 async def test_toolregistry_integration() -> None:
-    """ToolRegistry.execute 集成：确认钩子挂到全局后，run_command 被拦截。"""
+    """ToolRegistry.execute 集成：确认钩子挂到全局后，run 被拦截。"""
     from tests._helpers import load_all_tools
 
     load_all_tools()
@@ -125,7 +125,7 @@ async def test_toolregistry_integration() -> None:
         return "deny"
 
     ToolRegistry.set_confirm_hook(deny_hook)
-    r = await ToolRegistry.execute("run_command", {"command": "echo hi"})
+    r = await ToolRegistry.execute("run", {"mode": "shell", "command": "echo hi"})
     assert r.ok is False
     assert r.confirmed == "deny"
     print("[OK] 注册表集成：needs_confirm 工具被确认钩子拦截，confirmed=deny")

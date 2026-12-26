@@ -53,7 +53,9 @@ docs/archive/HANDOFF-TO-CODEX.md
 .playwright-mcp/
 
 # 工具工作区与 Agent 报告产物（运行时生成）
-workspace/
+# 必须锚定仓库根：不加前导 "/" 时这条规则会匹配任意层级的 workspace/ 目录，
+# 把插件包 plugins/workspace/ 一起吞掉（代码在盘上能跑，git 里却不存在）。
+/workspace/
 
 # 演示与 PPT 构建临时产物
 .ppt-build/

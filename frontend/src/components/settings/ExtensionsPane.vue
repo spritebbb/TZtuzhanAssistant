@@ -102,7 +102,7 @@ function closeSource(): void {
 
 /** 拥有写/命令类工具的插件，禁用时二次确认 */
 function hasRiskyTools(plugin: PluginInfo): boolean {
-  return plugin.tools.some(t => /^(write_file|edit|run_python|run_command|kill_process|activate_window|open_app|clipboard_set|browser_open|codex_run|dsh_run|agent_run|agent_fanout)/.test(t))
+  return plugin.tools.some(t => /^(write_file|edit|run|run_python|run_command|todo_write|kill_process|activate_window|open_app|clipboard_set|browser_open|codex_run|dsh_run|agent_run|agent_fanout)/.test(t))
 }
 
 function pluginStatus(plugin: PluginInfo): { label: string; cls: string } {

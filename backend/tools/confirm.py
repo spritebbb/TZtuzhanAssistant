@@ -159,10 +159,43 @@ def _display_args(args: dict) -> dict:
     return _walk(args or {})
 
 
+def _run_message(args: dict) -> str:
+    """``run`` 的确认文案：按 mode 分别展示「代码」或「命令」预览。
+
+    两种模式的风险不同，文案不能合并：python 模式是以本机权限执行任意代码
+    （等同本机权限，非隔离沙箱），必须让用户在确认框里看见这段代码；shell 模式
+    走危险命令黑名单 + 工作目录白名单，风险判定已经做过一次，但仍然要展示
+    即将执行的那条命令原文。
+    """
+    command = args.get("command") or ""
+    code = args.get("code") or ""
+    mode = str(args.get("mode") or "").strip().lower()
+    if not mode:
+        # 与工具实现的自动推断保持一致，避免确认框说「命令」而实际跑的是代码
+        mode = "python" if (code and not command) else "shell"
+    if mode == "python":
+        snippet = str(code or command)
+        preview = snippet[:200].replace("\n", " ⏎ ")
+        return (
+            f"⚠️ 将执行任意 Python 代码（{len(snippet)} 字符）——以本机当前用户权限运行，"
+            "等同本机权限，非隔离沙箱（仅拦截部分危险操作）："
+            f"`{preview}`"
+        )
+    snippet = str(command or code)
+    return f"⚠️ 将执行系统命令（有安全限制，仍需你确认）：`{snippet[:80]}`"
+
+
 def _human_message(tool: str, args: dict) -> str:
     """把工具调用转成一句给用户看的确认文案。"""
     msg = f"即将执行操作：{tool}"
     # 常用工具的可读文案
+    #
+    # 兼容说明：``run_command`` / ``run_python`` 两个分支**保留**。它们已合并成
+    # 一个 ``run`` 工具（plugins/workspace），但合成 ``ToolSpec`` 的历史测试与
+    # 回放中的旧调用仍然带着这两个名字——文案分支删掉它们只会让旧记录显示成
+    # 「即将执行操作：run_command」这种没人看得懂的兜底串。
+    if tool == "run":
+        return _run_message(args)
     if tool == "run_command":
         cmd = args.get("command", "")
         return f"要执行系统命令：`{cmd[:80]}`"
@@ -181,6 +214,16 @@ def _human_message(tool: str, args: dict) -> str:
         return f"要编辑文件：`{args.get('path', '')}`"
     if tool in ("todo_delete", "todo_complete", "todo_update"):
         return f"待办操作：{tool} #{args.get('task_id', '?')}"
+    if tool == "todo_write":
+        raw = args.get("todos")
+        items = [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+        if not items:
+            return "待办操作：清空当前待办清单"
+        preview = "；".join(
+            str(item.get("content") or "")[:20] for item in items[:3]
+        )
+        tail = f" 等 {len(items)} 项" if len(items) > 3 else ""
+        return f"要写入 {len(items)} 项待办：{preview}{tail}"
     if tool in ("agent_run", "agent_fanout"):
         p = args.get("prompt", "") or str(args.get("tasks_json", ""))
         return f"要派发外部 AI 任务：`{p[:80]}`"

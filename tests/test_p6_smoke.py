@@ -12,7 +12,7 @@ from backend.app import app
 
 def main() -> None:
     # Phase 0 Slice 0.3：system 插件（本机操控）出厂默认禁用，本 smoke 按
-    # 「全量能力面」口径验证（工具数 ≥34、/mcp/call system_info），故启动前
+    # 「全量能力面」口径验证（工具数 ≥26、/mcp/call system_info），故启动前
     # 显式启用。启用写的是本用例隔离数据目录里的 plugins.json，不碰真实 data/。
     from backend.plugins import loader
 
@@ -35,7 +35,9 @@ def main() -> None:
         # Prune-1（2026-10 极简地基）：删掉 6 个插件（tavern_bridge / world_feeds /
         # companion_atelier / corner_keepsakes / currency / watch）后实测 32 个工具，
         # 下限按实测值往下留一格——低于它就是「插件整片没加载上」。
-        assert n >= 31, f"工具数应≥31: {n}"
+        # 目录包化（dsh 范式）：6 个 todo_* 收成 todo_write/todo_read（-4）、
+        # run_command + run_python 合并成 run（-1），实测 28 → 下限同步下调到 26。
+        assert n >= 26, f"工具数应≥26: {n}"
         # Phase 1 Slice 1.4：界面能力面随插件透出；Prune-1 + Prune-Voice 后只剩桌面感知
         # 这一组能力面（companion_atelier / corner_keepsakes 两个插件已删）。
         caps = d.get("ui_capabilities")
