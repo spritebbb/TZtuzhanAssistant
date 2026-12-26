@@ -25,6 +25,10 @@
    注：该 @import 必须留在文件顶部的 import 块里；CSS 规范要求 @import 先于所有规则，
    放到文件末尾会被构建静默丢弃（实测：vite build 后 main-*.css 里既无 @import 也无 .moodcard） */
 @import './styles/session-list.css';
+/* 8 confirm-panel 高危操作确认卡片层（Phase 3 · 清理遗留样式）：ConfirmPanel.vue 原 <style scoped> 的样式搬到这里，
+   规则只挂在 .confirm-stack / .confirm-panel 之下，零裸色值、零 Phase-2 遗留变量。
+   注：与上面 session-list 同理，这条 @import 必须留在顶部 import 块——放到文件末尾会被构建静默丢弃。 */
+@import './styles/confirm-panel.css';
 
 * {
   margin: 0;

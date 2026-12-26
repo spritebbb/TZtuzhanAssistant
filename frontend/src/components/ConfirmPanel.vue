@@ -83,9 +83,9 @@ onBeforeUnmount(() => {
 })
 
 function dangerColor(d: string): string {
-  if (d === 'high' || d === 'critical') return 'var(--danger)'
+  if (d === 'high' || d === 'critical') return 'var(--status-danger)'
   if (d === 'normal') return 'var(--accent)'
-  return 'var(--primary)'
+  return 'var(--brand-solid)'
 }
 
 function dangerLabel(d: string): string {
@@ -97,7 +97,7 @@ function dangerLabel(d: string): string {
 </script>
 
 <template>
-  <div v-if="props.pending.length > 0" class="confirm-overlay">
+  <div v-if="props.pending.length > 0" class="confirm-overlay confirm-stack">
     <div class="confirm-panel glass" v-for="pr in props.pending" :key="pr.request_id" role="alertdialog" aria-modal="false" :aria-label="`确认 ${pr.tool} 操作`">
       <div class="confirm-header">
         <span class="danger-badge" :style="{ background: dangerColor(pr.danger) }">{{ dangerLabel(pr.danger) }}</span>
@@ -134,110 +134,3 @@ function dangerLabel(d: string): string {
   </div>
 </template>
 
-<style scoped>
-.confirm-overlay {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 22px 4px;
-  flex-shrink: 0;
-}
-.confirm-panel {
-  border-left: 4px solid var(--accent);
-  border-radius: var(--radius-md);
-  padding: 12px 16px;
-  box-shadow: var(--shadow-md);
-  animation: fadeUp 0.25s ease both;
-  max-width: 560px;
-}
-.confirm-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 8px;
-}
-.danger-badge {
-  font-size: 0.7rem;
-  color: #fff;
-  padding: 2px 10px;
-  border-radius: 20px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-}
-.confirm-tool {
-  font-size: 0.82rem;
-  color: var(--text-dim);
-}
-.confirm-tool code {
-  background: var(--bg-hover);
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 0.8rem;
-}
-.confirm-countdown {
-  margin-left: auto;
-  font-size: 0.7rem;
-  color: var(--accent);
-  white-space: nowrap;
-}
-.confirm-msg {
-  font-size: 0.9rem;
-  color: var(--text);
-  margin-bottom: 6px;
-  line-height: 1.5;
-}
-.confirm-args {
-  margin-bottom: 10px;
-  font-size: 0.8rem;
-}
-.arg-row {
-  display: flex;
-  gap: 6px;
-  padding: 2px 0;
-}
-.arg-key {
-  color: var(--text-faint);
-  min-width: 60px;
-  flex-shrink: 0;
-}
-.arg-val {
-  color: var(--text-dim);
-  word-break: break-all;
-  max-height: 60px;
-  overflow: hidden;
-}
-.confirm-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
-.cf-btn {
-  border: none;
-  border-radius: 10px;
-  padding: 8px 22px;
-  font-size: 0.85rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-.cf-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.cf-btn.reject {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-.cf-btn.reject:hover { background: rgba(224, 138, 109, 0.22); }
-.cf-btn.allow {
-  background: var(--primary-soft);
-  color: var(--primary-text);
-  border: 1px solid var(--border-light);
-}
-.cf-btn.allow:hover { background: var(--primary); color: var(--text-invert); }
-.cf-btn.grace {
-  background: transparent;
-  color: var(--text-dim);
-  border: 1px dashed var(--border-light);
-  font-weight: 500;
-  font-size: 0.78rem;
-}
-.cf-btn.grace:hover { color: var(--primary-text); border-color: var(--edge-active); background: var(--primary-soft); }
-</style>

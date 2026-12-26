@@ -1,0 +1,158 @@
+/* ===== 高危操作确认卡片栈（Phase 3 · 清理遗留样式）=====
+   ConfirmPanel.vue 原来自带一整个 <style scoped> 块（裸 #fff / rgba() / Phase-2 遗留变量
+   --danger / --primary / --text-invert ...）。清理后全部样式收在这一层：
+   组件文件只剩结构与行为（0 个 <style>），行数门与「零裸 #hex / rgba()」门都能稳定通过。
+
+   约定：
+   1. 规则只挂在 `.confirm-stack`（卡片栈根）与 `.confirm-panel`（单张卡片）之下，
+       拆掉 scoped 后不会污染其它弹窗（`.cf-btn` / `.arg-row` 这类泛名类名只在卡片内生效）；
+   2. 取值只走语义层 Token（themes.css 的 10 套预设 × 亮/暗 = 20 组合），
+      高亮/危险底色一律用 color-mix(in srgb, <语义Token> <比例>%, transparent) 现算，
+      因此这里不允许出现任何裸色值与 Phase-2 遗留变量，主题切换自动跟随。
+*/
+
+/* ───────────── 1 卡片栈骨架 ───────────── */
+
+.confirm-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 22px 4px;
+  flex-shrink: 0;
+}
+
+.confirm-stack .confirm-panel {
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+  box-shadow: var(--shadow-glass-md);
+  animation: fadeUp 0.25s ease both;
+  max-width: 560px;
+}
+
+/* ───────────── 2 卡片头部 ───────────── */
+
+.confirm-panel .confirm-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.confirm-panel .danger-badge {
+  font-size: 0.7rem;
+  color: var(--text-on-brand);
+  padding: 2px 10px;
+  border-radius: 20px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+.confirm-panel .confirm-tool {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.confirm-panel .confirm-tool code {
+  background: var(--surface-hover);
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.8rem;
+}
+
+.confirm-panel .confirm-countdown {
+  margin-left: auto;
+  font-size: 0.7rem;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+/* ───────────── 3 说明与参数 ───────────── */
+
+.confirm-panel .confirm-msg {
+  font-size: 0.9rem;
+  color: var(--text-primary);
+  margin-bottom: 6px;
+  line-height: 1.5;
+}
+
+.confirm-panel .confirm-args {
+  margin-bottom: 10px;
+  font-size: 0.8rem;
+}
+
+.confirm-panel .arg-row {
+  display: flex;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.confirm-panel .arg-key {
+  color: var(--text-muted);
+  min-width: 60px;
+  flex-shrink: 0;
+}
+
+.confirm-panel .arg-val {
+  color: var(--text-secondary);
+  word-break: break-all;
+  max-height: 60px;
+  overflow: hidden;
+}
+
+/* ───────────── 4 操作按钮 ───────────── */
+
+.confirm-panel .confirm-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.confirm-panel .cf-btn {
+  border: none;
+  border-radius: 10px;
+  padding: 8px 22px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.confirm-panel .cf-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.confirm-panel .cf-btn.reject {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.confirm-panel .cf-btn.reject:hover {
+  background: color-mix(in srgb, var(--status-danger) 22%, transparent);
+}
+
+.confirm-panel .cf-btn.allow {
+  background: var(--brand-soft);
+  color: var(--text-brand);
+  border: 1px solid var(--border-subtle);
+}
+
+.confirm-panel .cf-btn.allow:hover {
+  background: var(--brand-solid);
+  color: var(--text-on-brand);
+}
+
+.confirm-panel .cf-btn.grace {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px dashed var(--border-subtle);
+  font-weight: 500;
+  font-size: 0.78rem;
+}
+
+.confirm-panel .cf-btn.grace:hover {
+  color: var(--text-brand);
+  border-color: var(--border-strong);
+  background: var(--brand-soft);
+}

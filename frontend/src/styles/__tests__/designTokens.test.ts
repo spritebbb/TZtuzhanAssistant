@@ -333,6 +333,9 @@ describe('Phase 3 · 设计系统 Token 门禁', () => {
       join(SRC, 'components', 'ChatView.vue'),
       join(SRC, 'components', 'MessageBubble.vue'),
       join(SRC, 'components', 'ChatInput.vue'),
+      // 高危操作确认卡片栈也挂在对话流里（内联 alertdialog 卡片，不走 BaseModal），
+      // 样式已全部搬到 styles/confirm-panel.css，组件文件本身零 <style>。
+      join(SRC, 'components', 'ConfirmPanel.vue'),
     ]
 
     // Brief 的逐文件上限（比通用 280 更严，写进门禁防回归）
@@ -345,6 +348,8 @@ describe('Phase 3 · 设计系统 Token 门禁', () => {
       'MessageBubble.vue': 230,
       'ChatInput.vue': 240,
       'ChatView.vue': 220,
+      // 清理遗留样式后：只留结构 + 行为，卡片样式在 styles/confirm-panel.css
+      'ConfirmPanel.vue': 160,
     }
 
     for (const file of targets) {
@@ -359,6 +364,22 @@ describe('Phase 3 · 设计系统 Token 门禁', () => {
       expect(style.match(/#[0-9a-fA-F]{3,8}\b/)?.[0], `${label} <style> 出现裸 hex 色值`).toBeUndefined()
       expect(style.match(/rgba?\(/)?.[0], `${label} <style> 出现 rgba() 字面量`).toBeUndefined()
     }
+
+    // 确认卡片栈清空内联样式后必须零 <style> 块（样式全部在 styles/confirm-panel.css）
+    expect(
+      styleOnly(readFileSync(join(SRC, 'components', 'ConfirmPanel.vue'), 'utf8')).trim(),
+      'ConfirmPanel.vue 不应再自带 <style>',
+    ).toBe('')
+
+    // 搬出去的样式表一起验，避免「把色值挪到别的文件」绕过门禁：
+    // 零裸 #hex / rgba()，且零 Phase-2 遗留变量（--danger / --primary / --text-invert 等）
+    const confirmSheet = stripComments(readFileSync(join(SRC, 'styles', 'confirm-panel.css'), 'utf8'))
+    expect(confirmSheet.match(/#[0-9a-fA-F]{3,8}\b/)?.[0], 'confirm-panel.css 出现裸 hex 色值').toBeUndefined()
+    expect(confirmSheet.match(/rgba?\(/)?.[0], 'confirm-panel.css 出现 rgba() 字面量').toBeUndefined()
+    const legacy = confirmSheet.match(
+      /--(danger-soft|primary-soft|primary-text|text-invert|text-faint|text-dim|border-light|edge-active|shadow-md|bg-hover|danger|primary|text)(?![\w-])/,
+    )
+    expect(legacy?.[0], 'confirm-panel.css 出现 Phase-2 遗留变量').toBeUndefined()
   })
 
   // Phase 3 · Slice 3.4（Prune-2 收敛）：业务巨石抽屉只剩「记住的事」一个，书架面板随后
