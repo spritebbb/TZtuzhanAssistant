@@ -37,6 +37,9 @@ EXPECTED = {
     "skill": {"skill_search", "skill_load"},
     "system": {"system_info", "list_process", "kill_process", "list_window", "activate_window",
                "open_app", "screenshot", "clipboard_get", "clipboard_set", "browser_open"},
+    # 共同梗 / 小约定 / 磨合避雷：两个写入工具（记录 + 遗忘），沉淀与注入都由同一
+    # 份插件私有 kv 驱动（键 ``plugin:shared_lore:entries``）。
+    "shared_lore": {"lore_record", "lore_forget"},
     # Prune-1：currency 插件（汇率）已物理删除。
 }
 
@@ -83,6 +86,11 @@ async def main():
     assert states["todo"]["kind"] == "package", states["todo"]
     assert states["todo"]["display_name"] == "任务规划 (TODO)", states["todo"]
     assert states["system"]["version"] == "2.0.0", states["system"]
+    # 共同梗/小约定/磨合避雷：manifest 声明四类能力面（启停 / 自动提取 / 上限 / 注入限流）
+    assert states["shared_lore"]["kind"] == "package", states["shared_lore"]
+    assert states["shared_lore"]["display_name"] == "共同梗与小约定", states["shared_lore"]
+    assert states["shared_lore"]["provides"] == ["shared_lore"], states["shared_lore"]
+    assert states["shared_lore"]["loaded"] and not states["shared_lore"]["disabled"]
     assert states["workspace"]["loaded"] and not states["workspace"]["disabled"]
     assert states["todo"]["loaded"] and not states["todo"]["disabled"]
     # 自描述配置：每个收口后的插件都必须暴露可配置项（管理面板据此渲染表单）
@@ -91,6 +99,8 @@ async def main():
     assert len(states["subagent"]["config_schema"]) == 3, states["subagent"]["config_schema"]
     assert len(states["skill"]["config_schema"]) == 2, states["skill"]["config_schema"]
     assert len(states["system"]["config_schema"]) == 7, states["system"]["config_schema"]
+    assert len(states["shared_lore"]["config_schema"]) == 4, \
+        states["shared_lore"]["config_schema"]
     print("[OK] 插件元信息/状态/配置声明正确（管理面板可直接展示）")
 
     # 5) 改名收口：desktop_sensory_voice 作为独立插件已不存在（只剩能力面别名）
@@ -105,11 +115,11 @@ async def main():
     assert strays == [], f"plugins/ 根下不该再有单文件插件: {[p.name for p in strays]}"
     print("[OK] plugins/ 根下单文件插件为空（全部为目录包）")
 
-    # 7) 工具总数下限：目录包化后实测 27（memory 内置 + 6 个插件），
+    # 7) 工具总数下限：目录包化 + shared_lore 后实测 29（memory 内置 + 7 个插件），
     # 下限按实测值往下留一格——低于它就是「某个插件整片没装载上」。
     total = len(registry)
     assert total >= 26, f"工具总数应≥26: {total}"
-    print(f"[OK] 工具总数 {total}（目录包化后 27）")
+    print(f"[OK] 工具总数 {total}（memory 内置 + 7 个插件，实测 29）")
 
     print("\n=== 工具插件化冒烟: 全部通过 ===")
 

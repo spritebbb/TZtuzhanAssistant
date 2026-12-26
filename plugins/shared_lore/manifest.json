@@ -1,0 +1,40 @@
+{
+  "name": "共同梗与小约定",
+  "version": "1.0.0",
+  "entry": "plugin.py",
+  "author": "tuzhan",
+  "description": "沉淀三类只属于你们俩的东西——共同梗（暗号/称呼/梗）、小约定（说好了的事）、磨合避雷（不喜欢/别再这样），轮后按确定性线索自动识别，并只在对话真的提到时按需轻注入，零命中不花任何 token",
+  "provides": ["shared_lore"],
+  "config_schema": {
+    "enabled": {
+      "type": "boolean",
+      "default": true,
+      "label": "启用共同梗与约定沉淀",
+      "description": "关闭后既不自动沉淀，也不注入任何提示（对 prompt 的贡献为零）"
+    },
+    "auto_extract": {
+      "type": "boolean",
+      "default": true,
+      "label": "轮后自动识别约定与磨合",
+      "description": "关闭后仍可手动用 lore_record 记录，只是不再从对话里自动提取"
+    },
+    "max_entries": {
+      "type": "number",
+      "default": 60,
+      "min": 10,
+      "max": 200,
+      "step": 10,
+      "label": "最多保留条数",
+      "description": "超出后按最近更新时间淘汰最旧的条目"
+    },
+    "inject_limit": {
+      "type": "number",
+      "default": 3,
+      "min": 1,
+      "max": 8,
+      "step": 1,
+      "label": "单轮最多注入条数",
+      "description": "命中多条时只注入最相关的前 N 条，避免占用过多上下文"
+    }
+  }
+}
