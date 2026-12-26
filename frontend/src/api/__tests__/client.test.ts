@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, apiGet, apiJson, apiPost } from '../client'
+import { deleteFact, updateFact } from '../memory'
 
 const fetchMock = vi.fn()
 
@@ -41,6 +42,17 @@ describe('apiJson / apiGet / apiPost', () => {
     const data = await apiJson<{ ok: boolean; has_backup: boolean }>('/api/backup/status')
     expect(data).toEqual({ ok: true, has_backup: true })
     expect(lastUrl()).toContain('/api/backup/status')
+  })
+
+  it('sends the displayed fact version and surfaces stale-delete errors', async () => {
+    fetchMock.mockResolvedValueOnce(reply(200, { ok: true }))
+    await updateFact(7, '新地址', 'v1')
+    expect(lastInit().method).toBe('PUT')
+    expect(JSON.parse(String(lastInit().body))).toEqual({ content: '新地址', expected_version: 'v1' })
+    fetchMock.mockResolvedValueOnce(reply(409, { ok: false, error: '记忆已变化，请刷新后再删' }))
+    await expect(deleteFact(7, 'v2')).rejects.toThrow('记忆已变化，请刷新后再删')
+    expect(lastInit().method).toBe('DELETE')
+    expect(lastUrl()).toContain('/api/memory/facts/7?expected_version=v2')
   })
 
   it('apiGet 用 GET，apiPost 带 JSON body 与 Content-Type', async () => {

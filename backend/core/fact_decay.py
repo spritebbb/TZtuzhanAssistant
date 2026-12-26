@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 
+from ..repositories.memory_repo import memory_repo
 from ..storage.db_gateway import gateway
+from . import fact_lifecycle, memory_salience
 from .log import logger
 
 
@@ -17,38 +19,34 @@ def decay_expired_facts(user_id: str, *, now: datetime | None = None) -> list[in
     冲突候选、关系事件、pending thought 与向量缓存一起收敛。
     """
     now_dt = now or datetime.now()
+    if now_dt.tzinfo is not None:
+        now_dt = now_dt.astimezone().replace(tzinfo=None)
     moment = now_dt.isoformat(timespec="seconds")
-    with gateway.read() as conn:
+    # 扫描和捕获版本使用同一个只读快照，释放后再逐条申请写事务。
+    with gateway.transaction() as conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN")
         rows = conn.execute(
-            "SELECT id FROM facts WHERE user_id = ? AND status = 'active' "
+            "SELECT * FROM facts WHERE user_id = ? AND status = 'active' "
             "AND pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ? "
             "ORDER BY id",
             (user_id, moment),
         ).fetchall()
-    from .memory_salience import policy_expired_ids
-
-    expired_ids = sorted({int(row["id"]) for row in rows} | policy_expired_ids(user_id, now=now_dt))
-    if not expired_ids:
-        return []
-
-    from .fact_lifecycle import delete_fact_everywhere
+        versions = {row["id"]: memory_salience.fact_version(row) for row in rows}
+        policy_ids = sorted(memory_salience.policy_expired_ids(user_id, now=now_dt))
+        for start in range(0, len(policy_ids), 500):
+            for row in memory_repo.facts_with_policy(user_id, policy_ids[start:start + 500]):
+                versions[row["id"]] = memory_salience.fact_version(row)
 
     deleted = []
-    # 用户可能在扫描后固定/重评了记忆；删除前在同一时点复查，且先释放读锁再调外部向量删除。
-    policy_expired = policy_expired_ids(user_id, now=now_dt)
-    for fact_id in expired_ids:
-        with gateway.read() as conn:
-            row = conn.execute(
-                "SELECT status, pinned, expires_at FROM facts WHERE user_id=? AND id=?",
-                (user_id, fact_id),
-            ).fetchone()
-        if row is None or row["pinned"] or row["status"] != "active":
+    for fact_id, version in sorted(versions.items()):
+        try:
+            if fact_lifecycle.delete_fact_everywhere(
+                user_id, fact_id, expected_version=version, expired_at=now_dt
+            ):
+                deleted.append(fact_id)
+        except fact_lifecycle.FactVersionConflict:
             continue
-        if not ((row["expires_at"] and row["expires_at"] <= moment)
-                or fact_id in policy_expired):
-            continue
-        if delete_fact_everywhere(user_id, fact_id):
-            deleted.append(fact_id)
     if deleted:
         logger.info("[事实衰减] {} 清理 {} 条过期事实", user_id, len(deleted))
     return deleted

@@ -3224,7 +3224,7 @@ export interface components {
         };
         /**
          * FactItem
-         * @description 一条事实记忆（memory_repo.list_facts 的 SELECT 列，逐列对齐）。
+         * @description 一条事实记忆及其编辑版本。
          */
         FactItem: {
             /** Confidence */
@@ -3265,6 +3265,8 @@ export interface components {
             ts?: unknown;
             /** Verified At */
             verified_at?: unknown;
+            /** Version */
+            version: string;
         } & {
             [key: string]: unknown;
         };

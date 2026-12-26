@@ -256,8 +256,8 @@ class MemoryRepo:
             ).fetchall()
         return {str(row["tier"]): int(row["n"]) for row in rows}
 
-    def policy_expired_ids(self, user_id: str, *,
-                           now: datetime | None = None) -> set[int]:
+    def policy_expired_ids(self, user_id: str, *, now: datetime | None = None,
+                           fact_id: int | None = None) -> set[int]:
         """policy 自动期限到期的事实 id（facts.expires_at 始终优先，这里只看空期限）。
 
         无观察起点的旧 policy、legacy、long、pinned 都不受影响；期限由
@@ -272,8 +272,9 @@ class MemoryRepo:
                 "WHERE f.user_id = ? AND f.status = 'active' AND f.pinned = 0 "
                 "AND f.expires_at IS NULL "
                 "AND p.tier = 'short' AND p.legacy = 0 "
-                "AND p.first_observed_at IS NOT NULL",
-                (user_id,),
+                "AND p.first_observed_at IS NOT NULL"
+                + (" AND f.id = ?" if fact_id is not None else ""),
+                (user_id, fact_id) if fact_id is not None else (user_id,),
             ).fetchall()
         expired: set[int] = set()
         for row in rows:

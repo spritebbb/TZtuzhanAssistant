@@ -71,6 +71,23 @@ export function builtinCharacterWallpaper(presetId: ThemePresetId, mode: 'light'
   return BUILTIN_CHARACTER_WALLPAPER[presetId] ?? ''
 }
 
+const PERSONA_CHAR_WALLPAPERS: readonly { keys: readonly string[]; url: (mode: 'light' | 'dark') => string }[] = [
+  { keys: ['大肥鱼', '肥鱼', 'fatfish', '鲸'], url: () => '/bg/bg_fatfish-whale-v1.webp' },
+  { keys: ['猫娘', 'gemini', '双子', 'catgirl'], url: () => '/bg/bg_gemini-catgirl-night.webp' },
+  { keys: ['龙娘', 'gpt', 'dragongirl'], url: () => '/bg/bg_gpt-dragongirl-day.webp' },
+  { keys: ['文学少女', 'claude', 'literary', '林知夏'], url: () => '/bg/bg_claude-literary-day.webp' },
+  {
+    keys: ['菟菚', 'tuzhan'],
+    url: mode => (mode === 'light' ? '/bg/bg_tuzhan-daylit-v2.webp' : '/bg/bg_tuzhan-moonlit-v2.webp'),
+  },
+]
+
+export function builtinCharacterWallpaperForPersona(personaName: string, mode: 'light' | 'dark'): string {
+  const normalized = personaName.toLowerCase()
+  const matched = PERSONA_CHAR_WALLPAPERS.find(entry => entry.keys.some(k => normalized.includes(k)))
+  return matched ? matched.url(mode) : ''
+}
+
 /** 内置实景壁纸（Slice 3.5：设置页的「实景」模式切换要能回到这张图，故对外导出） */
 export { BUILTIN_WALLPAPER, BUILTIN_CHARACTER_WALLPAPER }
 
@@ -103,12 +120,12 @@ function urlModeOverride(): 'light' | 'dark' | null {
   }
 }
 
-function defaultAppearance(prefs: PersonaAppearancePrefs): AppearancePrefs {
+function defaultAppearance(prefs: PersonaAppearancePrefs, personaName = ''): AppearancePrefs {
   const mode = urlModeOverride() ?? normalizeMode(prefs.colorMode)
   const wallpaperUrl = prefs.wallpaperKind === 'scenery'
     ? BUILTIN_WALLPAPER[mode]
     : prefs.wallpaperKind === 'character'
-      ? builtinCharacterWallpaper(prefs.presetId, mode)
+      ? builtinCharacterWallpaperForPersona(personaName, mode)
       : ''
   return {
     ...prefs,
@@ -217,8 +234,9 @@ export const useShellStore = defineStore('shell', () => {
   let toastTimer: ReturnType<typeof setTimeout> | null = null
 
   // —— 外观 ——
-  const appearance = ref<AppearancePrefs>(defaultAppearance(resolveDefaultAppearanceForPersona('菟菚')))
+  const appearance = ref<AppearancePrefs>(defaultAppearance(resolveDefaultAppearanceForPersona('')))
   const appearancePersonaId = ref('')
+  const appearancePersonaName = ref('')
   const colorMode = computed<'light' | 'dark'>(() =>
     appearance.value.colorMode === 'light' ? 'light' : 'dark',
   )
@@ -283,10 +301,12 @@ export const useShellStore = defineStore('shell', () => {
   ): AppearancePrefs {
     const base = defaultAppearance(
       resolveDefaultAppearanceForPersona(personaName, legacyTheme ?? readLegacyTheme() ?? undefined),
+      personaName,
     )
     const saved = readSaved(personaId)
     const next = saved ? mergeSaved(base, saved) : base
     appearancePersonaId.value = personaId
+    appearancePersonaName.value = personaName
     appearance.value = next
     applyDocument(next)
     return next
@@ -303,19 +323,10 @@ export const useShellStore = defineStore('shell', () => {
 
   function setThemePreset(id: ThemePresetId): void {
     if (!isThemePresetId(id)) return
-    const current = appearance.value
-    const mode = normalizeMode(current.colorMode)
-    const charBg = builtinCharacterWallpaper(id, mode)
-    const patch: Partial<AppearancePrefs> = { presetId: id }
-    if (charBg && !current.wallpaperUrl.startsWith('data:') && current.wallpaperKind !== 'gradient') {
-      patch.wallpaperKind = 'character'
-      patch.wallpaperUrl = charBg
-      patch.widgetMode = 'minimized'
-    }
-    setWallpaperSettings(patch)
+    setWallpaperSettings({ presetId: id })
   }
 
-  /** Ctrl+Shift+T 与底栏快切共用；实景与菟菚角色壁纸顺带在月夜/晨光两张内置图之间换装 */
+  /** Ctrl+Shift+T 与底栏快切共用；实景与角色立绘顺带在日/夜内置图之间换装 */
   function toggleColorMode(): 'light' | 'dark' {
     const current = appearance.value
     const next = current.colorMode === 'light' ? 'dark' : 'light'
@@ -325,7 +336,7 @@ export const useShellStore = defineStore('shell', () => {
     if (current.wallpaperKind === 'scenery' && (!current.wallpaperUrl || builtinScenery.includes(current.wallpaperUrl))) {
       patch.wallpaperUrl = BUILTIN_WALLPAPER[next]
     } else if (current.wallpaperKind === 'character' && (!current.wallpaperUrl || builtinChar.includes(current.wallpaperUrl))) {
-      patch.wallpaperUrl = builtinCharacterWallpaper(current.presetId, next) || current.wallpaperUrl
+      patch.wallpaperUrl = builtinCharacterWallpaperForPersona(appearancePersonaName.value, next) || current.wallpaperUrl
     }
     setWallpaperSettings(patch)
     return next
@@ -383,6 +394,7 @@ export const useShellStore = defineStore('shell', () => {
     toast,
     appearance,
     appearancePersonaId,
+    appearancePersonaName,
     colorMode,
     pushToast,
     showToast,

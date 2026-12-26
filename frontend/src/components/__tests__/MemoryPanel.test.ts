@@ -56,6 +56,7 @@ async function openTab(wrapper: VueWrapper, label: string): Promise<void> {
 
 const fact: FactItem = {
   id: 7,
+  version: 'v1',
   content: '用户喜欢下雨天',
   ts: '2026-09-04T12:00:00',
   source_type: 'conversation_inference',
@@ -134,11 +135,14 @@ describe('MemoryPanel', () => {
     expect(wrapper.text()).toContain('对话提炼')
     expect(wrapper.text()).toContain('置信度 90%')
     const toggle = wrapper.get<HTMLInputElement>('.surface-toggle input')
+    vi.mocked(getFacts).mockResolvedValueOnce([
+      { ...fact, surface_policy: 'do_not_proactively_surface', version: 'v2' },
+    ])
     await toggle.setValue(true)
     await flushPromises()
 
     expect(updateFactSurfacePolicy).toHaveBeenCalledWith(7, 'do_not_proactively_surface')
-    expect(toggle.element.checked).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('.surface-toggle input').element.checked).toBe(true)
   })
 
   it('persists edited fact content', async () => {
@@ -147,13 +151,56 @@ describe('MemoryPanel', () => {
     await flushPromises()
     await wrapper.get('.actions button').trigger('click')
     await wrapper.get('textarea').setValue('用户更喜欢阵雨')
+    vi.mocked(getFacts).mockResolvedValueOnce([{
+      ...fact, content: '用户更喜欢阵雨', source_type: 'user_correction', confidence: 1, version: 'v2',
+    }])
     await wrapper.get('button.primary').trigger('click')
     await flushPromises()
 
-    expect(updateFact).toHaveBeenCalledWith(7, '用户更喜欢阵雨')
+    expect(updateFact).toHaveBeenCalledWith(7, '用户更喜欢阵雨', 'v1')
     expect(wrapper.text()).toContain('用户更喜欢阵雨')
     expect(wrapper.text()).toContain('你已确认')
     expect(wrapper.text()).toContain('置信度 100%')
+
+    await wrapper.get('.actions button.danger').trigger('click')
+    expect(wrapper.text()).toContain('备份中可能仍有相关内容')
+    vi.mocked(getFacts).mockResolvedValueOnce([])
+    await wrapper.get('.cd-btn.danger').trigger('click')
+    await flushPromises()
+    expect(deleteFact).toHaveBeenCalledWith(7, 'v2')
+    expect(wrapper.text()).not.toContain('用户更喜欢阵雨')
+  })
+
+  it('keeps a conflicting draft available to copy and never retries it after refresh', async () => {
+    const wrapper = mount(MemoryPanel, { props: { show: true } })
+    await flushPromises()
+    vi.mocked(updateFact).mockRejectedValueOnce(new Error('这条记忆已变化，请刷新后再改'))
+    await wrapper.get('.actions button').trigger('click')
+    await wrapper.get('textarea').setValue('未保存的内容')
+    await wrapper.get('button.primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('请刷新后再改')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('未保存的内容')
+    vi.mocked(getFacts).mockResolvedValueOnce([{ ...fact, content: '其他地方的改写', version: 'v2' }])
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('其他地方的改写')
+    expect(updateFact).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves the version that was displayed when deletion was requested', async () => {
+    const item = { ...fact }
+    vi.mocked(getFacts).mockResolvedValueOnce([item])
+    vi.mocked(deleteFact).mockRejectedValueOnce(new Error('这条记忆已变化，请刷新后再删'))
+    const wrapper = mount(MemoryPanel, { props: { show: true } })
+    await flushPromises()
+    await wrapper.get('.actions button.danger').trigger('click')
+    item.version = 'v2'
+    await wrapper.get('.cd-btn.danger').trigger('click')
+    await flushPromises()
+    expect(deleteFact).toHaveBeenCalledWith(7, 'v1')
+    expect(wrapper.get('[role="alert"]').text()).toContain('请刷新后再删')
+    expect(getFacts).toHaveBeenCalledTimes(1)
   })
 
   it('lets the user keep a fact beyond natural decay', async () => {
@@ -161,11 +208,12 @@ describe('MemoryPanel', () => {
     await flushPromises()
 
     const toggle = wrapper.get<HTMLInputElement>('.pin-toggle input')
+    vi.mocked(getFacts).mockResolvedValueOnce([{ ...fact, pinned: 1, version: 'v2' }])
     await toggle.setValue(true)
     await flushPromises()
 
     expect(updateFactPinned).toHaveBeenCalledWith(7, true)
-    expect(toggle.element.checked).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('.pin-toggle input').element.checked).toBe(true)
   })
 
   it('renders a pending conflict and lets the user choose the new fact', async () => {
@@ -198,7 +246,8 @@ describe('MemoryPanel', () => {
     vi.mocked(previewRestore).mockResolvedValue({
       ok: true,
       errors: [],
-      counts: { facts: 2, activities: 1 },
+      counts: { facts: 1, activities: 1, kb_documents: 1 },
+      documents_without_originals: 1,
       total: 3,
       kv_exported: 1,
       target_user_id: 'assistant-main-bak',
@@ -224,6 +273,7 @@ describe('MemoryPanel', () => {
     await flushPromises()
     expect(previewRestore).toHaveBeenCalledWith(bundle, 'assistant-main-bak')
     expect(wrapper.text()).toContain('将写入 3 条记录')
+    expect(wrapper.text()).toContain('1 份知识库文档仅恢复文档信息和文本分块')
 
     // NP-09：确认改走 ConfirmDialog 组件（原生 confirm 已移除）
     // 恢复按钮定位在「恢复」卡片内，避免与其它卡片的 reset-btn 选择器歧义

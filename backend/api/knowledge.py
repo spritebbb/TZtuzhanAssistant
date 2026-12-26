@@ -99,7 +99,14 @@ async def api_knowledge_delete(doc_id: int):
     from ..core import document_import
 
     uid = active_user_id()
-    if not await asyncio.to_thread(knowledge.delete_document, uid, doc_id):
+    try:
+        deleted = await asyncio.to_thread(knowledge.delete_document, uid, doc_id)
+    except OSError:
+        return JSONResponse(
+            {"ok": False, "error": "原件清理失败，文档仍保留。请检查占用情况和权限后重试。"},
+            status_code=500,
+        )
+    if not deleted:
         return JSONResponse({"ok": False, "error": "文档不存在"}, status_code=404)
     # L01：源删清阅读段（F05 地图由活动删除路径处理）
     await asyncio.to_thread(document_import.forget_for_document, uid, doc_id)

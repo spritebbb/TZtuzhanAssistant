@@ -135,9 +135,7 @@ def chunk_text(text: str, size: int = 600, overlap: int = 120) -> list[str]:
 
 def _documents_dir(user_id: str) -> Path:
     safe = re.sub(r"[^\w-]", "_", user_id)
-    path = config.data_dir / "documents" / safe
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return config.data_dir / "documents" / safe
 
 
 def ingest_document(user_id: str, filename: str, data: bytes) -> dict:
@@ -168,6 +166,7 @@ def ingest_document(user_id: str, filename: str, data: bytes) -> dict:
         )
         doc_id = cur.lastrowid
         stored = _documents_dir(user_id) / f"{doc_id}_{Path(filename).name}"
+        stored.parent.mkdir(parents=True, exist_ok=True)
         conn.execute(
             "UPDATE kb_documents SET stored_path = ? WHERE id = ?", (str(stored), doc_id)
         )
@@ -225,12 +224,33 @@ def get_document(user_id: str, doc_id: int) -> dict | None:
     return dict(row) if row else None
 
 
+def _owned_original(conn, user_id: str, doc: dict) -> Path | None:
+    """只有本地入库生成的独占原件才可删。旧包可能复用了另一人格的路径。"""
+    if not doc["stored_path"]:
+        return None
+    expected = _documents_dir(user_id) / f"{doc['id']}_{Path(doc['filename']).name}"
+    if Path(doc["stored_path"]) != expected:
+        return None
+    # 不跟随被重定向的 documents 目录、人格目录或文件。
+    root = config.data_dir.resolve()
+    if expected.resolve() != root / expected.relative_to(config.data_dir):
+        return None
+    others = conn.execute(
+        "SELECT stored_path FROM kb_documents WHERE id != ? AND stored_path != ''",
+        (doc["id"],),
+    )
+    if any(Path(row[0]) == expected for row in others):
+        return None
+    return expected
+
+
 def delete_document(user_id: str, doc_id: int) -> bool:
     """删除文档：分块向量 + 分块行 + 文档行 + 落盘原文。文档不存在返回 False。"""
-    doc = get_document(user_id, doc_id)
-    if doc is None:
-        return False
     with gateway.transaction() as conn:
+        doc = get_document(user_id, doc_id)
+        if doc is None:
+            return False
+        stored = _owned_original(conn, user_id, doc)
         opinion_rows = conn.execute(
             "SELECT id FROM knowledge_opinions WHERE user_id=? AND document_id=?",
             (user_id, doc_id),
@@ -266,23 +286,20 @@ def delete_document(user_id: str, doc_id: int) -> bool:
         conn.execute(
             "DELETE FROM kb_documents WHERE user_id = ? AND id = ?", (user_id, doc_id)
         )
+        if stored is not None:
+            # 单篇删除没有重置的待清单。原件占用时回滚，保留文档 ID 可重试。
+            stored.unlink(missing_ok=True)
     try:
         for chunk_id in chunk_ids:
             vector_store.delete(user_id, "kb", chunk_id)
     except Exception:
         logger.warning("[知识库] 向量删除失败：doc_id={}", doc_id)
-    try:
-        stored = Path(doc.get("stored_path") or "")
-        if stored.is_file():
-            stored.unlink()
-    except Exception:
-        logger.warning("[知识库] 原文删除失败：{}", doc.get("stored_path"))
-    logger.info("[知识库] 文档已删除：{}（{} 块）", doc["filename"], len(chunk_ids))
+    logger.info("[知识库] 已删除文档 #{}（{} 块）", doc_id, len(chunk_ids))
     return True
 
 
 def clear_user_documents(user_id: str) -> int:
-    """清空某用户全部知识库文档（供彻底重置调用），返回删除份数。"""
+    """逐篇删除某用户的知识库文档，返回删除份数。"""
     docs = list_documents(user_id)
     for doc in docs:
         delete_document(user_id, doc["id"])

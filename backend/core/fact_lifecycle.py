@@ -2,9 +2,42 @@
 """事实记忆生命周期：SQLite 是权威源，向量索引只是可重建的派生缓存。"""
 from __future__ import annotations
 
+from datetime import datetime
+
 from ..foundation.events import FactMutated, event_bus
+from ..repositories.memory_repo import memory_repo
+from ..storage.db_gateway import gateway
+from . import memory_salience
+from .features import memory_expiry_gate
 from .log import logger
 from .userdb import delete_fact_cascade, resolve_fact_conflict, update_fact
+
+
+class FactVersionConflict(RuntimeError):
+    """发起操作时看到的事实已变化。"""
+
+
+def _mutation_target(conn, user_id: str, fact_id: int, expected_version: str | None):
+    # 网关的可重入锁覆盖进程内写者。SQLite 默认到第一条 DML 才开事务，
+    # 这里在读版本前先取得写事务，避免跨连接检查与写入之间的窗口。
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    row = memory_repo.get_fact(user_id, fact_id)
+    if row and expected_version is not None and memory_salience.fact_version(row) != expected_version:
+        raise FactVersionConflict("记忆已发生变化")
+    return row
+
+
+def _still_expired(user_id: str, row: dict, now: datetime) -> bool:
+    if row["pinned"] or row["status"] != "active":
+        return False
+    deadline = row["expires_at"]
+    if deadline is not None:
+        return bool(deadline and deadline <= now.isoformat(timespec="seconds"))
+    # 分层可能在候选扫描后已被重新评定。只复查这一条，沿用扫描的判定规则。
+    return memory_expiry_gate() and row["id"] in memory_repo.policy_expired_ids(
+        user_id, now=now, fact_id=row["id"]
+    )
 
 
 def _delete_vectors(user_id: str, fact_ids: list[int]) -> None:
@@ -30,12 +63,7 @@ def _index_vector(user_id: str, fact_id: int, content: str) -> None:
 
 
 def _fact_content(user_id: str, fact_id: int) -> str:
-    from ..storage.db_gateway import gateway
-
-    with gateway.read() as conn:
-        row = conn.execute(
-            "SELECT content FROM facts WHERE user_id = ? AND id = ?", (user_id, fact_id)
-        ).fetchone()
+    row = memory_repo.get_fact(user_id, fact_id)
     return str(row["content"]) if row else ""
 
 
@@ -53,12 +81,24 @@ def _record_correction_event(
         logger.warning("[记忆生命周期] memory_corrected 事件记录失败：fact_id={}", fact_id)
 
 
-def delete_fact_everywhere(user_id: str, fact_id: int) -> bool:
+def delete_fact_everywhere(
+    user_id: str, fact_id: int, *, expected_version: str | None = None,
+    expired_at: datetime | None = None, require_recallable: bool = False,
+) -> bool:
     """硬删除事实、依赖它的待确认候选及所有对应向量；事件库同步作废。"""
     from .relationship_events import invalidate_for_source
 
-    old_content = _fact_content(user_id, fact_id)
-    deleted_ids = delete_fact_cascade(user_id, fact_id)
+    with gateway.transaction() as conn:
+        row = _mutation_target(conn, user_id, fact_id, expected_version)
+        if row is None or (expired_at is not None and not _still_expired(user_id, row, expired_at)):
+            return False
+        if require_recallable and (
+            row["pinned"] or fact_id not in memory_repo.recallable_fact_ids(user_id, [fact_id])
+        ):
+            return False
+        old_content = row["content"]
+        deleted_ids = delete_fact_cascade(user_id, fact_id)
+    # 提交后才清理派生索引、发布事件；冲突路径无副作用。
     if not deleted_ids:
         return False
     for deleted_id in deleted_ids:
@@ -86,11 +126,16 @@ def delete_fact_everywhere(user_id: str, fact_id: int) -> bool:
     return True
 
 
-def update_fact_everywhere(user_id: str, fact_id: int, content: str) -> bool:
+def update_fact_everywhere(
+    user_id: str, fact_id: int, content: str, *, expected_version: str | None = None,
+) -> bool:
     """改写事实并重建向量；数据库同时作废基于旧内容的冲突候选。"""
-    old_content = _fact_content(user_id, fact_id)
-    if not update_fact(user_id, fact_id, content):
-        return False
+    content = content.strip()[:100]
+    with gateway.transaction() as conn:
+        row = _mutation_target(conn, user_id, fact_id, expected_version)
+        if row is None or not update_fact(user_id, fact_id, content):
+            return False
+        old_content = row["content"]
     _record_correction_event(
         user_id, fact_id,
         action="rewrite", old_content=old_content, new_content=content,

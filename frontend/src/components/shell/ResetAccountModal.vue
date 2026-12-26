@@ -38,17 +38,19 @@ function submitReset(): void {
     :closable="false"
     @close="close"
   >
-    <p>这会让{{ name }}<b>忘记你积累的一切</b>：</p>
+    <p>这会清除{{ name }}在本机保存的以下数据</p>
     <ul class="reset-list">
       <li>她对你的好感度、给你的昵称、恋人关系</li>
       <li>{{ name }}的记忆、你告诉对方的事、共同回忆、向量库</li>
       <li>当前这段对话的气泡</li>
+      <li>知识库文档和独占原件。其他人格仍在引用的文件会保留。</li>
+      <li>本机旧版 Mem0 向量目录（所有人格共用）</li>
     </ul>
     <label class="reset-deep">
       <input v-model="deepReset" type="checkbox" :disabled="resetting" />
       <span>
         连同<b>归档对话</b>、<b>本机备份</b>与语音缓存一起删除
-        <small>备份与缓存无法按人格拆分，会一并清掉；本机将不再保留任何可恢复副本。</small>
+        <small>会清除本机所有人格的备份、语音缓存和语音配置。另存的导出文件和外部副本仍可能保留。</small>
       </span>
     </label>
     <p class="reset-note">

@@ -6,7 +6,7 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import WallpaperStage from '../../components/shell/WallpaperStage.vue'
-import { APPEARANCE_KEY_PREFIX, useShellStore } from '../shell'
+import { APPEARANCE_KEY_PREFIX, builtinCharacterWallpaperForPersona, useShellStore } from '../shell'
 import { usePersonaStore } from '../persona'
 import { useCapabilitiesStore } from '../capabilities'
 import { archiveCurrent } from '../../api/sessions'
@@ -131,6 +131,46 @@ describe('useShellStore · 外观', () => {
     expect(shell.toggleColorMode()).toBe('dark')
     expect(document.documentElement.dataset.colorMode).toBe('dark')
     expect(shell.appearance.wallpaperUrl).toContain('bg_moonlit')
+  })
+
+  it('Store 初始状态为中性默认，不再强绑菟菚壁纸与文案包', () => {
+    const shell = useShellStore()
+    expect(shell.appearance.presetId).toBe('classic-moonlit')
+    expect(shell.appearance.wallpaperKind).toBe('gradient')
+    expect(shell.appearance.wallpaperUrl).toBe('')
+    expect(shell.appearance.flavorPack).toBe('neutral')
+  })
+
+  it('setThemePreset 仅切换配色，不覆盖 wallpaperKind / wallpaperUrl / widgetMode', () => {
+    const shell = useShellStore()
+    shell.applyPersonaAppearance('default', '菟菚', 'dark')
+    const initialUrl = shell.appearance.wallpaperUrl
+    expect(shell.appearance.wallpaperKind).toBe('scenery')
+    expect(shell.appearance.widgetMode).toBe('cutout')
+
+    shell.setThemePreset('fatfish-whale')
+    expect(shell.appearance.presetId).toBe('fatfish-whale')
+    expect(shell.appearance.wallpaperKind).toBe('scenery')
+    expect(shell.appearance.wallpaperUrl).toBe(initialUrl)
+    expect(shell.appearance.widgetMode).toBe('cutout')
+
+    shell.applyPersonaAppearance('custom', '路人甲', 'dark')
+    expect(shell.appearance.wallpaperKind).toBe('gradient')
+    shell.setThemePreset('classic-moonlit')
+    expect(shell.appearance.presetId).toBe('classic-moonlit')
+    expect(shell.appearance.wallpaperKind).toBe('gradient')
+    expect(shell.appearance.wallpaperUrl).toBe('')
+    shell.setThemePreset('crimson-white')
+    expect(shell.appearance.presetId).toBe('crimson-white')
+    expect(shell.appearance.wallpaperKind).toBe('gradient')
+    expect(shell.appearance.wallpaperUrl).toBe('')
+  })
+
+  it('builtinCharacterWallpaperForPersona 按当前人格映射立绘壁纸，未知人格返回空', () => {
+    expect(builtinCharacterWallpaperForPersona('大肥鱼', 'dark')).toBe('/bg/bg_fatfish-whale-v1.webp')
+    expect(builtinCharacterWallpaperForPersona('菟菚', 'dark')).toBe('/bg/bg_tuzhan-moonlit-v2.webp')
+    expect(builtinCharacterWallpaperForPersona('菟菚', 'light')).toBe('/bg/bg_tuzhan-daylit-v2.webp')
+    expect(builtinCharacterWallpaperForPersona('路人甲', 'dark')).toBe('')
   })
 
   it('onAppLocked 收起一切活跃抽屉并拉起锁屏', () => {

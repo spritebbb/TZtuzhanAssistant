@@ -236,6 +236,10 @@ def export_bundle(user_id: str, categories: list[str] | None = None) -> dict:
                     f"SELECT * FROM {table} WHERE user_id = ?", (user_id,)
                 ).fetchall()
                 data[table] = [_row_to_dict(row) for row in rows]
+                if table == "kb_documents":
+                    # 关系 JSON 只携带分块和元数据，不携带原件或本机文件权限。
+                    for doc in data[table]:
+                        doc["stored_path"] = ""
                 tables[table] = len(data[table])
             counts[category] = tables
 
@@ -406,6 +410,7 @@ def preview_restore(bundle: dict, target_user_id: str) -> dict:
         "errors": errors,
         "counts": counts,
         "total": sum(counts.values()),
+        "documents_without_originals": counts.get("kb_documents", 0),
         "kv_exported": sum(
             1 for key in ((bundle.get("kv") or {}).get("exported") or {})
             if (spec := match_spec(key)) is not None and spec.export
@@ -482,6 +487,9 @@ def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) 
                     key: (target_user_id if key == "user_id" else row[key])
                     for key in row.keys()
                 }
+                if table == "kb_documents":
+                    # 兼容旧包，也不信任外部包提供的文件路径。空串表示无原件。
+                    values["stored_path"] = ""
                 if table == "memory_policy":
                     # messages 不属于关系包；旧编号不可指向目标库中的无关消息。
                     values["source_message_ids"] = "[]"

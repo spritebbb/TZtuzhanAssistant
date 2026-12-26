@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import re
 
+from ..repositories.memory_repo import memory_repo
+from .fact_lifecycle import FactVersionConflict, delete_fact_everywhere
 from .llm import chat
 from .log import logger
-from .fact_lifecycle import delete_fact_everywhere
+from .memory_salience import fact_version
 from .userdb import list_facts
 
 # 明确纠正语（刻意收窄：日常吐槽/调侃不触发仲裁，防误删）
@@ -43,8 +45,12 @@ def is_correction(text: str) -> bool:
 async def arbitrate_and_forget(user_id: str, text: str, recent_context: str = "") -> list[int]:
     """LLM 仲裁定位被否定的事实并删除。返回被删除的事实 id 列表。"""
     facts = list_facts(user_id, 50)
+    eligible = memory_repo.recallable_fact_ids(user_id, [f["id"] for f in facts])
+    facts = [f for f in facts if f["id"] in eligible and not f["pinned"]]
     if not facts:
         return []
+    # 版本必须来自发给模型的同一批正文，等待期间不持有数据库锁。
+    versions = {f["id"]: fact_version(f) for f in facts}
     numbered = "\n".join(f"{f['id']}. {f['content']}" for f in facts)
     try:
         from .persona_profiles import persona_name_for_user_id
@@ -80,18 +86,23 @@ async def arbitrate_and_forget(user_id: str, text: str, recent_context: str = ""
     if not isinstance(raw_ids, list) or not raw_ids:
         return []
 
-    valid_ids = {f["id"] for f in facts}
     deleted: list[int] = []
     for raw in raw_ids[:3]:
-        try:
+        if type(raw) is int:
+            fid = raw
+        elif isinstance(raw, str) and re.fullmatch(r"[0-9]{1,19}", raw):
             fid = int(raw)
-        except (TypeError, ValueError):
+        else:
             continue
-        if fid not in valid_ids:
+        if fid not in versions or fid in deleted:
             continue
-        if delete_fact_everywhere(user_id, fid):
-            deleted.append(fid)
+        try:
+            if delete_fact_everywhere(
+                user_id, fid, expected_version=versions[fid], require_recallable=True
+            ):
+                deleted.append(fid)
+        except FactVersionConflict:
+            continue
     if deleted:
-        reason = str(data.get("reason") or "")[:60]
-        logger.info("[记忆纠偏] {} 纠正生效，删除事实 {}（{}）", user_id, deleted, reason)
+        logger.info("[记忆纠偏] {} 纠正生效，删除事实 {}", user_id, deleted)
     return deleted

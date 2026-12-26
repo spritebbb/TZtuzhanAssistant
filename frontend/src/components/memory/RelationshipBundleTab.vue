@@ -101,11 +101,11 @@ async function runExport() {
 <template>
   <div class="panel-tab">
     <div class="entries">
-      <p class="hint small">把这段关系打包带走，或把备份恢复到一个空的人格里；恢复前会先看到预览，确认才会写入</p>
+      <p class="hint small">把这段关系打包带走，或将备份恢复到一个空的人格里。确认预览后才会写入。</p>
 
       <article class="profile-card">
         <small>导出</small>
-        <p>导出{{ props.personaName || '她' }}记住的一切：记忆、约定、共同活动、产物与事件（不含成本账本）。</p>
+        <p>导出{{ props.personaName || '她' }}的记忆、约定、共同活动、产物与事件。知识库只打包文档信息和文本分块，请另存原文件。成本账本不导出。</p>
         <button type="button" class="export-link" :disabled="exportBusy" @click="runExport">
           {{ exportBusy ? '导出中…' : '导出备份（JSON）' }}
         </button>
@@ -122,6 +122,9 @@ async function runExport() {
         <p v-if="restorePreview" class="restore-summary">
           将写入 {{ restorePreview.total }} 条记录（另含 {{ restorePreview.kv_exported }} 项状态）
           <template v-if="restorePreview.source_user_id">，来自「{{ restorePreview.source_user_id }}」</template>
+        </p>
+        <p v-if="restorePreview?.documents_without_originals" class="restore-summary">
+          其中 {{ restorePreview.documents_without_originals }} 份知识库文档仅恢复文档信息和文本分块，不会关联原文件。
         </p>
         <p v-for="message in restoreErrors" :key="message" class="restore-error" role="alert">{{ message }}</p>
         <p v-if="restoreNotice" class="restore-notice">{{ restoreNotice }}</p>

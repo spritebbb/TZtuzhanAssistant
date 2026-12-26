@@ -519,13 +519,12 @@ async def append_proactive_message(session_id: str, text: str, image: str | None
         return await asyncio.to_thread(_append_proactive_sync, session_id, text, image)
 
 
-def _clear_current_sync() -> int:
+def _clear_current_sync(session_id: str) -> int:
     """清空当前会话的全部消息（不归档、不保留）。返回删除条数。
 
     用于「彻底失忆/重新开始」：重置时不需要像归档那样把对话存进 archives，
     而是直接把当前气泡连同标题一起抹掉，让会话回到全新空白态。
     """
-    session_id = session_storage_id(CURRENT_SESSION_ID)
     conn = _connect()
     try:
         _ensure_session(conn, session_id)
@@ -544,10 +543,11 @@ def _clear_current_sync() -> int:
         conn.close()
 
 
-async def clear_current() -> int:
-    """清空当前会话消息（走 async 锁，不阻塞事件循环）。返回删除条数。"""
+async def clear_current(*, persona_id: str | None = None) -> int:
+    """在等锁和切到工作线程之前绑定目标，避免重置途中切换人格。"""
+    session_id = session_storage_id(CURRENT_SESSION_ID, profile_id=persona_id)
     async with _lock:
-        return await asyncio.to_thread(_clear_current_sync)
+        return await asyncio.to_thread(_clear_current_sync, session_id)
 
 
 def _delete_archives_sync(persona_id: str) -> int:

@@ -30,6 +30,13 @@ def _busy_response() -> JSONResponse | None:
     # 切换发生在回复或 Agent 执行期间会让尚未完成的模型调用读取另一张卡，
     # 因此等后台工作结束再切换；已经落库的数据仍按各自 user_id 隔离。
     from . import agent, chat
+    from ..core.reset import reset_in_progress
+
+    if reset_in_progress():
+        return JSONResponse(
+            {"ok": False, "error": "正在重置，请完成后再切换人格"},
+            status_code=409,
+        )
 
     busy_chat = any(not task.done() for task in chat._bg_tasks)
     busy_agent = any(not task.done() for task in agent._agent_bg_tasks)
@@ -138,6 +145,10 @@ async def api_personas_import(file: UploadFile):
         # 目录在文件尾部，截断后 BadZipFile——五档立绘包（天然超 1MB）全部导入
         # 失败且被误报为「不是有效的 zip 文件」；>1MB 的裸 .md 卡还会被静默截断。
         data = await file.read(_PACK_MAX_BYTES + 1)
+        # 上传让出了事件循环，写卡并自动激活前须重新检查。
+        busy = _busy_response()
+        if busy:
+            return busy
         filename = file.filename or "persona.md"
         portraits: dict[str, bytes] = {}
         if filename.lower().endswith(".zip"):

@@ -464,13 +464,37 @@ def search(
         return []
 
 
+class VectorCleanupError(RuntimeError):
+    """重置必须区分确实为空、分区不可读和删除失败。"""
+
+    def __init__(self, removed: int, failures: dict[str, str]):
+        self.removed = removed
+        self.failures = failures
+        super().__init__("向量清理未完成：" + "、".join(failures))
+
+
 def clear_user(user_id: str) -> int:
-    """Delete one persona/user namespace from every vector collection."""
-    if not enabled() or not user_id:
+    """仅在已核验清空或本机没有向量库时返回计数。"""
+    from ..config import config
+
+    if not user_id:
+        raise ValueError("缺少向量清理目标")
+    if not enabled():
+        if (config.data_dir / "chroma").exists() or _collections:
+            raise VectorCleanupError(0, {"chroma": "unverified"})
         return 0
     removed = 0
-    for kind in sorted(_KINDS):
-        removed += clear_user_kind(user_id, kind)
+    failures: dict[str, str] = {}
+    with _rebuild_lock:
+        if _rebuilding:
+            raise VectorCleanupError(0, {"rebuild": "unverified"})
+        for kind in sorted(_KINDS):
+            try:
+                removed += clear_user_kind(user_id, kind)
+            except VectorCleanupError as exc:
+                failures.update(exc.failures)
+    if failures:
+        raise VectorCleanupError(removed, failures)
     return removed
 
 
@@ -481,21 +505,23 @@ def clear_user_kind(user_id: str, kind: str) -> int:
     管理记忆等「只想清自己分区」的调用方使用（直接拿裸 collection 对象
     绕过 _CHROMA_LOCK 会与并发写撞底层 SQLite 单写者锁）。
     """
-    if not enabled() or not user_id or kind not in _KINDS:
-        return 0
-    col = _collection(kind)
-    if col is None:
-        return 0
+    if not user_id or kind not in _KINDS:
+        raise ValueError("向量清理目标无效")
+    status = "unverified"
     try:
+        col = _collection(kind)
+        if col is None:
+            raise RuntimeError("分区不可用")
+        where = {"user_id": user_id}
         with _CHROMA_LOCK:
-            got = col.get(where={"user_id": user_id})
-            ids = list(got.get("ids") or [])
+            ids = list(col.get(where=where)["ids"])
             if ids:
-                col.delete(ids=ids)
+                status = "failed"
+                if col.delete(ids=ids) is False or list(col.get(where=where)["ids"]):
+                    raise RuntimeError("分区未清空")
         return len(ids)
-    except Exception:
-        logger.warning("[向量] 清理用户分区失败：{}:{}", user_id, kind)
-        return 0
+    except Exception as exc:
+        raise VectorCleanupError(0, {kind: status}) from exc
 
 
 def migrate_user_id(old: str, new: str) -> int:

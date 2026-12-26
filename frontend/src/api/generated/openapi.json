@@ -1282,7 +1282,7 @@
       },
       "FactItem": {
         "additionalProperties": true,
-        "description": "一条事实记忆（memory_repo.list_facts 的 SELECT 列，逐列对齐）。",
+        "description": "一条事实记忆及其编辑版本。",
         "properties": {
           "confidence": {
             "anyOf": [
@@ -1363,10 +1363,15 @@
           },
           "verified_at": {
             "title": "Verified At"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
           }
         },
         "required": [
-          "id"
+          "id",
+          "version"
         ],
         "title": "FactItem",
         "type": "object"

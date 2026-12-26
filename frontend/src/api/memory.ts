@@ -4,6 +4,7 @@ import {
 
 export interface FactItem {
   id: number
+  version?: string
   content: string
   ts: string
   source_type: 'legacy' | 'conversation_inference' | 'user_correction' | string
@@ -27,8 +28,10 @@ export async function getFacts(limit = 200): Promise<FactItem[]> {
   return Array.isArray(data.facts) ? data.facts : []
 }
 
-export async function updateFact(id: number, content: string): Promise<void> {
-  await apiPut<ApiEnvelope<'OkResponse'>>(`/api/memory/facts/${id}`, { content })
+export async function updateFact(id: number, content: string, expectedVersion?: string): Promise<void> {
+  await apiPut<ApiEnvelope<'OkResponse'>>(`/api/memory/facts/${id}`, {
+    content, expected_version: expectedVersion,
+  })
     .catch(reraise('改写失败'))
 }
 
@@ -37,6 +40,9 @@ export async function deleteFact(id: number, expectedVersion?: string): Promise<
   try {
     await apiDelete<ApiEnvelope<'OkResponse'>>(`/api/memory/facts/${id}${query}`)
   } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      throw new Error(error.detail || '这条记忆已变化，请刷新后再删')
+    }
     throw new Error(error instanceof ApiError && error.status === 404 ? '这条记忆不存在' : '删除失败')
   }
 }

@@ -31,6 +31,7 @@ class KvKeySpec:
 
 
 KV_KEY_SPECS: tuple[KvKeySpec, ...] = (
+    KvKeySpec("reset:pending_files", "reset", "未完成的文件清理指纹，成功即清", "runtime", sensitive=True),
     KvKeySpec("proactive:done:{day}", "proactive_policy", "每日主动额度计数（跨通道共享）", "daily"),
     KvKeySpec("proactive:claim:{day}", "proactive_policy", "主动生成原子占位", "transient"),
     KvKeySpec("proactive:failure:{day}", "proactive_policy", "主动失败冷却标记", "daily"),

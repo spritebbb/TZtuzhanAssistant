@@ -5,7 +5,7 @@ Phase 2 Slice 2.1 拆分产物之一：本模块只负责「事实记忆本体�
 列表/改写/删除、呈现策略、置顶、冲突裁决，以及她未完成心事的可见与放下。
 原先这些路由与偏好教学、审美房间、兴趣源等混在 ``memory_admin.py``（35 条路由、
 482 行）里，职责与文件长度都不成比例；拆分后两个子路由由
-:mod:`backend.api.memory_admin` 聚合，**URL 路径与响应字段一字未改**。
+:mod:`backend.api.memory_admin` 聚合。列表返回编辑版本，旧客户端仍可省略版本。
 
 人工纠偏通路——用户在「记忆管理」页直接修正菟菚记错的事；
 对话内自动纠偏（检测"你记错了"→ LLM 仲裁删除）见 core/memory_correction.py。
@@ -20,17 +20,18 @@ from fastapi.responses import JSONResponse
 
 from ..core import pending_thoughts
 from ..core.fact_lifecycle import (
+    FactVersionConflict,
     delete_fact_everywhere,
     resolve_fact_conflict_everywhere,
     update_fact_everywhere,
 )
 from ..core.log import logger
+from ..core.memory_salience import fact_version
 from ..core.userdb import (
     list_facts,
     update_fact_pinned,
     update_fact_surface_policy,
 )
-from ..storage.db_gateway import gateway
 from ._schemas import (
     FactConflictResolutionResponse,
     FactListResponse,
@@ -62,22 +63,8 @@ def _current_user_id() -> str:
 
 @router.get("/facts", response_model=FactListResponse)
 async def api_list_facts(limit: int = Query(200, ge=1, le=500)):
-    return {"ok": True, "facts": list_facts(_current_user_id(), limit)}
-
-
-def _version_conflict(uid: str, fact_id: int, expected: str | None) -> bool:
-    """F07 版本化编辑：客户端带了 version 且与现状不符 → 409。"""
-    if not expected:
-        return False
-    from ..core.memory_salience import fact_version
-
-    with gateway.read() as conn:
-        row = conn.execute(
-            "SELECT * FROM facts WHERE user_id=? AND id=?", (uid, int(fact_id))
-        ).fetchone()
-    if row is None:
-        return False  # 不存在交给 404 分支
-    return fact_version(row) != str(expected)
+    facts = list_facts(_current_user_id(), limit)
+    return {"ok": True, "facts": [{**row, "version": fact_version(row)} for row in facts]}
 
 
 @router.put("/facts/{fact_id}", response_model=OkResponse)
@@ -87,20 +74,28 @@ async def api_update_fact(fact_id: int, content: str = Body(..., embed=True),
     content = content.strip()
     if not content:
         return JSONResponse({"ok": False, "error": "内容不能为空"}, status_code=400)
-    if await asyncio.to_thread(_version_conflict, uid, fact_id, expected_version):
+    try:
+        updated = await asyncio.to_thread(
+            update_fact_everywhere, uid, fact_id, content, expected_version=expected_version
+        )
+    except FactVersionConflict:
         return JSONResponse({"ok": False, "error": "这条记忆已变化，请刷新后再改"}, status_code=409)
-    if not await asyncio.to_thread(update_fact_everywhere, uid, fact_id, content):
+    if not updated:
         return JSONResponse({"ok": False, "error": "这条记忆不存在"}, status_code=404)
-    logger.info("[记忆管理] 改写事实 #{}: {}", fact_id, content[:40])
+    logger.info("[记忆管理] 改写事实 #{}", fact_id)
     return {"ok": True}
 
 
 @router.delete("/facts/{fact_id}", response_model=OkResponse)
 async def api_delete_fact(fact_id: int, expected_version: str | None = None):
     uid = _current_user_id()
-    if await asyncio.to_thread(_version_conflict, uid, fact_id, expected_version):
+    try:
+        deleted = await asyncio.to_thread(
+            delete_fact_everywhere, uid, fact_id, expected_version=expected_version
+        )
+    except FactVersionConflict:
         return JSONResponse({"ok": False, "error": "这条记忆已变化，请刷新后再删"}, status_code=409)
-    if not await asyncio.to_thread(delete_fact_everywhere, uid, fact_id):
+    if not deleted:
         return JSONResponse({"ok": False, "error": "这条记忆不存在"}, status_code=404)
     logger.info("[记忆管理] 删除事实 #{}", fact_id)
     return {"ok": True}

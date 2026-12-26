@@ -500,7 +500,7 @@ def fact_version(row) -> str:
     import hashlib
 
     payload = "|".join(str(row[key]) for key in (
-        "id", "content", "pinned", "expires_at", "surface_policy", "status",
+        "id", "content", "pinned", "expires_at", "surface_policy", "status", "verified_at",
     ) if key in row.keys())
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 

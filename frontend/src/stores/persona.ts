@@ -123,8 +123,8 @@ export const usePersonaStore = defineStore('persona', () => {
       void refreshVisualState(activePersona.value.id).catch(() => {
         // 重置后视觉状态刷新失败保留上一帧（数据已经清空，界面不报错）
       })
-    } catch {
-      shell.showToast('重置失败，请稍后重试')
+    } catch (error) {
+      shell.showToast(error instanceof Error ? error.message : '重置未完成，请检查清理结果')
     } finally {
       resetting.value = false
     }

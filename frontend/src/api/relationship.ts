@@ -7,6 +7,7 @@ export interface BundlePreview {
   ok: boolean
   errors: string[]
   counts: Record<string, number>
+  documents_without_originals?: number
   total: number
   kv_exported: number
   target_user_id: string

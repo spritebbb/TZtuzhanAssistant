@@ -68,6 +68,10 @@ describe('外观与主题工坊（Slice 3.5）', () => {
     expect(presetButtons).toHaveLength(10)
 
     expect(shell.appearance.presetId).toBe('classic-moonlit')
+    const initialKind = shell.appearance.wallpaperKind
+    const initialUrl = shell.appearance.wallpaperUrl
+    const initialWidget = shell.appearance.widgetMode
+
     const fatfish = wrapper.findAll('.settings-preset')
       .find(node => (node.attributes('aria-label') || '').includes('大肥鱼'))
     expect(fatfish).toBeTruthy()
@@ -76,6 +80,9 @@ describe('外观与主题工坊（Slice 3.5）', () => {
 
     expect(shell.appearance.presetId).toBe('fatfish-whale')
     expect(document.documentElement.dataset.theme).toBe('fatfish-whale')
+    expect(shell.appearance.wallpaperKind).toBe(initialKind)
+    expect(shell.appearance.wallpaperUrl).toBe(initialUrl)
+    expect(shell.appearance.widgetMode).toBe(initialWidget)
     wrapper.unmount()
   })
 

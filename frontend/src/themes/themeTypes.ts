@@ -55,8 +55,8 @@ export interface ThemePreset {
 export const THEME_PRESETS: readonly ThemePreset[] = [
   {
     id: 'classic-moonlit',
-    label: '菟菚 · 月夜温室 v2',
-    owner: '菟菚',
+    label: '月夜温室',
+    owner: '通用',
     glyph: '🌙',
     description: '深墨紫底板 + 藤蔓紫罗兰，夜间默认。',
     light: { brandSolid: '#775c91', canvas: '#f7f3fb', textOnBrand: '#ffffff' },
@@ -64,8 +64,8 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
   },
   {
     id: 'classic-daylit',
-    label: '菟菚 · 晨光温室 v2',
-    owner: '菟菚',
+    label: '晨光温室',
+    owner: '通用',
     glyph: '🌿',
     description: '暖白纸张 + 草本绿，日间默认。',
     light: { brandSolid: '#526b3f', canvas: '#f8f3e7', textOnBrand: '#ffffff' },

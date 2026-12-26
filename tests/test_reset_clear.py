@@ -33,7 +33,10 @@ def test_media_sweep_keeps_still_referenced_files() -> int:
     from backend.core import reset as reset_mod
     from backend.core.config import config
     from backend.core.userdb import db
+    from backend.session import store
 
+    # 模拟已启动的应用。引用扫描要求会话库与用户库都能读取。
+    store.init()
     imgs = config.data_dir / "imgs"
     for name in ("a.png", "b.png", "c.png"):
         _write(imgs / name)

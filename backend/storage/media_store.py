@@ -32,15 +32,26 @@ def _index_path(root: Path) -> Path:
     return root / _INDEX_NAME
 
 
-def _load_index(root: Path) -> dict[str, dict[str, Any]]:
+def _load_index(root: Path, *, strict: bool = False) -> dict[str, dict[str, Any]]:
     with _INDEX_LOCK:
         path = _index_path(root)
-        if not path.is_file():
-            return {}
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            if strict and (root / "assets").is_dir() and any((root / "assets").glob("*.tzenc")):
+                raise OSError("媒体索引缺失")
             return {}
+        except (OSError, ValueError):
+            if strict:
+                raise
+            return {}
+        if strict and not isinstance(raw, dict):
+            raise ValueError("媒体索引损坏")
+        if strict:
+            for entry in raw.values():
+                name = entry.get("container") if isinstance(entry, dict) else None
+                if not isinstance(name, str) or Path(name).name != name or not name.endswith(".tzenc"):
+                    raise ValueError("媒体容器名称无效")
         return raw if isinstance(raw, dict) else {}
 
 
@@ -165,50 +176,77 @@ def read_media(rel_path: str | Path, *, data_dir: Path) -> bytes | None:
     return plain.read_bytes() if plain.is_file() else None
 
 
-def list_media_names(subdir: str, *, data_dir: Path) -> set[str]:
+def list_media_names(subdir: str, *, data_dir: Path, strict: bool = False) -> set[str]:
     """列出 ``subdir`` 下全部媒体文件名（明文文件 + asset-index 索引条目）。"""
     root = Path(data_dir)
     clean = _norm_rel(subdir).rstrip("/")
     names: set[str] = set()
     plain_dir = root / clean
+    if strict and plain_dir.resolve() != root.resolve() / clean:
+        raise OSError("媒体目录已重定向")
     if plain_dir.is_dir():
         try:
             names.update(p.name for p in plain_dir.iterdir() if p.is_file())
         except OSError:
-            pass
+            if strict:
+                raise
     prefix = f"{clean}/"
-    for rel in _load_index(root):
+    for rel in _load_index(root, strict=strict):
         if rel.startswith(prefix):
             tail = rel[len(prefix):]
             if tail and "/" not in tail:
+                if strict and (Path(tail).name != tail or tail in (".", "..") or "\\" in tail):
+                    raise ValueError("媒体索引路径无效")
                 names.add(tail)
     return names
 
 
-def delete_media(rel_path: str | Path, *, data_dir: Path) -> bool:
+def _media_version(root: Path, rel: str, index: dict) -> str:
+    # 加密资产每次保存都分配新容器，即使逻辑文件名相同。明文和容器可同时存在。
+    try:
+        stat = (root / rel).lstat()
+        plain = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    except FileNotFoundError:
+        plain = None
+    identity = (rel, plain, index.get(rel, {}).get("container"))
+    return hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
+
+
+def media_versions(subdir: str, names: set[str], *, data_dir: Path) -> dict[str, str]:
+    """一次读取索引，为当前清理候选生成不包含原始文件名的版本指纹。"""
+    if not names:
+        return {}
+    root = Path(data_dir)
+    with _INDEX_LOCK:
+        index = _load_index(root, strict=True)
+        return {name: _media_version(root, _norm_rel(f"{subdir}/{name}"), index) for name in names}
+
+
+def delete_media(rel_path: str | Path, *, data_dir: Path, expected_version: str | None = None) -> bool:
     """删除明文文件及/或加密媒体索引与容器，返回是否有任一项被删除。"""
     root = Path(data_dir)
     rel = _norm_rel(rel_path)
     removed = False
 
-    plain = root / rel
-    if plain.is_file():
-        plain.unlink()
-        removed = True
-
-    container_name: str | None = None
     with _INDEX_LOCK:
-        index = _load_index(root)
-        entry = index.pop(rel, None)
-        if isinstance(entry, dict):
+        index = _load_index(root, strict=True)
+        if expected_version is not None and expected_version != _media_version(root, rel, index):
+            raise OSError("待清理的媒体已被替换")
+        plain = root / rel
+        if plain.is_file():
+            plain.unlink()
             removed = True
-            cname = entry.get("container")
-            if isinstance(cname, str) and cname:
-                container_name = cname
-            _save_index(root, index)
 
-    if container_name:
-        container_path = root / "assets" / container_name
-        if container_path.is_file():
-            container_path.unlink(missing_ok=True)
+        entry = index.pop(rel, None)
+        if entry is not None:
+            name = entry["container"]
+            # 容器被占用时仍保留索引，使下次清理能找到同一个文件。
+            shared = any(isinstance(v, dict) and v.get("container") == name for v in index.values())
+            if not shared:
+                assets = root / "assets"
+                if assets.resolve() != root.resolve() / "assets":
+                    raise OSError("媒体容器目录已重定向")
+                (assets / name).unlink(missing_ok=True)
+            _save_index(root, index)
+            removed = True
     return removed

@@ -235,11 +235,11 @@ def active_user_id(base: str = DEFAULT_USER_ID) -> str:
     return scoped_user_id(base, active_id())
 
 
-def session_storage_id(public_id: str) -> str:
-    """Map the public single-session id to the active persona's private row id."""
+def session_storage_id(public_id: str, *, profile_id: str | None = None) -> str:
+    """Resolve a public session against the supplied persona or the active one."""
     if public_id != "current":
         return public_id
-    pid = active_id()
+    pid = profile_id or active_id()
     return public_id if pid == DEFAULT_PERSONA_ID else f"current::persona::{pid}"
 
 

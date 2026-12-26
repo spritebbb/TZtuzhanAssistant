@@ -303,9 +303,10 @@ class PresenceResponse(ApiBase):
 
 
 class FactItem(ApiBase):
-    """一条事实记忆（memory_repo.list_facts 的 SELECT 列，逐列对齐）。"""
+    """一条事实记忆及其编辑版本。"""
 
     id: int
+    version: str
     content: str = ""
     ts: Any = None
     source_type: str | None = None

@@ -31,12 +31,13 @@ import asyncio
 import shutil
 import sqlite3
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from . import user_preferences
 from .config import config
 from .hooks import fire_reset_quiesce
 from .log import logger
+from .memory import vector_store
+from .reset_files import PendingFiles
 from ..foundation.events import UserResetRequested, event_bus
 from ..foundation.reset_registry import SCOPE_PER_USER, reset_registry
 from ..storage import media_store
@@ -180,24 +181,9 @@ async def _quiesce_user_writers() -> None:
 
 # ---- 媒体文件清扫：只删「本次被删行引用、删除后无人引用」的图片 ----
 
-def _media_dir() -> Path:
-    return config.data_dir / "imgs"
-
-
 def _media_candidates() -> set[str]:
     """imgs 目录（含加密资产索引）里现存的文件名集合（候选，只有落在其中的才可能被删）。"""
-    names: set[str] = set()
-    directory = _media_dir()
-    if directory.is_dir():
-        try:
-            names.update(p.name for p in directory.iterdir() if p.is_file())
-        except OSError:
-            pass
-    try:
-        names.update(media_store.list_media_names("imgs", data_dir=config.data_dir))
-    except OSError:
-        pass
-    return names
+    return media_store.list_media_names("imgs", data_dir=config.data_dir, strict=True)
 
 
 def _names_in(value: str, candidates: set[str]) -> set[str]:
@@ -208,8 +194,16 @@ def _names_in(value: str, candidates: set[str]) -> set[str]:
         return set()
     import re as _re
 
-    tokens = set(_re.split(r"[\/:;\"'\[\](){}<>|,\s]+", value))
+    tokens = set(_re.split(r"[\\/:;\"'\[\](){}<>|,\s]+", value))
     return {name for name in candidates if name in tokens}
+
+
+def _open_media_db(name: str):
+    # sqlite.connect 会为缺失路径创建空库，不能把空库当作「已确认无引用」。
+    path = config.data_dir / name
+    if not path.is_file():
+        raise OSError(f"{name} 缺失，无法核对图片引用")
+    return _connect_reset(path, timeout=10.0)
 
 
 def _collect_user_media(
@@ -224,14 +218,7 @@ def _collect_user_media(
         return set()
     names: set[str] = set()
     for db_name in ("bot.db", "sessions.db"):
-        path = config.data_dir / db_name
-        if not path.exists():
-            continue
-        try:
-            conn = _connect_reset(path, timeout=10.0)
-        except (*OPERATIONAL_ERRORS, sqlite3.Error):
-            logger.warning("[重置] {} 打开失败，图片引用记录不完整", db_name)
-            continue
+        conn = _open_media_db(db_name)
         try:
             if db_name == "bot.db":
                 queries = (
@@ -245,12 +232,7 @@ def _collect_user_media(
                         ("SELECT messages_json FROM archives WHERE persona_id=?", (persona_id,))
                     )
             for sql, params in queries:
-                try:
-                    rows = conn.execute(sql, params).fetchall()
-                except (*OPERATIONAL_ERRORS, sqlite3.Error):
-                    # 表不存在/列不匹配时跳过：图片引用不是重置的强依赖
-                    continue
-                for row in rows:
+                for row in conn.execute(sql, params):
                     for value in row:
                         if isinstance(value, str) and value:
                             names |= _names_in(value, candidates)
@@ -268,23 +250,20 @@ def _referenced_media_names(candidates: set[str], conns: list) -> set[str]:
     for conn in conns:
         if not pending:
             break
-        try:
-            tables = [
-                row[0] for row in conn.execute(
-                    "SELECT name FROM sqlite_master"
-                    " WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-                )
-            ]
-        except (*OPERATIONAL_ERRORS, sqlite3.Error):
-            continue
+        tables = [
+            row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master"
+                " WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+        ]
+        if "messages" not in tables:
+            raise sqlite3.DatabaseError("图片引用库不完整")
         for table in tables:
             if not pending:
                 break
-            try:
-                rows = conn.execute(f"SELECT * FROM {table}").fetchall()
-            except (*OPERATIONAL_ERRORS, sqlite3.Error):
-                continue
-            for row in rows:
+            # 任一表不可读时向上报告，禁止用残缺结果继续物理删除。
+            quoted = '"' + table.replace('"', '""') + '"'
+            for row in conn.execute(f"SELECT * FROM {quoted}"):
                 for value in row:
                     if not isinstance(value, str) or not value:
                         continue
@@ -299,22 +278,24 @@ def _referenced_media_names(candidates: set[str], conns: list) -> set[str]:
     return found
 
 
-def _sweep_media(names: set[str]) -> int:
+def _sweep_media(names: set[str], versions: dict[str, str] | None = None) -> int:
     """删除给定的图片文件（含加密资产容器），返回实际删除数。"""
     if not names:
         return 0
-    directory = _media_dir()
     removed = 0
     for name in sorted(names):
-        try:
-            if media_store.delete_media(f"imgs/{name}", data_dir=config.data_dir):
-                removed += 1
-        except OSError:
-            logger.warning("[重置] 图片删除失败：{}", directory / name)
+        expected = versions[name] if versions is not None else None
+        if not media_store.delete_media(
+            f"imgs/{name}", data_dir=config.data_dir, expected_version=expected
+        ):
+            raise OSError("未能确认图片删除")
+        removed += 1
+    if names & _media_candidates():
+        raise OSError("图片清理后仍有残留")
     return removed
 
 
-def _sweep_user_media(user_names: set[str]) -> int:
+def _sweep_user_media(user_names: set[str], versions: dict[str, str] | None = None) -> int:
     """删除用户图片里「已无人引用」的部分（其余行的引用一律保留）。
 
     在工作线程里执行，因此另开连接而不是复用网关连接（后者由事件循环持有）。
@@ -324,15 +305,7 @@ def _sweep_user_media(user_names: set[str]) -> int:
     conns: list = []
     try:
         for name in ("bot.db", "sessions.db"):
-            path = config.data_dir / name
-            if not path.exists():
-                continue
-            try:
-                conns.append(_connect_reset(path, timeout=10.0))
-            except (*OPERATIONAL_ERRORS, sqlite3.Error):
-                logger.warning("[重置] {} 打开失败，图片引用只按其余库判定", name)
-        if not conns:
-            return 0
+            conns.append(_open_media_db(name))
         still_referenced = _referenced_media_names(user_names, conns)
     finally:
         for conn in conns:
@@ -340,41 +313,27 @@ def _sweep_user_media(user_names: set[str]) -> int:
                 conn.close()
             except (*OPERATIONAL_ERRORS, sqlite3.Error):
                 pass
-    return _sweep_media(user_names - still_referenced)
+    return _sweep_media(user_names - still_referenced, versions)
 
 
-def _clear_tts_cache() -> int:
-    """清空语音缓存目录（可再生成），返回删除文件数。"""
-    directory = config.data_dir / "tts_cache"
+def _clear_directory(name: str, *, recursive: bool = False) -> int:
+    """仅清理指定的本机目录。目录被重定向、被占用或有残留都不能报成功。"""
+    directory = config.data_dir / name
+    if directory.resolve() != config.data_dir.resolve() / name:
+        raise OSError("清理目录被重定向")
     if not directory.is_dir():
+        if directory.exists():
+            raise OSError("清理目标不是目录")
         return 0
-    removed = 0
-    for path in directory.iterdir():
-        try:
-            if path.is_file():
-                path.unlink()
-                removed += 1
-        except OSError:
-            logger.warning("[重置] 语音缓存删除失败：{}", path)
-    return removed
-
-
-def _delete_backups() -> int:
-    """删除本机全部备份目录（整机级，不按人格拆分），返回删除条目数。"""
-    root = config.data_dir / "backups"
-    if not root.is_dir():
-        return 0
-    removed = 0
-    for entry in root.iterdir():
-        try:
-            if entry.is_dir():
-                shutil.rmtree(entry)
-            else:
-                entry.unlink()
-            removed += 1
-        except OSError:
-            logger.warning("[重置] 备份删除失败：{}", entry)
-    return removed
+    entries = list(directory.iterdir())
+    for entry in entries:
+        if recursive and entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    if any(directory.iterdir()):
+        raise OSError("目录清理后仍有残留")
+    return len(entries)
 
 
 def _purge_legacy_mem0_dir() -> int:
@@ -385,7 +344,9 @@ def _purge_legacy_mem0_dir() -> int:
     vector_store 管理范围，留着等于把旧的「管理记忆」原文留在磁盘上。
     目录不存在（新安装）返回 0；删不干净（文件被占用）抛错交给调用方记 failure。
     """
-    legacy = Path(config.data_dir) / "chroma_mem0"
+    legacy = config.data_dir / "chroma_mem0"
+    if legacy.resolve() != config.data_dir.resolve() / "chroma_mem0":
+        raise OSError("旧版向量目录已重定向")
     if not legacy.is_dir():
         return 0
     files = sum(1 for p in legacy.rglob("*") if p.is_file())
@@ -399,22 +360,43 @@ def _compact() -> str:
     """checkpoint + VACUUM：DELETE 只回收逻辑页，物理残留要靠重写库文件清掉。"""
     parts: list[str] = []
     for path in (config.data_dir / "bot.db", config.data_dir / "sessions.db"):
-        if not path.exists():
+        if not path.is_file():
+            parts.append(f"{path.name}=missing")
             continue
         try:
             conn = _connect_reset(path, timeout=30)
             try:
                 conn.execute("PRAGMA busy_timeout=30000")
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                conn.execute("VACUUM")
+                for statement in ("PRAGMA wal_checkpoint(TRUNCATE)", "VACUUM",
+                                  "PRAGMA wal_checkpoint(TRUNCATE)"):
+                    result = conn.execute(statement).fetchone()
+                    if result and result[0]:
+                        raise sqlite3.OperationalError("WAL 正在使用")
             finally:
                 conn.close()
             parts.append(f"{path.name}=ok")
         except (*OPERATIONAL_ERRORS, sqlite3.Error) as exc:
-            # 物理回收是尽力而为：失败不改判「用户数据是否已清空」。
             logger.warning("[重置] {} 物理回收失败：{}", path.name, exc)
             parts.append(f"{path.name}=failed")
     return ",".join(parts)
+
+
+def _remove_originals(plan: PendingFiles) -> int:
+    with db_gateway.read() as conn:
+        return plan.remove_originals(conn)
+
+
+async def _cleanup_step(stats: dict, key: str, label: str, fn, *args, **kwargs) -> None:
+    """保留原有计数字段，另给出步骤状态，出错时仍尝试其余独立项。"""
+    try:
+        count = await asyncio.to_thread(fn, *args, **kwargs)
+    except Exception as exc:
+        stats["cleanup"][key] = "failed"
+        stats["failures"].append(f"{label}清理未完成")
+        logger.warning("[重置] {}清理未完成：{}", label, type(exc).__name__)
+    else:
+        stats[key] = count
+        stats["cleanup"][key] = "cleared" if count else "empty"
 
 
 async def reset_everything(*, deep: bool = False) -> dict:
@@ -424,12 +406,19 @@ async def reset_everything(*, deep: bool = False) -> dict:
     """
     global _resetting, _reset_epoch
 
-    from .persona_profiles import active_id, active_user_id, session_storage_id
+    from .persona_profiles import active_id, scoped_user_id, session_storage_id
 
-    uid = active_user_id()
-    active_persona = active_id()
-    session_id = session_storage_id("current")
+    # 锁也供 user_write_guard 使用。排队期间若发生切换或另一轮重置，
+    # 旧确认已失效，不能对刚切换到的人格或新写入的数据再执行一次。
+    if _resetting:
+        raise ResetSuperseded("重置正在进行，请等待完成")
+    requested_persona, epoch = active_id(), _reset_epoch
     async with _reset_lock:
+        active_persona = active_id()
+        if active_persona != requested_persona or epoch != _reset_epoch:
+            raise ResetSuperseded("人格或重置状态已变化，请重新确认")
+        uid = scoped_user_id(profile_id=active_persona)
+        session_id = session_storage_id("current", profile_id=active_persona)
         _resetting = True
         _reset_epoch += 1
         stats: dict = {
@@ -437,6 +426,11 @@ async def reset_everything(*, deep: bool = False) -> dict:
             "deep": deep,
             "userdb_tables": 0,
             "vector": 0,
+            "documents": 0,
+            "cleanup": {
+                "backups": "pending" if deep else "retained",
+                "tts_cache": "pending" if deep else "retained",
+            },
             "mem0": 0,
             "media": 0,
             "archives": 0,
@@ -451,28 +445,34 @@ async def reset_everything(*, deep: bool = False) -> dict:
             try:
                 await _quiesce_user_writers()
             except Exception as exc:
-                stats["failures"].append(f"后台任务未安全停止：{exc}")
+                stats["failures"].append("后台任务未安全停止，已中止重置")
                 logger.warning("[重置] 后台任务未安全停止：{}", exc)
                 return stats
 
             # 图片清扫要在删除前记录引用：删完再扫就分不清哪些文件是本用户的。
-            media_candidates = await asyncio.to_thread(_media_candidates)
-            user_media = await asyncio.to_thread(
-                _collect_user_media, uid, session_id, active_persona, deep, media_candidates
-            )
+            try:
+                media_candidates = await asyncio.to_thread(_media_candidates)
+                user_media = await asyncio.to_thread(
+                    _collect_user_media, uid, session_id, active_persona, deep, media_candidates
+                )
+            except Exception as exc:
+                logger.warning("[重置] 图片引用预检失败：{}", type(exc).__name__)
+                stats["cleanup"]["media"] = "unverified"
+                stats["failures"].append("无法核对图片引用，已中止重置")
+                return stats
 
             # userdb 全部业务表用单事务清理，避免中途失败留下半张库。
             try:
-                # 知识库原文在数据库外；先按当前人格删除文件和 kb 向量。
-                from .knowledge import clear_user_documents
-
-                await asyncio.to_thread(clear_user_documents, uid)
                 per_user, global_tables = _reset_table_plan()
                 # 走网关事务（不再裸连接）：写锁、迁移闸门、加密态都在网关里，
                 # 最外层退出自动提交、异常自动回滚。
                 with db_gateway.transaction() as conn:
+                    # 文档行/分块走注册表，kb 向量走统一分区清理。先留可重试的
+                    # 原件指纹，事务失败时不能已经删除磁盘原件。
+                    plan = PendingFiles.collect(conn, uid, user_media, media_candidates)
                     for table in per_user:
                         conn.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
+                    plan.record(conn, uid)
                     if deep:
                         for table in global_tables:
                             conn.execute(f"DELETE FROM {table}")
@@ -490,17 +490,29 @@ async def reset_everything(*, deep: bool = False) -> dict:
                 stats["userdb_tables"] = len(per_user)
                 logger.info("[重置] userdb 业务表已清空（{} 张）", len(per_user))
             except Exception as exc:
-                stats["failures"].append(f"userdb 清空失败：{exc}")
-                logger.warning("[重置] userdb 清空失败：{}", exc)
+                stats["failures"].append("用户库清理失败，已停止后续删除")
+                logger.warning("[重置] userdb 清空失败：{}", type(exc).__name__)
+                return stats
+
+            await _cleanup_step(stats, "documents", "知识原件", _remove_originals, plan)
+            stats["documents_retained"] = plan.retained
+            if plan.retained and stats["cleanup"]["documents"] == "empty":
+                stats["cleanup"]["documents"] = "retained"
 
             try:
-                from .memory import vector_store as _vec
-
-                stats["vector"] = await asyncio.to_thread(_vec.clear_user, uid)
-                logger.info("[重置] 向量库已清空：{}", stats["vector"])
+                stats["vector"] = await asyncio.to_thread(vector_store.clear_user, uid)
+                stats["cleanup"]["vector"] = "cleared" if stats["vector"] else "empty"
+            except vector_store.VectorCleanupError as exc:
+                stats["vector"] = exc.removed
+                stats["vector_failures"] = exc.failures
+                stats["cleanup"]["vector"] = (
+                    "failed" if "failed" in exc.failures.values() else "unverified"
+                )
+                stats["failures"].append("向量库清理未完成")
             except Exception as exc:
-                stats["failures"].append(f"向量库清空失败：{exc}")
-                logger.warning("[重置] 向量库清空失败：{}", exc)
+                stats["cleanup"]["vector"] = "unverified"
+                stats["failures"].append("向量库清理未核验")
+                logger.warning("[重置] 向量库清空失败：{}", type(exc).__name__)
 
             # Mem0 通道已删除（Slice 0.3），这里只清历史安装留下的独立向量库目录：
             # 它不归 vector_store 管，漏掉就会把旧的「管理记忆」原文留在磁盘上。
@@ -510,16 +522,16 @@ async def reset_everything(*, deep: bool = False) -> dict:
                 if stats["mem0"]:
                     logger.info("[重置] 遗留 Mem0 向量库目录已删除：{} 个文件", stats["mem0"])
             except Exception as exc:
-                stats["failures"].append(f"遗留 Mem0 向量库目录清理失败：{exc}")
+                stats["failures"].append("旧版向量库目录清理失败")
                 logger.warning("[重置] 遗留 Mem0 向量库目录清理失败：{}", exc)
 
             try:
                 from ..session import store as _store
 
-                stats["session_msgs"] = await _store.clear_current()
+                stats["session_msgs"] = await _store.clear_current(persona_id=active_persona)
                 logger.info("[重置] 当前会话已清空：{} 条", stats["session_msgs"])
             except Exception as exc:
-                stats["failures"].append(f"当前会话清空失败：{exc}")
+                stats["failures"].append("当前会话清空失败")
                 logger.warning("[重置] 当前会话清空失败：{}", exc)
 
             try:
@@ -527,7 +539,7 @@ async def reset_everything(*, deep: bool = False) -> dict:
 
                 stats["agent_tasks"] = agent_session.clear_user_tasks(uid)
             except Exception as exc:
-                stats["failures"].append(f"Agent 任务清空失败：{exc}")
+                stats["failures"].append("Agent 任务清空失败")
                 logger.warning("[重置] Agent 任务清空失败：{}", exc)
 
             if deep:
@@ -537,29 +549,32 @@ async def reset_everything(*, deep: bool = False) -> dict:
                     stats["archives"] = await _store.delete_archives(active_persona)
                     logger.info("[重置] 归档已清空：{} 份", stats["archives"])
                 except Exception as exc:
-                    stats["failures"].append(f"归档清空失败：{exc}")
+                    stats["failures"].append("归档清空失败")
                     logger.warning("[重置] 归档清空失败：{}", exc)
 
-                try:
-                    stats["tts_cache"] = await asyncio.to_thread(_clear_tts_cache)
-                    stats["backups"] = await asyncio.to_thread(_delete_backups)
-                    logger.info(
-                        "[重置] 深度清除：语音缓存 {} 个、备份 {} 项",
-                        stats["tts_cache"], stats["backups"],
-                    )
-                except Exception as exc:
-                    stats["failures"].append(f"缓存/备份清除失败：{exc}")
-                    logger.warning("[重置] 缓存/备份清除失败：{}", exc)
+                await _cleanup_step(stats, "tts_cache", "语音缓存", _clear_directory, "tts_cache")
+                await _cleanup_step(stats, "backups", "备份", _clear_directory, "backups", recursive=True)
 
             # 图片：只删「本次删掉的行引用过、且现在无人引用」的文件
-            try:
-                stats["media"] = await asyncio.to_thread(_sweep_user_media, user_media)
-            except Exception as exc:
-                stats["failures"].append(f"图片清扫失败：{exc}")
-                logger.warning("[重置] 图片清扫失败：{}", exc)
+            await _cleanup_step(stats, "media", "图片", _sweep_user_media, set(plan.media), plan.media)
+            if stats["cleanup"]["media"] != "failed":
+                stats["media_retained"] = len(plan.media) - stats["media"]
+                if stats["media_retained"] and not stats["media"]:
+                    stats["cleanup"]["media"] = "retained"
+            if all(stats["cleanup"][k] != "failed" for k in ("documents", "media")):
+                try:
+                    with db_gateway.transaction() as conn:
+                        plan.finish(conn, uid)
+                except Exception:
+                    stats["failures"].append("文件清理记录未核销")
 
             # 物理回收放最后：把 DELETE 留下的空闲页与 WAL 一起清掉
-            stats["compact"] = await asyncio.to_thread(_compact)
+            try:
+                stats["compact"] = await asyncio.to_thread(_compact)
+            except Exception:
+                stats["compact"] = "unverified"
+            if stats["compact"] != "bot.db=ok,sessions.db=ok":
+                stats["failures"].append("数据库空间回收未完成")
 
             try:
                 event_bus.publish(UserResetRequested(user_id=uid, scope="all" if deep else "user"))
