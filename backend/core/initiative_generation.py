@@ -11,12 +11,17 @@
 与 `patch("backend.core.initiative.xxx")` 在原代码里能生效。搬迁后若直接调本模块的
 同名符号，这些补丁会静默失效。因此一律写成 `ini.xxx`，读取门面**当前**属性。
 
-`db` / `config` / `logger` / `time` / `datetime` / `random` / `Path` / `asyncio`
-仍直接引用：它们要么是单例对象、要么是 stdlib 模块对象，测试打的是**对象自身的属性**
-（`patch.object(db, "get_user")`、`patch.object(initiative.config, ...)`）或**共享
-模块对象的属性**（`patch("backend.core.initiative.asyncio.to_thread")` 改的是 asyncio
-模块对象本身，本模块 `import asyncio` 拿到同一对象），换模块不影响补丁生效。
-⚠️ 但绝不可写成 `from asyncio import to_thread`——那会在导入时留下旧引用。
+`db` / `config` 也一律经门面（`ini.db` / `ini.config`）。原文这两个名字同样是**模块全局
+查找**，走门面才能保住「整体替换门面绑定」的原语义；只调 `patch.object(db, "get_user")`
+这种改共享实例属性的做法，本地 import 同一对象也能命中，但那就把两种补丁语义混在一起了。
+代价：门面必须保留 `config` / `db` 的 import 当兼容接口（门面自己也在用，见门面注释）。
+
+`logger` / `time` / `datetime` / `random` / `Path` / `asyncio` 仍直接引用：它们是单例日志对象
+或 stdlib 模块对象，测试打的是**共享模块对象的属性**（`patch("backend.core.initiative.asyncio
+.to_thread")` 改的是 asyncio 模块对象本身，本模块 `import asyncio` 拿到同一对象），换模块不影响
+补丁生效。⚠️ 绝不可写成 `from asyncio import to_thread`——那会在导入时留下旧引用。
+⚠️ 但整体替换门面绑定（`patch.object(initiative, "asyncio"/"time")`）不会传到本模块——
+当前没有这种补丁，属于本刀明确接受的边界（GPT 审查已记录）。
 
 `_facade()` 只在函数调用时执行，模块加载期不触发，避免循环导入。
 
@@ -60,9 +65,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .config import config
 from .log import logger
-from .userdb import db
 
 if TYPE_CHECKING:  # 仅类型注解用：from __future__ import annotations 使注解不求值，
     # 因此本模块**加载期不依赖 initiative_delivery**，不给「门面↔实现」新增模块级依赖边。
@@ -79,7 +82,7 @@ def _facade():
 def _build_proactive_prompt(user_id: str, *, has_image: bool = False) -> list[dict] | None:
     """拼主动消息的 prompt（含状态帧），失败返回 None。"""
     ini = _facade()
-    user = db.get_user(user_id)
+    user = ini.db.get_user(user_id)
     if not user:
         return None
     affection_val = user["affection"] or 0
@@ -128,7 +131,7 @@ def _build_proactive_prompt(user_id: str, *, has_image: bool = False) -> list[di
         "正文只要自然提一句让对方看看，别说提示词、模型、路径或生成过程，也别逐项描述图片。"
         if has_image else ""
     )
-    avoid_facts = db.facts_not_for_proactive(user_id)
+    avoid_facts = ini.db.facts_not_for_proactive(user_id)
     avoid_hint = (
         "\n\n用户明确要求这些记忆不要由你主动提起：\n"
         + "\n".join(f"- {fact}" for fact in avoid_facts[:20])
@@ -217,8 +220,10 @@ async def generate_proactive_message(user_id: str) -> str | None:
 
 async def _generate_proactive_image(user_id: str) -> str | None:
     """按关系与状态低频生成自拍/涂鸦，返回前端可访问的 /api/images URL。"""
-    ini = _facade()
     try:
+        # 取门面放在 try 内：原文整个函数主体都受这个 except 保护，
+        # 放到 try 外等于新增一个异常出口（GPT 审查意见）。
+        ini = _facade()
         from . import imagegen
         from .proactive_media import decide_proactive_image, proactive_image_prompt
 
@@ -230,10 +235,10 @@ async def _generate_proactive_image(user_id: str) -> str | None:
             emotion=state.emotion,
             energy=state.energy,
             gap_hours=gap_hours,
-            enabled=config.proactive_image_enabled,
+            enabled=ini.config.proactive_image_enabled,
             image_service_enabled=imagegen.enabled(),
-            chance_percent=config.proactive_image_chance_percent,
-            min_mood=config.proactive_image_min_mood,
+            chance_percent=ini.config.proactive_image_chance_percent,
+            min_mood=ini.config.proactive_image_min_mood,
             roll=random.randrange(100),
         )
         if not decision.create:

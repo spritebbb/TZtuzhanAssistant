@@ -22,16 +22,15 @@ from collections.abc import Awaitable, Callable
 from typing import TypedDict
 
 from . import initiative_delivery as _delivery
+# ⚠️ config / db 迁后门面已无生成层直接使用，但实现经 ini.config / ini.db 读取它们——
+# 这是兼容接口（保住 patch.object(initiative, "config"/"db") 与整体替换绑定的语义），
+# 按「门面未直接使用」删掉会让 prompt 路径抛 AttributeError、图片路径被 except 吞掉静默退化。
 from .config import config
 from .log import logger
 from .llm import chat
 from .persona import build_system_prompt
-# load_state 迁走后门面已无直接调用，但实现经 ini.load_state 读它——
-# 这是 patch.object(initiative, "load_state") 的补丁面，删掉会让补丁静默失效。
 from .state import load_state, stage_of
 from .userdb import db, kv_del, kv_get, kv_set
-# 生成层实现自身也 import 了 config/log/userdb，放在这些 import 之后，尽量不打乱加载顺序
-from . import initiative_generation as _generation
 
 # ---- 阈值（可调）----
 _MIN_STAGE = "熟悉"        # 最低关系阶段（初识不主动）
@@ -43,9 +42,9 @@ _STAGE_ORDER = {"初识": 0, "熟悉": 1, "亲密": 2, "恋人": 3}
 
 # F01：_build_proactive_prompt（线程内同步）选中的变体 id，供 generate_proactive_message
 # 在生成成功后登记 7 天冷却。进程内字典，键 user_id；重启即失效（冷却表在库里）。
-# ⚠️ 刀 2 后所有权仍在本门面：实现经 ini._PROACTIVE_VARIANT_KEY 原地读写。
-# 若在 initiative_generation 里另建一份，测试的 ini._PROACTIVE_VARIANT_KEY.clear()
-# 只会清空门面这份，而实现读写的是另一份，变体冷却契约会静默失效。
+# ⚠️ 刀 2 后所有权仍在本门面：实现经 ini._PROACTIVE_VARIANT_KEY 现取现写。
+# 若在 initiative_generation 里另建一份或导入期缓存引用，测试的 .clear() 与整体重新绑定
+# 都会与实现脱节，变体冷却契约静默失效。
 _PROACTIVE_VARIANT_KEY: dict[str, str] = {}
 
 # 38项#31 软勿扰：桌面感知探测到「IDE + 输入密集」时不硬静默，只把本轮次级源
@@ -163,10 +162,15 @@ def _eligible_users() -> list[dict]:
 
 
 # ---- 通用生成层（已迁到 initiative_generation，刀 2）----
-# 用**直接别名**而不是包装函数：本层签名互不相同（_build_proactive_prompt 带仅关键字
-# 参数 has_image），多一层包装就重新打开「实现按 N 参调、门面按 M 参接」的失配面，
-# 而刀 1 正是栽在这个坑里（实现按 3 参调 _notify_subscribers、门面包装是 2 参）。
-# 实现内部一律经 ini.xxx 调用本层函数，因此别名同样让 patch.object(initiative, "x") 生效。
+# 导入放在**原五函数所在位置**并紧接着接别名：门面此时已完成 config/log/llm/persona/state/userdb
+# 与 _PROACTIVE_VARIANT_KEY、_message、_last_chat_ts 的定义，实现运行时经 _facade() 读到的都是
+# 已就绪的名字（GPT 审查建议的落点，比塞进文件头更不容易踩循环导入）。
+from . import initiative_generation as _generation
+
+# 用**直接别名**而不是包装函数：本层签名互不相同（_build_proactive_prompt 带仅关键字参数
+# has_image），多一层包装就重新打开「实现按 N 参调、门面按 M 参接」的失配面，而刀 1 正是栽在
+# 这个坑里（实现按 3 参调 _notify_subscribers、门面包装是 2 参）。实现内部一律经 ini.xxx 调用
+# 本层函数，因此别名同样让 patch.object(initiative, "x") 生效。
 _build_proactive_prompt = _generation._build_proactive_prompt
 _mark_proactive_variant_used = _generation._mark_proactive_variant_used
 generate_proactive_message = _generation.generate_proactive_message

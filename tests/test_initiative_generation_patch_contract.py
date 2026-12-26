@@ -3,8 +3,8 @@
 
 背景：生成层从 initiative.py 迁到 initiative_generation.py 之后，实现内部原先
 是模块全局查找的名字（`chat` / `build_system_prompt` / `load_state` /
-`_last_chat_ts` / `_stage` / `_message` / `_PROACTIVE_VARIANT_KEY`，以及本层三个
-互相调用的函数）必须改成经门面读取，否则 `patch.object(initiative, "xxx", ...)`
+`_last_chat_ts` / `stage_of` / `db` / `config` / `_message` / `_PROACTIVE_VARIANT_KEY`，
+以及本层三个互相调用的函数）必须改成经门面读取，否则 `patch.object(initiative, "xxx", ...)`
 与 `patch("backend.core.initiative.xxx")` 会静默失效。
 
 为什么必须单独写一份：`test_initiative_generation_contract.py`（刀 0）只用
@@ -206,7 +206,23 @@ async def test_image_state_and_last_chat_followed():
           kw.get("chance_percent") == ini.config.proactive_image_chance_percent
           and kw.get("min_mood") == ini.config.proactive_image_min_mood,
           str({k: kw.get(k) for k in ("chance_percent", "min_mood")}))
-    check("roll 是 0..99 的整数", isinstance(kw.get("roll"), int) and 0 <= kw["roll"] < 100, str(kw.get("roll")))
+    roll_calls = []
+
+    def fake_randrange(n):
+        roll_calls.append(n)
+        return 42
+
+    with Ctx([
+        patch.object(ini, "load_state", new=lambda uid: type("S", (), {"stage": "s", "emotion": "e", "energy": 1})()),
+        patch.object(ini, "_last_chat_ts", new=lambda uid: None),
+        patch("backend.core.imagegen.enabled", new=lambda: True),
+        patch("backend.core.proactive_media.decide_proactive_image", new=fake_decide),
+        patch("random.randrange", new=fake_randrange),
+    ]):
+        await ini._generate_proactive_image("gp-u1")
+    check("roll 来自 random.randrange(100) 的返回值",
+          roll_calls == [100] and (seen.get("decide") or {}).get("roll") == 42,
+          f"{roll_calls}/{(seen.get('decide') or {}).get('roll')}")
     check("决策不建图时返回 None", r is None, str(r))
 
 
@@ -248,16 +264,23 @@ async def test_content_message_followed():
     """
     sentinel = {"text": "PATCHED-BY-FACADE", "image": "/api/images/x.png"}
     marks = []
+    got_args = {}
+
+    def fake_message(text, image=None):
+        got_args["args"] = (text, image)
+        return dict(sentinel)
 
     with Ctx([
         patch.object(ini, "_generate_proactive_image", new=_async_none),
         patch.object(ini, "_build_proactive_prompt", new=lambda uid, **k: [{"role": "user", "content": "u"}]),
         patch.object(ini, "chat", new=_async_text("正文")),
         patch.object(ini, "_mark_proactive_variant_used", new=lambda u: marks.append(u)),
-        patch.object(ini, "_message", new=lambda t, i=None: dict(sentinel)),
+        patch.object(ini, "_message", new=fake_message),
     ]):
         msg = await ini.generate_proactive_content("gp-u1")
     check("content 返回经门面 _message 构造", msg == sentinel, str(msg))
+    check("_message 收到 (正文, None)：替身不是空壳",
+          got_args.get("args") == ("正文", None), str(got_args.get("args")))
     check("content 成功路径经门面 _mark 记一次", marks == ["gp-u1"], str(marks))
 
 
@@ -269,6 +292,69 @@ def _async_text(text):
     async def fn(*a, **k):
         return text
     return fn
+
+
+# ------------------------------------------------- 门面整体替换（ini.db / ini.config）
+async def test_db_and_config_rebinding_followed():
+    """整体替换门面的 `db` / `config` 绑定，实现必须跟随。
+
+    为什么单靠 `patch.object(db, "get_user")` 不够：那是改**共享实例的属性**，
+    新模块就算本地 `from .userdb import db` 也能命中——区分不出「走门面」与「本地导入」。
+    只有整体换掉门面绑定，才能证明实现读的是门面当前属性（GPT 审查建议补的类型）。
+    """
+    seen = {}
+
+    class FakeDb:
+        @staticmethod
+        def get_user(uid):
+            seen["get_user"] = uid
+            return USER_ROW
+
+        @staticmethod
+        def facts_not_for_proactive(uid):
+            seen["facts"] = uid
+            return ["禁提-A", "禁提-B"]
+
+    class FakeConfig:
+        # 三个值都与真实 config 默认值不同（真实为 True / 20 / 50），
+        # 这样任何一个字段退回本地 config 都会让下面的三元组对不上。
+        proactive_image_enabled = False
+        proactive_image_chance_percent = 7
+        proactive_image_min_mood = 8
+
+    with Ctx([
+        patch.object(ini, "db", new=FakeDb()),
+        patch.object(ini, "_PROACTIVE_VARIANT_KEY", {}),
+        patch.object(ini, "build_system_prompt", new=lambda **k: "SYS"),
+        patch.object(ini, "load_state", new=lambda uid: type("S", (), {})()),
+        patch.object(ini, "_last_chat_ts", new=lambda uid: None),
+        patch("backend.core.features.flag", new=lambda name: False),
+    ]):
+        msgs = ini._build_proactive_prompt("gp-u5")
+
+    text = msgs[1]["content"] if msgs else ""
+    check("prompt 经门面 db.get_user", seen.get("get_user") == "gp-u5", str(seen.get("get_user")))
+    check("prompt 经门面 db.facts_not_for_proactive", seen.get("facts") == "gp-u5", str(seen.get("facts")))
+    check("禁提事实来自门面替身并进入 prompt", "禁提-A" in text and "禁提-B" in text, text[-60:])
+
+    decide_kw = {}
+
+    def fake_decide(**kw):
+        decide_kw.update(kw)
+        return type("Decision", (), {"create": False})()
+
+    with Ctx([
+        patch.object(ini, "config", new=FakeConfig()),
+        patch.object(ini, "load_state", new=lambda uid: type("S", (), {"stage": "s", "emotion": "e", "energy": 1})()),
+        patch.object(ini, "_last_chat_ts", new=lambda uid: None),
+        patch("backend.core.imagegen.enabled", new=lambda: True),
+        patch("backend.core.proactive_media.decide_proactive_image", new=fake_decide),
+    ]):
+        await ini._generate_proactive_image("gp-u5")
+
+    check("图片层经门面 config 三个字段（哨兵值与真实默认值全不同）",
+          (decide_kw.get("enabled"), decide_kw.get("chance_percent"), decide_kw.get("min_mood")) == (False, 7, 8),
+          str({k: decide_kw.get(k) for k in ("enabled", "chance_percent", "min_mood")}))
 
 
 # ------------------------------------------------- 变体键所有权
@@ -331,6 +417,18 @@ async def test_variant_key_rebinding_followed():
     check("重新绑定后的门面字典收到写入", fresh.get("gp-u2") == "", str(fresh))
     check("原字典没被写入（实现没缓存旧引用）", "gp-u2" not in original, str(original))
 
+    # 反向：预置变体到**重新绑定后的**字典，真实 mark 必须从这份里 pop 出来并登记下游
+    fresh["gp-u2"] = "v-rebound"
+    marked = []
+    with Ctx([
+        patch.object(ini, "_PROACTIVE_VARIANT_KEY", fresh),
+        patch("backend.core.greeting_material.mark_variant_used",
+              new=lambda uid, vid: marked.append((uid, vid))),
+    ]):
+        ini._mark_proactive_variant_used("gp-u2")
+    check("mark 从重新绑定后的字典取到变体并登记", marked == [("gp-u2", "v-rebound")], str(marked))
+    check("mark 之后该字典键被 pop", "gp-u2" not in fresh, str(fresh))
+
 
 async def main():
     await test_message_prompt_and_chat_followed()
@@ -339,6 +437,7 @@ async def main():
     await test_image_state_and_last_chat_followed()
     await test_image_success_path_builds_url()
     await test_content_message_followed()
+    await test_db_and_config_rebinding_followed()
     await test_prompt_stage_and_system_prompt_followed()
     await test_variant_key_rebinding_followed()
     print("\n=== 生成层门面补丁跟随测试：全部通过 ===" if ok else "\n=== 有失败项 ===")
