@@ -40,6 +40,9 @@ EXPECTED = {
     # 共同梗 / 小约定 / 磨合避雷：两个写入工具（记录 + 遗忘），沉淀与注入都由同一
     # 份插件私有 kv 驱动（键 ``plugin:shared_lore:entries``）。
     "shared_lore": {"lore_record", "lore_forget"},
+    # 共创项目档案 / 概念词典 / 防跑偏：两个写入工具（项目档案 + 词典），状态落在
+    # 插件私有 kv 的 state 键（``plugin:cocreation_projects:state``）。
+    "cocreation_projects": {"project_manage", "glossary_manage"},
     # Prune-1：currency 插件（汇率）已物理删除。
 }
 
@@ -101,6 +104,17 @@ async def main():
     assert len(states["system"]["config_schema"]) == 7, states["system"]["config_schema"]
     assert len(states["shared_lore"]["config_schema"]) == 4, \
         states["shared_lore"]["config_schema"]
+    # 共创项目档案：启停 / 自动提取 / 项目数上限 / 词典上限 / 跑偏阈值
+    assert states["cocreation_projects"]["kind"] == "package", states["cocreation_projects"]
+    assert states["cocreation_projects"]["display_name"] == "共创项目档案", \
+        states["cocreation_projects"]
+    assert states["cocreation_projects"]["provides"] == ["cocreation_projects"], \
+        states["cocreation_projects"]
+    assert states["cocreation_projects"]["requires"] == [], states["cocreation_projects"]
+    assert states["cocreation_projects"]["loaded"] \
+        and not states["cocreation_projects"]["disabled"]
+    assert len(states["cocreation_projects"]["config_schema"]) == 5, \
+        states["cocreation_projects"]["config_schema"]
     print("[OK] 插件元信息/状态/配置声明正确（管理面板可直接展示）")
 
     # 5) 改名收口：desktop_sensory_voice 作为独立插件已不存在（只剩能力面别名）
@@ -115,11 +129,12 @@ async def main():
     assert strays == [], f"plugins/ 根下不该再有单文件插件: {[p.name for p in strays]}"
     print("[OK] plugins/ 根下单文件插件为空（全部为目录包）")
 
-    # 7) 工具总数下限：目录包化 + shared_lore 后实测 29（memory 内置 + 7 个插件），
-    # 下限按实测值往下留一格——低于它就是「某个插件整片没装载上」。
+    # 7) 工具总数下限：目录包化 + shared_lore + cocreation_projects 后实测 31
+    # （memory 内置 2 个 + 8 个插件注册的 29 个；cocreation_focus / desktop_awareness
+    # 不注册工具）。下限按实测值往下留一格——低于它就是「某个插件整片没装载上」。
     total = len(registry)
     assert total >= 26, f"工具总数应≥26: {total}"
-    print(f"[OK] 工具总数 {total}（memory 内置 + 7 个插件，实测 29）")
+    print(f"[OK] 工具总数 {total}（memory 内置 2 + 插件 29，实测 31）")
 
     print("\n=== 工具插件化冒烟: 全部通过 ===")
 

@@ -1,0 +1,48 @@
+{
+  "name": "共创项目档案",
+  "version": "1.0.0",
+  "entry": "plugin.py",
+  "author": "tuzhan",
+  "description": "把共创项目的目标、已拍板/已否决/待定的设定和私人概念词典沉淀成档案，轮后按确定性线索自动识别拍板与跑偏信号，并只在真的相关时精准注入原意——吃书防线 + 防跑偏守护，零命中不花任何 token",
+  "provides": ["cocreation_projects"],
+  "config_schema": {
+    "enabled": {
+      "type": "boolean",
+      "default": true,
+      "label": "启用共创项目档案与防跑偏",
+      "description": "关闭后既不自动沉淀，也不注入任何提示（对 prompt 的贡献为零）"
+    },
+    "auto_extract": {
+      "type": "boolean",
+      "default": true,
+      "label": "轮后自动识别拍板设定与跑偏信号",
+      "description": "关闭后仍可用 project_manage / glossary_manage 手动记录，只是不再从对话里自动提取"
+    },
+    "max_projects": {
+      "type": "number",
+      "default": 20,
+      "min": 5,
+      "max": 50,
+      "step": 5,
+      "label": "最多保留项目数",
+      "description": "超出后淘汰非活跃且最久未更新的项目"
+    },
+    "max_glossary_items": {
+      "type": "number",
+      "default": 100,
+      "min": 20,
+      "max": 300,
+      "step": 10,
+      "label": "单项目最多词典词条数",
+      "description": "超出后淘汰最久未更新的词条"
+    },
+    "drift_threshold": {
+      "type": "number",
+      "default": 3,
+      "min": 2,
+      "max": 8,
+      "step": 1,
+      "label": "防跑偏连续偏离提醒阈值（轮）"
+    }
+  }
+}
