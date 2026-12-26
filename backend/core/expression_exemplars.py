@@ -19,6 +19,7 @@ import json
 from pathlib import Path
 
 from .log import logger
+from .persona_profiles import active_id, resolve_resource_id
 
 _ROOT = Path(__file__).resolve().parents[1] / "resources" / "personas"
 # 每轮注入条数：2026-09-30 用户拍板扩容（token 放开），2→4；>4 会稀释示范注意力
@@ -39,12 +40,13 @@ def _band(emotion: int) -> str:
 
 
 def _load(profile_id: str) -> list[dict] | None:
-    path = _ROOT / profile_id / "exemplars.json"
+    resource_id = resolve_resource_id(profile_id)
+    path = _ROOT / resource_id / "exemplars.json"
     try:
         mtime = path.stat().st_mtime
     except OSError:
         return None
-    hit = _cache.get(profile_id)
+    hit = _cache.get(resource_id)
     if hit is not None and hit[0] == mtime:
         return hit[1]
     try:
@@ -72,7 +74,7 @@ def _load(profile_id: str) -> list[dict] | None:
     except (ValueError, OSError, json.JSONDecodeError) as e:
         logger.warning("[范文] exemplars 资源加载失败（{}）：{}", profile_id, str(e)[:120])
         return None
-    _cache[profile_id] = (mtime, out)
+    _cache[resource_id] = (mtime, out)
     return out
 
 
@@ -93,8 +95,6 @@ def _pick_variation(exemplar: dict, band: str, stage: str) -> dict:
 
 def build_block(user_id: str, stage: str, emotion: int) -> str | None:
     """组装注入块；无资源/无命中返回 None。调用方：turn_prompt 注入家族。"""
-    from .persona_profiles import active_id
-
     exemplars = _load(active_id())
     if not exemplars:
         return None

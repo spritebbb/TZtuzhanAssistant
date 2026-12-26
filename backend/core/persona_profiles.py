@@ -21,6 +21,18 @@ DEFAULT_VOICE = "zh-CN-XiaoxiaoNeural"
 _MAX_CARD_BYTES = 1024 * 1024
 _ROOT = config.data_dir / "personas"
 _STATE = _ROOT / "active.json"
+_RESOURCES_ROOT = Path(__file__).resolve().parents[1] / "resources" / "personas"
+_RESOURCE_ALIASES: tuple[tuple[str, str], ...] = (
+    ("大肥鱼", "fatfish"),
+    ("fatfish", "fatfish"),
+    ("双子猫娘", "catgirl"),
+    ("猫娘", "catgirl"),
+    ("catgirl", "catgirl"),
+    ("龙娘", "dragongirl"),
+    ("dragongirl", "dragongirl"),
+    ("文学少女", "literary"),
+    ("literary", "literary"),
+)
 _lock = threading.RLock()
 
 # active_id() 进程内缓存：chat 主链路每轮会经 active_user_id / scoped_user_id /
@@ -314,3 +326,26 @@ def persona_name_for_user_id(user_id: str) -> str:
         return str(load_profile(profile_id_from_user_id(user_id)).get("name") or "助手")
     except PersonaProfileError:
         return "助手"
+
+
+def resolve_resource_id(profile_id: str) -> str:
+    """Resolve an imported or active profile_id to its backend/resources/personas/<id> directory."""
+    pid = (profile_id or "").strip()
+    if not pid:
+        return DEFAULT_PERSONA_ID
+    if (_RESOURCES_ROOT / pid).is_dir():
+        return pid
+    card = _card_path(pid)
+    if card.is_file():
+        try:
+            rid = _metadata_from_card(card.read_text(encoding="utf-8")).get("resource_id", "").strip()
+            if rid and (_RESOURCES_ROOT / rid).is_dir():
+                return rid
+        except OSError:
+            pass
+    lowered = pid.lower()
+    for keyword, target in _RESOURCE_ALIASES:
+        if keyword in lowered and (_RESOURCES_ROOT / target).is_dir():
+            return target
+    return pid
+

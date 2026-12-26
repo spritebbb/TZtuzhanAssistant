@@ -23,6 +23,8 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+from .persona_profiles import resolve_resource_id
+
 # ---- 封闭状态键（state_keys_version=2，新增键必须同步 eval 用例）----
 STAGE_ORDER = ("初识", "熟悉", "亲密", "恋人")
 EMOTION_NAMES = ("joy", "sadness", "anger", "hurt", "anxiety", "calm", "tenderness")
@@ -147,24 +149,25 @@ _resource_cache: dict[str, tuple[float, dict | None]] = {}
 
 def load_resource(profile_id: str) -> dict | None:
     """读取并校验某人格的切片资源；不存在或校验失败返回 None（回退旧提示）。"""
-    path = _ROOT / profile_id / "slices.json"
+    resource_id = resolve_resource_id(profile_id)
+    path = _ROOT / resource_id / "slices.json"
     try:
         mtime = path.stat().st_mtime
     except OSError:
         return None
     with _resource_lock:
-        cached = _resource_cache.get(profile_id)
+        cached = _resource_cache.get(resource_id)
         if cached and cached[0] == mtime:
             return cached[1]
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        data = _validate_resource(data, profile_id)
+        data = _validate_resource(data, resource_id)
     except (OSError, json.JSONDecodeError, PersonaSliceError, ValueError):
         data = None
     with _resource_lock:
-        if len(_resource_cache) >= _RESOURCE_CACHE_SIZE and profile_id not in _resource_cache:
+        if len(_resource_cache) >= _RESOURCE_CACHE_SIZE and resource_id not in _resource_cache:
             _resource_cache.pop(next(iter(_resource_cache)))
-        _resource_cache[profile_id] = (mtime, data)
+        _resource_cache[resource_id] = (mtime, data)
     return data
 
 
