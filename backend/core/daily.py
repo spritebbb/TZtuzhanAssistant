@@ -9,6 +9,8 @@ import json
 from datetime import date, datetime, timedelta
 
 from . import affection
+from .daily_extract import extract_style_map as _extract_style_map_impl
+from .daily_extract import extract_terms as _extract_terms_impl
 from .llm import chat
 from .llm_json import parse_llm_json
 from .llm_json import repair_truncated_json as _repair_truncated_json
@@ -56,20 +58,6 @@ PROMISE_PROMPT = """你是约定记录员。根据对话，找出「双方明确
 - due_at 只在有明确期限（"周五之前""月底前"）时填；
 - follow_up 填最适合自然跟进的日期（约定当天或次日），判断不了就留空；
 - 没有约定就输出 {"promises": []}。"""
-
-TERMS_PROMPT = """你是语言观察员。根据对话，找出「两人之间反复使用的口头禅、黑话、内部梗」，只输出 JSON：
-{"terms": [{"term": "词或短句（≤10字）", "category": "catchphrase 或 slang", "meaning": "含义（黑话/梗才需要，口头禅留空）"}]}
-规则：
-- 只记双方真实说过、且像是会再用的（口头禅、固定叫法、两人之间才懂的梗）；
-- 一次性的话题词、普通网络流行语、礼貌用语不算；
-- 最多 3 条；没有就输出 {"terms": []}。"""
-
-STYLE_MAP_PROMPT = """你是表达观察员。根据对话，总结「用户在特定场景下的表达方式」，只输出 JSON：
-{"styles": [{"situation": "场景（如「倾诉烦恼时」「开玩笑时」，≤20字）", "style": "该场景下用户的表达方式（如「喜欢用短句+省略号」，≤30字）"}]}
-规则：
-- 只总结「用户」的表达方式，不是助手的；场景要说清是什么情境；
-- 只记有辨识度的特征（短句、省略号、爱用反问、先自嘲等），普通正常表达不算；
-- 最多 2 条；看不出特征就输出 {"styles": []}。"""
 
 
 def _parse_json(resp: str) -> dict:
@@ -422,95 +410,22 @@ async def extract_promises(user_id: str, day: date, transcript: str) -> int:
 
 
 async def extract_terms(user_id: str, day: date, transcript: str) -> int:
-    """从当天对话提炼「共同语言」（口头禅/黑话/内部梗）进 user_terms（D1）。
+    """从当天对话提炼「共同语言」进 user_terms。实现见 daily_extract。
 
-    user_terms.add_term 自带去重与次数累加——同一梗被反复提到才长大，
-    这是「演化幅度控制」的第一道闸（一次性话题进不来）。
+    chat 与 parse 都从本模块命名空间取并显式传入——10 处测试补丁打在
+    patch("backend.core.daily.chat") 上，透传才能让它们继续生效；
+    parse 传本模块的 _parse_json，才能保住 patch daily._repair_truncated_json 的链路。
     """
-    if not transcript.strip():
-        return 0
-    try:
-        resp = await chat(
-            [
-                {"role": "system", "content": TERMS_PROMPT},
-                {
-                    "role": "user",
-                    "content": f"对话记录：\n{transcript}",
-                },
-            ],
-            temperature=0.2,
-            max_tokens=240,
-            task="extract",
-            thinking=False,  # 小预算：思考段会吃光 max_tokens 致正文空
-        )
-        data = _parse_json(resp)
-    except Exception:
-        logger.warning("[共同语言] {} 的口头禅提炼失败，次日重试", user_id)
-        return 0
-    items = data.get("terms") if isinstance(data, dict) else None
-    if not isinstance(items, list):
-        return 0
-    added = 0
-    for item in items:
-        if added >= 3:  # 上限按「有效新增」计，空项不占额度
-            break
-        if not isinstance(item, dict):
-            continue
-        term = str(item.get("term") or "").strip()
-        if not term:
-            continue
-        category = str(item.get("category") or "catchphrase").strip()
-        if category not in ("catchphrase", "slang"):
-            category = "catchphrase"
-        meaning = str(item.get("meaning") or "").strip()
-        if db.add_term(user_id, term, category, meaning):
-            added += 1
-    return added
+    return await _extract_terms_impl(
+        user_id, day, transcript, chat_fn=chat, parse_fn=_parse_json
+    )
 
 
 async def extract_style_map(user_id: str, day: date, transcript: str) -> int:
-    """从当天对话提炼「场景化表达方式」进 user_style_map（D1 复活切片）。
-
-    与 extract_terms 同槽位同成本（复用每日批处理已打开的 transcript）；
-    add_style_map 按场景去重累加——同一场景被反复观察到才算数，
-    与共同语言一样走「稳定才演化」的第一道闸。
-    """
-    if not transcript.strip():
-        return 0
-    try:
-        resp = await chat(
-            [
-                {"role": "system", "content": STYLE_MAP_PROMPT},
-                {
-                    "role": "user",
-                    "content": f"对话记录：\n{transcript}",
-                },
-            ],
-            temperature=0.2,
-            max_tokens=240,
-            task="extract",
-            thinking=False,  # 小预算：思考段会吃光 max_tokens 致正文空
-        )
-        data = _parse_json(resp)
-    except Exception:
-        logger.warning("[表达观察] {} 的场景化风格提炼失败，次日重试", user_id)
-        return 0
-    items = data.get("styles") if isinstance(data, dict) else None
-    if not isinstance(items, list):
-        return 0
-    added = 0
-    for item in items:
-        if added >= 2:  # 上限按「有效新增」计，同场景累加不占额度
-            break
-        if not isinstance(item, dict):
-            continue
-        situation = str(item.get("situation") or "").strip()
-        style = str(item.get("style") or "").strip()
-        if not situation or not style:
-            continue
-        if db.add_style_map(user_id, situation, style):
-            added += 1
-    return added
+    """从当天对话提炼「场景化表达方式」进 user_style_map。实现见 daily_extract。"""
+    return await _extract_style_map_impl(
+        user_id, day, transcript, chat_fn=chat, parse_fn=_parse_json
+    )
 
 
 async def extract_facts(user_id: str, day: date | None = None) -> None:
