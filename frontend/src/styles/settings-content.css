@@ -502,6 +502,38 @@
   tab-size: 4;
 }
 
+/* ───────────── 插件自描述配置表单（Slice 3）─────────────
+   表单由插件 manifest 的 config_schema 现算生成，控件一律套 .settings-row，
+   输入框/下拉框/复选框的既有样式直接复用，这里只补「字段块」与「表单容器」两层。 */
+
+.settings-config {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-hover);
+}
+
+.settings-config-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+/* 说明文字跟控件同列左对齐：窄屏整行堆叠时不至于缩进错位 */
+.settings-config-field > .settings-hint {
+  margin: 0;
+}
+
+/* 数字项被前端拦下时，输入框本身也要有可见反馈（不依赖上面的提示条） */
+.settings-config input:invalid {
+  border-color: var(--status-danger);
+}
+
 /* ───────────── 审计日志 ───────────── */
 
 .settings-audit-list {

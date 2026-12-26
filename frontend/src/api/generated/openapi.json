@@ -2515,6 +2515,60 @@
         "title": "PlacementInput",
         "type": "object"
       },
+      "PluginConfigResponse": {
+        "additionalProperties": true,
+        "description": "``GET|PUT /api/plugins/{name}/config``：自描述配置声明 + 当前值 + 默认值。\n\n字段名刻意叫 ``config_schema``（不是 ``schema``）：``schema`` 在\n``BaseModel`` 上是 Pydantic 保留名（v1 的 ``BaseModel.schema()`` 方法、v2 的\n``model_json_schema``），叫 ``schema`` 会踩到方法名冲突/弃用告警。这个契约\n前端已经在用，改名等于破坏兼容，所以保持 ``config_schema``。",
+        "properties": {
+          "config_schema": {
+            "default": [],
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Config Schema",
+            "type": "array"
+          },
+          "defaults": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Defaults",
+            "type": "object"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "values": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "title": "PluginConfigResponse",
+        "type": "object"
+      },
+      "PluginConfigUpdate": {
+        "description": "``PUT /api/plugins/{name}/config`` 的请求体：只带要改的键。",
+        "properties": {
+          "values": {
+            "additionalProperties": true,
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "values"
+        ],
+        "title": "PluginConfigUpdate",
+        "type": "object"
+      },
       "PluginDetailResponse": {
         "additionalProperties": true,
         "description": "启用 / 禁用 / 重载某个插件后的插件状态。",
@@ -6701,6 +6755,100 @@
         ]
       }
     },
+    "/api/plugins/{name}/config": {
+      "get": {
+        "description": "读取插件的自描述配置：声明 + 当前值 + 默认值。\n\n禁用中的插件也能读：schema 从磁盘 manifest 里取（见\n``loader.get_plugin_config_schema``），用户可以先关掉插件再调参数。",
+        "operationId": "api_plugin_config_get_api_plugins__name__config_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginConfigResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Plugin Config Get",
+        "tags": [
+          "plugins"
+        ]
+      },
+      "put": {
+        "description": "写入插件配置（严格按 schema 校验；任何一项不合法整体拒绝）。",
+        "operationId": "api_plugin_config_update_api_plugins__name__config_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PluginConfigUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginConfigResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Plugin Config Update",
+        "tags": [
+          "plugins"
+        ]
+      }
+    },
     "/api/plugins/{name}/disable": {
       "post": {
         "description": "禁用插件：卸载并持久化禁用状态（重启后仍禁用）。",
@@ -6789,7 +6937,7 @@
     },
     "/api/plugins/{name}/reload": {
       "post": {
-        "description": "手动重载插件（禁用状态下返回 400）。",
+        "description": "手动重载插件（禁用状态下返回 400）。\n\n统一走 ``loader.resolve_plugin_source``：单文件插件与目录级插件包在这条路径\n上是同一件事，不必各写一份 `<name>.py` 的拼路径逻辑。",
         "operationId": "api_plugin_reload_api_plugins__name__reload_post",
         "parameters": [
           {
@@ -6832,7 +6980,7 @@
     },
     "/api/plugins/{name}/source": {
       "get": {
-        "description": "查看插件源码（只读；仅限 plugins/ 目录内的 .py，防路径穿越）。",
+        "description": "查看插件源码（只读；仅限 plugins/ 目录内的入口文件，防路径穿越）。\n\n目录包的入口由 manifest 声明（可能指向包内子目录的 .py），因此这里先用\n``resolve_plugin_source`` 拿到入口，再做归属校验；越界入口（``../evil.py``）\n在 loader 解析阶段已被 ``plugin_name_ok``/默认入口兜住，这里仍保留\n``is_relative_to`` 这道纵深防御。",
         "operationId": "api_plugin_source_api_plugins__name__source_get",
         "parameters": [
           {

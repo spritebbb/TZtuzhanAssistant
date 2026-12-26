@@ -1524,6 +1524,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/plugins/{name}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Api Plugin Config Get
+         * @description 读取插件的自描述配置：声明 + 当前值 + 默认值。
+         *
+         *     禁用中的插件也能读：schema 从磁盘 manifest 里取（见
+         *     ``loader.get_plugin_config_schema``），用户可以先关掉插件再调参数。
+         */
+        get: operations["api_plugin_config_get_api_plugins__name__config_get"];
+        /**
+         * Api Plugin Config Update
+         * @description 写入插件配置（严格按 schema 校验；任何一项不合法整体拒绝）。
+         */
+        put: operations["api_plugin_config_update_api_plugins__name__config_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/plugins/{name}/disable": {
         parameters: {
             query?: never;
@@ -1580,6 +1607,9 @@ export interface paths {
         /**
          * Api Plugin Reload
          * @description 手动重载插件（禁用状态下返回 400）。
+         *
+         *     统一走 ``loader.resolve_plugin_source``：单文件插件与目录级插件包在这条路径
+         *     上是同一件事，不必各写一份 `<name>.py` 的拼路径逻辑。
          */
         post: operations["api_plugin_reload_api_plugins__name__reload_post"];
         delete?: never;
@@ -1597,7 +1627,12 @@ export interface paths {
         };
         /**
          * Api Plugin Source
-         * @description 查看插件源码（只读；仅限 plugins/ 目录内的 .py，防路径穿越）。
+         * @description 查看插件源码（只读；仅限 plugins/ 目录内的入口文件，防路径穿越）。
+         *
+         *     目录包的入口由 manifest 声明（可能指向包内子目录的 .py），因此这里先用
+         *     ``resolve_plugin_source`` 拿到入口，再做归属校验；越界入口（``../evil.py``）
+         *     在 loader 解析阶段已被 ``plugin_name_ok``/默认入口兜住，这里仍保留
+         *     ``is_relative_to`` 这道纵深防御。
          */
         get: operations["api_plugin_source_api_plugins__name__source_get"];
         put?: never;
@@ -4141,6 +4176,60 @@ export interface components {
              * @default 0.5
              */
             y: number;
+        };
+        /**
+         * PluginConfigResponse
+         * @description ``GET|PUT /api/plugins/{name}/config``：自描述配置声明 + 当前值 + 默认值。
+         *
+         *     字段名刻意叫 ``config_schema``（不是 ``schema``）：``schema`` 在
+         *     ``BaseModel`` 上是 Pydantic 保留名（v1 的 ``BaseModel.schema()`` 方法、v2 的
+         *     ``model_json_schema``），叫 ``schema`` 会踩到方法名冲突/弃用告警。这个契约
+         *     前端已经在用，改名等于破坏兼容，所以保持 ``config_schema``。
+         */
+        PluginConfigResponse: {
+            /**
+             * Config Schema
+             * @default []
+             */
+            config_schema: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Defaults
+             * @default {}
+             */
+            defaults: {
+                [key: string]: unknown;
+            };
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+            /**
+             * Values
+             * @default {}
+             */
+            values: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PluginConfigUpdate
+         * @description ``PUT /api/plugins/{name}/config`` 的请求体：只带要改的键。
+         */
+        PluginConfigUpdate: {
+            /** Values */
+            values: {
+                [key: string]: unknown;
+            };
         };
         /**
          * PluginDetailResponse
@@ -7348,6 +7437,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PluginListResponse"];
+                };
+            };
+        };
+    };
+    api_plugin_config_get_api_plugins__name__config_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginConfigResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_plugin_config_update_api_plugins__name__config_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PluginConfigUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginConfigResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

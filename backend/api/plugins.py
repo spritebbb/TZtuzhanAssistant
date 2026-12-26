@@ -11,8 +11,18 @@ from fastapi.responses import JSONResponse
 
 from ..core.log import logger
 from ..plugins import loader
-from ..plugins.context import dispatch_route
-from ._schemas import PluginDetailResponse, PluginListResponse, PluginSourceResponse
+from ..plugins.context import (
+    dispatch_route,
+    get_plugin_config_values,
+    validate_and_update_plugin_config,
+)
+from ._schemas import (
+    PluginConfigResponse,
+    PluginConfigUpdate,
+    PluginDetailResponse,
+    PluginListResponse,
+    PluginSourceResponse,
+)
 
 router = APIRouter(prefix="/api", tags=["plugins"])
 
@@ -46,7 +56,7 @@ async def api_plugin_enable(name: str):
     """
     if not loader.plugin_name_ok(name):
         return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
-    if not (loader.PLUGINS_DIR / f"{name}.py").exists():
+    if loader.resolve_plugin_source(name) is None:
         return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
     # 注：load_plugin 不挪线程池——插件顶层代码会用 ctx.schedule 注册定时
     # 任务，其要求在事件循环所在线程执行（工作线程无 running loop 会直接
@@ -74,15 +84,19 @@ async def api_plugin_disable(name: str):
 
 @router.post("/plugins/{name}/reload", response_model=PluginDetailResponse)
 async def api_plugin_reload(name: str):
-    """手动重载插件（禁用状态下返回 400）。"""
+    """手动重载插件（禁用状态下返回 400）。
+
+    统一走 ``loader.resolve_plugin_source``：单文件插件与目录级插件包在这条路径
+    上是同一件事，不必各写一份 `<name>.py` 的拼路径逻辑。
+    """
     if not loader.plugin_name_ok(name):
         return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
-    path = loader.PLUGINS_DIR / f"{name}.py"
-    if not path.exists():
+    source = loader.resolve_plugin_source(name)
+    if source is None:
         return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
     if name in loader.plugin_states() and loader.plugin_states()[name].get("disabled"):
         return JSONResponse({"ok": False, "error": "插件已禁用，请先启用"}, status_code=400)
-    ok = loader.load_plugin(path)
+    ok = loader.load_plugin(source)
     st = loader.plugin_states().get(name, {})
     if not ok:
         return JSONResponse({
@@ -95,11 +109,20 @@ async def api_plugin_reload(name: str):
 
 @router.get("/plugins/{name}/source", response_model=PluginSourceResponse)
 async def api_plugin_source(name: str):
-    """查看插件源码（只读；仅限 plugins/ 目录内的 .py，防路径穿越）。"""
+    """查看插件源码（只读；仅限 plugins/ 目录内的入口文件，防路径穿越）。
+
+    目录包的入口由 manifest 声明（可能指向包内子目录的 .py），因此这里先用
+    ``resolve_plugin_source`` 拿到入口，再做归属校验；越界入口（``../evil.py``）
+    在 loader 解析阶段已被 ``plugin_name_ok``/默认入口兜住，这里仍保留
+    ``is_relative_to`` 这道纵深防御。
+    """
     if not loader.plugin_name_ok(name):
         return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
+    source = loader.resolve_plugin_source(name)
+    if source is None:
+        return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
     plugins_root = loader.PLUGINS_DIR.resolve()
-    path = (plugins_root / f"{name}.py").resolve()
+    path = source.entry.resolve()
     # 用 is_relative_to 做目录归属判断（旧实现 startswith 缺少尾部分隔符，
     # 遇到 plugins_xxx 同前缀目录时存在前缀绕过风险）
     if not path.is_relative_to(plugins_root):
@@ -107,10 +130,56 @@ async def api_plugin_source(name: str):
     if not path.exists():
         return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
     try:
-        source = path.read_text(encoding="utf-8", errors="replace")
+        source_code = path.read_text(encoding="utf-8", errors="replace")
     except Exception as e:
         return JSONResponse({"ok": False, "error": f"读取失败: {e}"}, status_code=500)
-    return {"ok": True, "name": name, "source": source[:100_000]}
+    return {"ok": True, "name": name, "source": source_code[:100_000]}
+
+
+def _plugin_missing(name: str) -> bool:
+    """插件是否存在（磁盘上有来源，或内存里有状态记录）。"""
+    return not loader.plugin_name_ok(name) or (
+        loader.resolve_plugin_source(name) is None and name not in loader.plugin_states()
+    )
+
+
+@router.get("/plugins/{name}/config", response_model=PluginConfigResponse)
+async def api_plugin_config_get(name: str):
+    """读取插件的自描述配置：声明 + 当前值 + 默认值。
+
+    禁用中的插件也能读：schema 从磁盘 manifest 里取（见
+    ``loader.get_plugin_config_schema``），用户可以先关掉插件再调参数。
+    """
+    if _plugin_missing(name):
+        return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
+    config_schema = loader.get_plugin_config_schema(name)
+    values, defaults = get_plugin_config_values(name, config_schema)
+    return {
+        "ok": True,
+        "name": name,
+        "config_schema": config_schema,
+        "values": values,
+        "defaults": defaults,
+    }
+
+
+@router.put("/plugins/{name}/config", response_model=PluginConfigResponse)
+async def api_plugin_config_update(name: str, body: PluginConfigUpdate):
+    """写入插件配置（严格按 schema 校验；任何一项不合法整体拒绝）。"""
+    if _plugin_missing(name):
+        return JSONResponse({"ok": False, "error": f"插件不存在: {name}"}, status_code=404)
+    config_schema = loader.get_plugin_config_schema(name)
+    try:
+        values, defaults = validate_and_update_plugin_config(name, config_schema, body.values)
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    return {
+        "ok": True,
+        "name": name,
+        "config_schema": config_schema,
+        "values": values,
+        "defaults": defaults,
+    }
 
 
 @gateway.api_route(

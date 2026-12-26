@@ -32,16 +32,28 @@ Phase 1 Slice 1.4（插件 v3 能力面）：插件可以用 ``PLUGIN_META["ui_c
 ``has_capability()`` / ``is_plugin_enabled()``），``/api/meta`` 与 ``/api/plugins``
 把它透给前端，前端据此决定显示哪些面板。能力一律**从已加载且未禁用的插件**现算，
 不做缓存——启停插件后能力面必须立刻跟着变（缓存会让「点了禁用但界面没变」）。
+
+微内核插件基建 Slice 1（目录级插件包 + 自描述配置）：插件不再只能是
+``plugins/<name>.py``，也可以是一个目录包 ``plugins/<name>/``（带
+``manifest.json`` 自描述 + 入口 ``plugin.py`` / ``__init__.py``）。两种形态统一
+解析成 :class:`PluginSource`，加载/热加载/启停/源码预览/配置读写全部走同一条
+路径；manifest 里的 ``config_schema`` 声明插件可配置项（类型/默认值/上下界/
+可选项），由 :func:`normalize_config_schema` 规范化、由
+``backend/plugins/context.py`` 校验并落盘。
 """
 from __future__ import annotations
 
 import asyncio
 import importlib.util
+import inspect
 import json
+import math
+import re
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from ..core.config import config
 from ..core.log import logger
@@ -77,6 +89,228 @@ def plugin_name_ok(name: str) -> bool:
     拼路径前先过此校验（纵深防御，与 source 端点的 is_relative_to 一致）。
     """
     return bool(name) and all(ch.isalnum() or ch in "_-" for ch in name)
+
+
+# ==========================================================================
+# 插件来源（Slice 1：目录级插件包 + 单文件插件统一成 PluginSource）
+# ==========================================================================
+#
+# 单文件插件的既有语义（plugins/<name>.py）一个字都不改；目录包只是多了一种
+# 承载形式：plugins/<name>/ 下放一个自描述的 manifest.json + 入口 .py。
+# 两者统一解析成 :class:`PluginSource` 之后，加载 / 热加载 / 启停 / 源码预览 /
+# 配置 API 全部走同一条路径——不再有一处是 `PLUGINS_DIR / f"{name}.py"` 的
+# 硬编码，目录包因此不会在某个端点上「神秘消失」。
+#
+# 目录包目录名**必须**带 manifest.json 才算插件包：这样 `plugins/_drafts/`、
+# `plugins/__pycache__/` 之类普通子目录不会被误当成插件。
+
+
+@dataclass(frozen=True)
+class PluginSource:
+    """一个插件的物理来源（单文件 .py 或目录级插件包）。
+
+    - ``kind == "file"``：``plugins/<name>.py``。``root`` 是所在目录（= plugins/），
+      ``entry`` 就是那个 .py，``manifest`` 为 None。
+    - ``kind == "package"``：``plugins/<name>/`` 目录包。``root`` 是包目录，
+      ``entry`` 是真正执行的入口 .py（``manifest.entry`` 优先，其次
+      ``plugin.py`` → ``__init__.py``），``manifest`` 是 ``root/manifest.json``。
+    """
+
+    kind: Literal["file", "package"]
+    root: Path                    # 单文件：文件所在目录；目录包：包目录本身
+    entry: Path                   # 实际执行的 .py 入口
+    manifest: Path | None = None  # 目录包才有
+
+
+#: 目录包在 manifest 未声明 ``entry`` 时依次尝试的入口文件名。
+_PACKAGE_ENTRY_NAMES: tuple[str, ...] = ("plugin.py", "__init__.py")
+
+
+def _manifest_data_lenient(manifest_path: Path) -> dict | None:
+    """尽力读一份 manifest.json：缺失 / 坏 JSON / 顶层非对象都返回 None（不抛）。"""
+    try:
+        raw = manifest_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _package_entry_lenient(root: Path, manifest_path: Path) -> Path:
+    """目录包入口的「尽力解析」：manifest.entry → plugin.py → __init__.py。
+
+    刻意容错：这里只回答「这个目录包的入口看起来在哪」，供发现/管理 API 使用。
+    真正加载时走 :func:`_package_meta_and_entry` 的严格校验，坏 manifest 与越界
+    入口都由那条路径报出可读的 ``manifest.json: ...`` 错误。
+    两者都找不到时返回 ``plugin.py`` —— 让 ``load_plugin`` 报「缺少入口文件」，
+    而不是在解析阶段就静默把插件从列表里抹掉（用户看不到任何原因）。
+    """
+    data = _manifest_data_lenient(manifest_path)
+    declared = (data or {}).get("entry")
+    if isinstance(declared, str) and declared.strip():
+        candidate = root / declared
+        try:
+            resolved = candidate.resolve()
+            if resolved.is_relative_to(root.resolve()) and resolved.is_file():
+                return resolved
+        except (OSError, ValueError):
+            pass
+        # 越界或不存在：原样返回候选路径。加载时会被严格校验拦下；
+        # 源码预览端点另有 is_relative_to 兜底（见 api/plugins.py）。
+        return candidate
+    for filename in _PACKAGE_ENTRY_NAMES:
+        path = root / filename
+        if path.is_file():
+            return path
+    return root / _PACKAGE_ENTRY_NAMES[0]
+
+
+def _package_source(pkg_dir: Path) -> PluginSource:
+    """把一个目录包目录解析成 :class:`PluginSource`（容错版，不抛异常）。"""
+    root = Path(pkg_dir)
+    manifest_path = root / "manifest.json"
+    return PluginSource(kind="package", root=root,
+                        entry=_package_entry_lenient(root, manifest_path),
+                        manifest=manifest_path)
+
+
+def _read_manifest(manifest_path: Path) -> dict:
+    """严格读取 manifest.json；任何问题都以 ``manifest.json:`` 开头的 ValueError 抛出。"""
+    try:
+        raw = manifest_path.read_text(encoding="utf-8")
+    except OSError as e:
+        raise ValueError(f"manifest.json: 无法读取（{e}）") from e
+    try:
+        data = json.loads(raw)
+    except ValueError as e:  # JSONDecodeError 是 ValueError 的子类
+        raise ValueError(f"manifest.json: 不是合法 JSON（{e}）") from e
+    if not isinstance(data, dict):
+        raise ValueError("manifest.json: 顶层必须是 JSON 对象")
+    return data
+
+
+def _declared_entry(root: Path, manifest: dict) -> Path | None:
+    """解析 manifest 声明的 ``entry``（相对包根）；越界/不存在分别报错。
+
+    越界检查用 ``is_relative_to`` 而不是字符串前缀：``plugins/a`` 与
+    ``plugins/ab`` 这类同前缀目录不会被混淆，``..`` 也一并挡掉。
+    """
+    declared = manifest.get("entry")
+    if not (isinstance(declared, str) and declared.strip()):
+        return None
+    entry = (root / declared).resolve()
+    if not entry.is_relative_to(root.resolve()):
+        raise ValueError("manifest.json: 入口路径越界")
+    if not entry.is_file():
+        raise ValueError("manifest.json: 缺少入口文件")
+    return entry
+
+
+def _package_meta_and_entry(root: Path, manifest_path: Path | None) -> tuple[dict, Path]:
+    """目录包的 ``(manifest 数据, 入口文件)``；失败抛带上下文的 ValueError。"""
+    path = Path(manifest_path) if manifest_path is not None else (root / "manifest.json")
+    data = _read_manifest(path)
+    entry = _declared_entry(root, data)
+    if entry is not None:
+        return data, entry
+    for filename in _PACKAGE_ENTRY_NAMES:
+        candidate = root / filename
+        if candidate.is_file():
+            return data, candidate
+    raise ValueError("缺少入口文件")
+
+
+def resolve_plugin_source(name: str, plugins_dir: Path | None = None) -> PluginSource | None:
+    """解析插件名对应的来源：目录包优先，其次单文件；不合法/不存在返回 None。
+
+    ``plugins_dir`` 缺省取模块级 ``PLUGINS_DIR``（**函数内**取，不在默认参数里
+    固化——测试与脚本会在运行期把它指到临时目录）。
+    """
+    if not plugin_name_ok(name) or name.startswith("_"):
+        return None
+    d = Path(plugins_dir) if plugins_dir is not None else PLUGINS_DIR
+    pkg_dir = d / name
+    if pkg_dir.is_dir() and (pkg_dir / "manifest.json").is_file():
+        return _package_source(pkg_dir)
+    py_file = d / f"{name}.py"
+    if py_file.is_file():
+        return PluginSource(kind="file", root=d, entry=py_file, manifest=None)
+    return None
+
+
+def _discover_plugins(plugins_dir: Path) -> dict[str, PluginSource]:
+    """扫描插件目录，返回 ``插件名 → PluginSource``（供加载与热加载共用）。
+
+    规则：
+    - 子目录：忽略 ``_`` 开头与 ``__pycache__``，名字必须过得去 ``plugin_name_ok``，
+      且含 ``manifest.json``，才算目录包；
+    - ``*.py``：忽略 ``_`` 开头，文件名（去后缀）过 ``plugin_name_ok``；
+    - 同名冲突（``foo.py`` 与 ``foo/`` 同时存在）：**目录包优先**，单文件跳过并告警——
+      目录包是「更完整的那份」（自带 manifest 与包内模块），静默择优比报错更符合
+      热加载「不因一个冲突卡住整轮扫描」的语义。
+    """
+    found: dict[str, PluginSource] = {}
+    d = Path(plugins_dir)
+    if not d.is_dir():
+        return found
+    try:
+        children = sorted(d.iterdir())
+    except OSError:
+        return found
+    for child in children:
+        if not child.is_dir():
+            continue
+        if child.name.startswith("_") or child.name == "__pycache__":
+            continue
+        if not plugin_name_ok(child.name):
+            continue
+        if not (child / "manifest.json").is_file():
+            continue
+        found[child.name] = _package_source(child)
+    for path in sorted(d.glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        name = path.stem
+        if not plugin_name_ok(name):
+            continue
+        if name in found:
+            logger.warning("[插件] 同名冲突：{} 同时存在目录包与单文件，目录包优先（跳过 {}）",
+                           name, path.name)
+            continue
+        found[name] = PluginSource(kind="file", root=d, entry=path, manifest=None)
+    return found
+
+
+def _coerce_source(value: Path | PluginSource) -> PluginSource | None:
+    """把 ``Path`` / :class:`PluginSource` 统一成 PluginSource（Path 可为 .py 或包目录）。"""
+    if isinstance(value, PluginSource):
+        return value
+    try:
+        path = Path(value)
+    except TypeError:
+        return None
+    if path.is_dir():
+        return _package_source(path)
+    return PluginSource(kind="file", root=path.parent, entry=path, manifest=None)
+
+
+def _source_name(source: PluginSource) -> str:
+    """插件名：目录包取包目录名，单文件取入口文件名（去后缀）。"""
+    return source.root.name if source.kind == "package" else source.entry.stem
+
+
+def _source_mtime(source: PluginSource) -> float:
+    """来源的「内容新鲜度」时间戳。
+
+    目录包取 manifest 与入口的**最大值**：只改 manifest（例如调整 config_schema
+    或 display 元信息）也必须触发重载，否则前端看到的还是旧声明。
+    """
+    if source.kind == "package":
+        return max(_safe_mtime(source.manifest), _safe_mtime(source.entry))
+    return _safe_mtime(source.entry)
 
 
 # 轮询间隔（秒）
@@ -135,8 +369,8 @@ def _save_disabled(disabled: set[str]) -> None:
 @dataclass
 class PluginState:
     """记录一个插件的加载状态，用于热加载对比与管理 API 展示。"""
-    mtime: float = 0.0                    # 文件的最后修改时间
-    meta: dict = field(default_factory=dict)          # PLUGIN_META（无则空）
+    mtime: float = 0.0                    # 内容时间戳（目录包 = max(manifest, 入口)）
+    meta: dict = field(default_factory=dict)          # PLUGIN_META（目录包合并 manifest）
     tools: list[str] = field(default_factory=list)    # 该插件注册的工具名
     overridden: dict[str, FunctionTool] = field(default_factory=dict)  # 被覆盖的旧工具快照
     owned: dict[str, FunctionTool] = field(default_factory=dict)  # 工具名 → 本插件注册的对象（卸载按对象归属判断）
@@ -146,6 +380,7 @@ class PluginState:
     loaded: bool = False                # 是否成功加载
     disabled: bool = False              # 是否被禁用（用户手动）
     error: str = ""                     # 最近一次加载失败的错误信息
+    kind: str = "file"                  # 来源形态："file"（单文件）/ "package"（目录包）
 
 
 # 插件名 → 状态（进程内全局，供热加载与 API 使用）
@@ -191,22 +426,44 @@ def _build_ctx(name: str, state: PluginState):
     return PluginContext(name, state)
 
 
-def _load_module(path: Path, name: str, state: PluginState):
+def _purge_module_cache(name: str) -> None:
+    """清掉该插件的模块缓存：``plugin_<name>`` 以及全部 ``plugin_<name>.*``。
+
+    目录包的子模块（``plugin_<name>.helper``）也挂在 sys.modules 上；只清顶层
+    会让重载后的插件仍然 import 到上一版的子模块（改了 helper.py 却不生效）。
+    """
+    base = _module_name(name)
+    for key in [k for k in list(sys.modules) if k == base or k.startswith(base + ".")]:
+        sys.modules.pop(key, None)
+
+
+def _load_module(source: PluginSource, name: str, state: PluginState):
     """加载插件模块并执行 register()，返回模块（失败抛异常由调用方捕获）。"""
     # 清理旧模块缓存，确保 import 的是磁盘最新内容
-    sys.modules.pop(_module_name(name), None)
-    spec = importlib.util.spec_from_file_location(_module_name(name), path)
+    _purge_module_cache(name)
+    if source.kind == "package":
+        manifest_data, entry = _package_meta_and_entry(source.root, source.manifest)
+        # 目录包按「包」加载：__path__ 指向包目录，包内相对导入（from . import x）
+        # 才能解析到 plugin_<name>.x
+        search_paths: list[str] | None = [str(source.root)]
+    else:
+        manifest_data, entry = {}, source.entry
+        search_paths = None
+    spec = importlib.util.spec_from_file_location(
+        _module_name(name), entry, submodule_search_locations=search_paths)
     if spec is None or spec.loader is None:
-        raise ImportError(f"无法加载模块: {path}")
+        raise ImportError(f"无法加载模块: {entry}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[_module_name(name)] = module
     spec.loader.exec_module(module)
     # 元信息（可选）
     meta = getattr(module, "PLUGIN_META", None)
-    state.meta = dict(meta) if isinstance(meta, dict) else {}
+    module_meta = dict(meta) if isinstance(meta, dict) else {}
+    # 目录包：manifest.json 是「对外声明」，优先级高于代码里的 PLUGIN_META
+    state.meta = {**module_meta, **manifest_data} if source.kind == "package" else module_meta
     register = getattr(module, "register", None)
     if not callable(register):
-        raise ValueError(f"插件 {path.name} 未暴露 register() 函数")
+        raise ValueError(f"插件 {entry.name} 未暴露 register() 函数")
     ctx = _build_ctx(name, state)
     if ctx is not None and _register_takes_arg(register):
         register(ctx)
@@ -217,8 +474,6 @@ def _load_module(path: Path, name: str, state: PluginState):
 
 def _register_takes_arg(register) -> bool:
     """判断 register 是否接受位置参数（def register(ctx) → True；def register() → False）。"""
-    import inspect
-
     try:
         sig = inspect.signature(register)
     except (TypeError, ValueError):
@@ -229,18 +484,26 @@ def _register_takes_arg(register) -> bool:
     return False
 
 
-def load_plugin(path: Path) -> str | None:
-    """加载单个插件文件，返回插件名（失败返回 None；被禁用也返回 None）。
+def load_plugin(path_or_source: Path | PluginSource) -> str | None:
+    """加载一个插件，返回插件名（失败返回 None；被禁用也返回 None）。
 
-    v2 卸载语义：加载前快照全部工具，加载后对比得到
+    入参兼容三种形态：
+    - 单文件插件的 ``Path``（``plugins/x.py``）——v2 既有调用方全部走这条；
+    - 目录包的 ``Path``（``plugins/x/``）；
+    - 已解析好的 :class:`PluginSource`（热加载/管理 API 走这条，避免二次解析）。
+
+    v2 卸载语义不变：加载前快照全部工具，加载后对比得到
     - tools：本插件新注册的工具名；
     - overridden：被本插件覆盖的同名旧工具快照（卸载时精确恢复）。
     """
-    name = path.stem
+    source = _coerce_source(path_or_source)
+    if source is None:
+        return None
+    name = _source_name(source)
     if name.startswith("_"):  # 忽略 _ 开头（辅助文件/草稿）
         return None
     if name in _load_disabled():
-        _PLUGIN_STATE[name] = PluginState(disabled=True)
+        _PLUGIN_STATE[name] = PluginState(kind=source.kind, disabled=True)
         logger.info("[插件] 已禁用，跳过: {}", name)
         return None
     # 卸载该插件先前注册的能力（重载场景）
@@ -248,20 +511,22 @@ def load_plugin(path: Path) -> str | None:
     if prev and prev.loaded:
         _teardown(name, prev)
     before = _registered_tools_before()
-    state = PluginState(mtime=_safe_mtime(path))
+    state = PluginState(kind=source.kind, mtime=_source_mtime(source))
     try:
-        _load_module(path, name, state)
+        _load_module(source, name, state)
     except Exception as e:
-        logger.exception("[插件] 加载失败: {}", path.name)
+        logger.exception("[插件] 加载失败: {}", name)
         # 加载失败：先把本次 register() 中途已注册/覆盖的工具精确回滚，
         # 避免"半注册"工具残留（旧版只在热重载路径清理，初次加载路径漏了）
         try:
             _rollback_registry(before)
             _cleanup_context(name)
+            _purge_module_cache(name)
         except Exception:
             logger.exception("[插件] 加载失败回滚异常: {}", name)
-        # 清空状态（若之前有工具已卸载，保持卸载）
-        _PLUGIN_STATE[name] = PluginState(mtime=0.0, loaded=False,
+        # 清空状态（若之前有工具已卸载，保持卸载）；kind 与 error 都留痕，
+        # 管理面板才能告诉用户「这是目录包，坏在 manifest 第几行」
+        _PLUGIN_STATE[name] = PluginState(kind=source.kind, mtime=0.0, loaded=False,
                                           error=f"{type(e).__name__}: {e}")
         return None
     after = _registered_tools_before()
@@ -325,7 +590,7 @@ def unload_plugin(name: str) -> bool:
     removed = len(state.tools)
     if state.loaded:
         _teardown(name, state)
-    sys.modules.pop(_module_name(name), None)
+    _purge_module_cache(name)
     _PLUGIN_STATE.pop(name, None)
     return removed > 0
 
@@ -335,10 +600,20 @@ def set_disabled(name: str, disabled: bool) -> bool:
     if not plugin_name_ok(name):
         return False
     if disabled:
-        if not _PLUGIN_STATE.get(name) and not (PLUGINS_DIR / f"{name}.py").exists():
+        source = resolve_plugin_source(name)
+        prev = _PLUGIN_STATE.get(name)
+        if not prev and source is None:
             return False
         unload_plugin(name)
-        st = _PLUGIN_STATE.setdefault(name, PluginState())
+        st = _PLUGIN_STATE.get(name)
+        if st is None:
+            # 卸载会把状态整条弹掉；这里补建一条「禁用记录」，kind 按磁盘来源如实
+            # 标注（否则目录包在禁用后会显示成单文件插件），error 也一并留住——
+            # 「启用失败 → 回滚为禁用」时管理面板还要把加载错误显示给用户。
+            kind = (prev.kind if prev is not None
+                    else (source.kind if source is not None else "file"))
+            st = PluginState(kind=kind, error=prev.error if prev is not None else "")
+            _PLUGIN_STATE[name] = st
         st.disabled = True
     else:
         st = _PLUGIN_STATE.get(name)
@@ -366,11 +641,11 @@ def enable_plugin(name: str) -> bool:
     """
     if not plugin_name_ok(name):
         return False
-    path = PLUGINS_DIR / f"{name}.py"
-    if not path.exists():
+    source = resolve_plugin_source(name)
+    if source is None:
         return False
     set_disabled(name, False)
-    if load_plugin(path) is None:
+    if load_plugin(source) is None:
         set_disabled(name, True)
         return False
     st = _PLUGIN_STATE.get(name)
@@ -388,7 +663,9 @@ def plugin_states() -> dict[str, dict]:
             "version": st.meta.get("version", ""),
             "description": st.meta.get("description", ""),
             "author": st.meta.get("author", ""),
+            "kind": st.kind,
             "ui_capabilities": _meta_capabilities(st.meta),
+            "config_schema": _meta_config_schema(st.meta),
             "tools": list(st.tools),
             "routes": list(st.routes),
             "tasks": list(st.tasks),
@@ -418,6 +695,182 @@ def _meta_capabilities(meta: dict) -> list[str]:
     if not isinstance(raw, (list, tuple, set, frozenset)):
         return []
     return sorted({c.strip() for c in raw if isinstance(c, str) and c.strip()})
+
+
+# ---- 自描述配置（Slice 1：manifest.json / PLUGIN_META 的 config_schema） ----
+#
+# 插件用 ``config_schema`` 声明「我有哪些可配置项」，后端据此**校验写入**并给前端
+# 渲染表单。声明写坏（类型不认识、select 没 options、default 类型不符）时一律
+# **丢弃该条目**，绝不抛异常：一份坏声明不该让整个插件列表/配置接口 500，用户
+# 还能在管理面板里看到其余可配置项并修正 manifest。
+
+#: 允许的配置项类型。
+CONFIG_SCHEMA_TYPES: frozenset[str] = frozenset({"boolean", "string", "number", "select"})
+
+#: 配置项 key 的合法形态（只允许字母/数字/下划线，避免前端拿它当 JSON 路径或
+#: 拼选择器时出怪）。
+_CONFIG_KEY_RE = re.compile(r"[A-Za-z0-9_]+")
+
+#: 数值型配置项可保留的边界字段。
+_NUMERIC_BOUNDS: tuple[str, ...] = ("min", "max", "step")
+
+
+def _is_finite_number(value: object) -> bool:
+    """``int | float`` 且非 bool、非 NaN/Inf（超大 int 也按有限处理）。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except (OverflowError, ValueError):  # 超出 float 范围的天文 int
+        return True
+
+
+def _normalize_options(raw: object) -> list[dict]:
+    """把 select 的 options 规整成 ``[{"value", "label"}, ...]``（去坏条目、去重）。"""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    options: list[dict] = []
+    seen: list[object] = []
+    for item in raw:
+        if isinstance(item, str):
+            value: object = item
+            label = item
+        elif isinstance(item, dict) and "value" in item:
+            value = item.get("value")
+            raw_label = item.get("label")
+            label = raw_label if isinstance(raw_label, str) and raw_label else str(value)
+        else:
+            continue
+        if isinstance(value, bool):
+            pass
+        elif isinstance(value, (int, float)):
+            if not _is_finite_number(value):
+                continue
+        elif not isinstance(value, str):
+            continue
+        if any(type(existing) is type(value) and existing == value for existing in seen):
+            continue
+        seen.append(value)
+        options.append({"value": value, "label": label})
+    return options
+
+
+def _value_in_options(value: object, options: list[dict]) -> bool:
+    """值是否命中某个 option（比 ``in`` 更严：True 不会命中 1，1 不会命中 True）。"""
+    return any(type(option["value"]) is type(value) and option["value"] == value
+               for option in options)
+
+
+def _normalize_config_item(item: dict) -> dict | None:
+    """规范化单个配置项声明；不合规返回 None（静默丢弃）。"""
+    key = item.get("key")
+    if not isinstance(key, str):
+        return None
+    key = key.strip()
+    if not _CONFIG_KEY_RE.fullmatch(key):
+        return None
+    ctype = item.get("type")
+    if ctype not in CONFIG_SCHEMA_TYPES:
+        return None
+    raw_label = item.get("label")
+    label = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else key
+    raw_description = item.get("description")
+    description = raw_description if isinstance(raw_description, str) else ""
+    normalized: dict = {
+        "key": key,
+        "type": ctype,
+        "label": label,
+        "description": description,
+    }
+
+    if ctype == "select":
+        options = _normalize_options(item.get("options"))
+        if not options:  # 没得选的选择题不是选择题
+            return None
+        normalized["options"] = options
+        default = item.get("default")
+        normalized["default"] = (default if _value_in_options(default, options)
+                                 else options[0]["value"])
+        return normalized
+
+    if ctype == "boolean":
+        default = item.get("default")
+        normalized["default"] = default if isinstance(default, bool) else False
+        return normalized
+
+    if ctype == "string":
+        default = item.get("default")
+        normalized["default"] = default if isinstance(default, str) else ""
+        max_length = item.get("max_length")
+        if isinstance(max_length, int) and not isinstance(max_length, bool) and max_length > 0:
+            normalized["max_length"] = max_length
+        return normalized
+
+    # number
+    default = item.get("default")
+    normalized["default"] = default if _is_finite_number(default) else 0
+    for name in _NUMERIC_BOUNDS:
+        bound = item.get(name)
+        if _is_finite_number(bound):
+            normalized[name] = bound
+    return normalized
+
+
+def _meta_config_schema(meta: dict) -> list[dict]:
+    """从一份 meta / manifest 里取出规范化的 ``config_schema``（坏条目静默丢弃）。
+
+    支持两种写法：
+    - ``dict[str, dict]``：键即配置名（``{"enabled": {"type": "boolean"}}``）；
+    - ``list[dict]``：每项自带 ``key``。
+    """
+    if not isinstance(meta, dict):
+        return []
+    raw = meta.get("config_schema")
+    candidates: list[dict] = []
+    if isinstance(raw, dict):
+        for key, spec in raw.items():
+            if not isinstance(key, str):
+                continue
+            item = dict(spec) if isinstance(spec, dict) else {}
+            item["key"] = key  # 映射键即权威配置名
+            candidates.append(item)
+    elif isinstance(raw, (list, tuple)):
+        candidates = [dict(spec) for spec in raw if isinstance(spec, dict)]
+    else:
+        return []
+    schema: list[dict] = []
+    for item in candidates:
+        normalized = _normalize_config_item(item)
+        if normalized is not None:
+            schema.append(normalized)
+    return schema
+
+
+def normalize_config_schema(meta: dict) -> list[dict]:
+    """公共别名：供 ``context.py`` / ``api/plugins.py`` 复用同一套规范化规则。"""
+    return _meta_config_schema(meta)
+
+
+def get_plugin_config_schema(name: str) -> list[dict]:
+    """某个插件声明的可配置项（已加载取 meta；禁用中的目录包退回去读 manifest）。
+
+    为什么禁用态还要兜一层：用户在管理面板里禁用一个插件后仍应能看到并修改它的
+    配置（例如先关掉再调参数）。此时 ``_PLUGIN_STATE`` 里的 meta 是空的，只有
+    磁盘上的 manifest.json 还留着声明，所以直接把它读出来规范化。
+    """
+    if not isinstance(name, str) or not name:
+        return []
+    state = _PLUGIN_STATE.get(name)
+    if state is not None and state.meta:
+        return _meta_config_schema(state.meta)
+    source = resolve_plugin_source(name)
+    if source is None or source.kind != "package" or source.manifest is None:
+        return []
+    try:
+        manifest = _read_manifest(source.manifest)
+    except ValueError:
+        return []
+    return _meta_config_schema(manifest)
 
 
 def is_plugin_enabled(name: str) -> bool:
@@ -455,19 +908,23 @@ def has_capability(cap: str) -> bool:
 
 
 def load_all_plugins(plugins_dir: Path | None = None) -> list[str]:
-    """扫描插件目录，加载所有未禁用的插件，返回成功加载的插件名列表。"""
+    """扫描插件目录，加载所有未禁用的插件，返回成功加载的插件名列表。
+
+    发现逻辑与热加载共用 :func:`_discover_plugins`（目录包 + 单文件，目录包优先）。
+    """
     d = plugins_dir or PLUGINS_DIR
     if not d.exists():
         return []
     loaded: list[str] = []
-    for path in sorted(d.glob("*.py")):
-        name = load_plugin(path)
-        if name:
+    for name, source in sorted(_discover_plugins(d).items()):
+        if load_plugin(source):
             loaded.append(name)
     return loaded
 
 
-def _safe_mtime(path: Path) -> float:
+def _safe_mtime(path: Path | None) -> float:
+    if path is None:
+        return 0.0
     try:
         return path.stat().st_mtime
     except OSError:
@@ -480,11 +937,8 @@ def _scan_watch(plugins_dir: Path) -> None:
     if not d.exists():
         return
     disabled = _load_disabled()
-    # 磁盘上的 .py 文件（忽略 _ 开头），key 用插件名（不含 .py）
-    disk: dict[str, Path] = {}
-    for p in d.glob("*.py"):
-        if not p.name.startswith("_"):
-            disk[p.stem] = p
+    # 磁盘上发现的插件（目录包 + 单文件，目录包优先）
+    disk = _discover_plugins(d)
 
     disk_names = set(disk)
     mem_names = set(_PLUGIN_STATE)
@@ -493,36 +947,40 @@ def _scan_watch(plugins_dir: Path) -> None:
     for name in disk_names & disabled:
         st = _PLUGIN_STATE.get(name)
         if st is None or st.loaded:
-            _PLUGIN_STATE[name] = PluginState(mtime=_safe_mtime(disk[name]), disabled=True)
+            _PLUGIN_STATE[name] = PluginState(kind=disk[name].kind,
+                                              mtime=_source_mtime(disk[name]),
+                                              disabled=True)
 
-    # 1) 删除的插件
+    # 1) 删除的插件（目录包 = 整个目录或 manifest.json 不见了）
     for name in mem_names - disk_names:
         st = _PLUGIN_STATE.get(name)
         if st is not None and st.disabled:
-            continue  # 禁用中的插件文件暂时移走不算删除，保留禁用状态
-        logger.info("[热加载] 插件文件已删除，卸载: {}", name)
+            continue  # 禁用中插件的源暂时移走不算删除，保留禁用状态
+        logger.info("[热加载] 插件已删除，卸载: {}", name)
         unload_plugin(name)
 
     # 2) 新增 / 修改的插件（禁用的除外）
-    for name, path in disk.items():
+    for name in sorted(disk):
         if name in disabled:
             continue
-        mtime = _safe_mtime(path)
+        source = disk[name]
+        mtime = _source_mtime(source)
         state = _PLUGIN_STATE.get(name)
         if state is None or (state.disabled and not state.loaded):
             # 新增（或刚从禁用恢复）
-            logger.info("[热加载] 发现新插件: {}.py", name)
-            if load_plugin(path):
-                logger.info("[热加载] 已加载新插件: {}.py", name)
+            logger.info("[热加载] 发现新插件: {}", name)
+            if load_plugin(source):
+                logger.info("[热加载] 已加载新插件: {}", name)
         elif not state.loaded:
-            # 上次加载失败，重试
-            if load_plugin(path):
-                logger.info("[热加载] 已重新加载插件: {}.py", name)
+            # 上次加载失败（例如 manifest 写坏）：每轮都重试，修好即自动恢复
+            logger.info("[热加载] 上次加载失败，重试: {}", name)
+            if load_plugin(source):
+                logger.info("[热加载] 已重新加载插件: {}", name)
         elif abs(mtime - state.mtime) > 0.01:
-            # 内容变化 → 重载
-            logger.info("[热加载] 插件变化，重载: {}.py", name)
-            if load_plugin(path):
-                logger.info("[热加载] 重载完成: {}.py", name)
+            # 内容变化（目录包含 manifest 变化）→ 重载
+            logger.info("[热加载] 插件变化，重载: {}", name)
+            if load_plugin(source):
+                logger.info("[热加载] 重载完成: {}", name)
 
 
 async def watch_plugins(plugins_dir: Path | None = None) -> None:

@@ -29,6 +29,7 @@ from ..core import affection
 from ..core.effect_ledger import EffectLedger
 from ..core.log import logger
 from ..foundation.events import TurnCommitted
+from ..plugins import context as plugin_context
 from . import hooks
 
 if TYPE_CHECKING:  # 仅类型用；运行期不存在 committer → preprocessor 的反向依赖
@@ -374,9 +375,32 @@ class PostTurnCommitter:
                 pass
 
         # 本轮成功提交：事件是旁路，订阅方异常不影响已返回的回复。
+        committed_at = hooks.now().isoformat()
         hooks.publish(
-            TurnCommitted(user_id=user_id, turn_id=str(turn.turn_id or ""), committed_at=hooks.now().isoformat())
+            TurnCommitted(user_id=user_id, turn_id=str(turn.turn_id or ""), committed_at=committed_at)
         )
+
+        # 6.3) 插件 after_turn 插槽（v4）：一轮真的落库之后才派发，且**没有插件关心时
+        # 一次都不派发**——多派一个空任务会让「每轮派发了几个后台任务」这件事失真，
+        # 也让既有用例的调用计数断言无谓地变红。
+        #
+        # 走 spawn_memory_task 而不是 await：钩子属于「场面话已经说完」之后的旁路动作，
+        # 慢钩子（本地小模型/落盘/推送）不该挡住回复返回。临时轮在 commit() 里已经
+        # 提前 return，走不到这里，因此不会给插件发一条「不存在的对话」。
+        if plugin_context.has_after_turn_hooks():
+            try:
+                summary = plugin_context.TurnSummary(
+                    user_id=user_id,
+                    turn_id=str(turn.turn_id or ""),
+                    text=text,
+                    reply=reply,
+                    persona_name=turn.persona_name,
+                    committed_at=committed_at,
+                    mock=bool(mock),
+                )
+                self.spawn_memory_task(plugin_context.run_after_turn_hooks(summary))
+            except Exception:
+                logger.exception("[orchestration] after_turn 后台任务启动失败")
         return reply
 
 

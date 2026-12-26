@@ -1062,6 +1062,28 @@ class PluginSourceResponse(ApiBase):
     source: str = ""
 
 
+class PluginConfigResponse(ApiBase):
+    """``GET|PUT /api/plugins/{name}/config``：自描述配置声明 + 当前值 + 默认值。
+
+    字段名刻意叫 ``config_schema``（不是 ``schema``）：``schema`` 在
+    ``BaseModel`` 上是 Pydantic 保留名（v1 的 ``BaseModel.schema()`` 方法、v2 的
+    ``model_json_schema``），叫 ``schema`` 会踩到方法名冲突/弃用告警。这个契约
+    前端已经在用，改名等于破坏兼容，所以保持 ``config_schema``。
+    """
+
+    ok: bool = True
+    name: str = ""
+    config_schema: Rows = []
+    values: Row = {}
+    defaults: Row = {}
+
+
+class PluginConfigUpdate(BaseModel):
+    """``PUT /api/plugins/{name}/config`` 的请求体：只带要改的键。"""
+
+    values: dict[str, Any]
+
+
 __all__ = [
     "ApiBase",
     "OkResponse",
@@ -1100,6 +1122,8 @@ __all__ = [
     "McpServerListResponse",
     "McpServerRegisterResponse",
     "PluginDetailResponse",
+    "PluginConfigResponse",
+    "PluginConfigUpdate",
     "PluginListResponse",
     "PluginSourceResponse",
     "SharedResourceGrantResponse",

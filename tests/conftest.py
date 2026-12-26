@@ -92,6 +92,9 @@ _CACHED_MODULE_PATHS: dict[str, tuple[tuple[str, str | None], ...]] = {
     ),
     "backend.core.mood_rules": (("_RULES_PATH", "mood_rules.json"),),
     "backend.plugins.loader": (("_STATE_FILE", "plugins.json"),),
+    # Slice 1：插件配置落盘路径。它的 mtime 缓存键里带路径（见
+    # context._load_all_configs），所以这里只要把常量改到新目录，缓存就自动失效。
+    "backend.plugins.context": (("_CONFIG_FILE", "plugin_configs.json"),),
     "backend.tools.audit": (("_LOG_PATH", "tool_log.jsonl"),),
     "backend.tools.mcp_server": (("_PERSIST_PATH", "mcp_servers.json"),),
     "backend.api.images": (("_DATA_DIR", None),),
@@ -191,6 +194,12 @@ def _reset_module_caches() -> None:
     loader = sys.modules.get("backend.plugins.loader")
     if loader is not None and hasattr(loader, "_disabled_cache"):
         loader._disabled_cache = None
+
+    plugctx = sys.modules.get("backend.plugins.context")
+    if plugctx is not None and hasattr(plugctx, "_config_cache"):
+        # 缓存键里本就带 (路径, mtime)，换目录会自动失效；这里再显式清一次，
+        # 是为了同一路径下「文件被改写但 mtime 精度撞车」的极端情况也不串用例。
+        plugctx._config_cache = None
 
 def _snapshot_config() -> dict:
     """快照 config 的全部可变属性（夹具进入前的那一份）。"""

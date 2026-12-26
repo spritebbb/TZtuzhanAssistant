@@ -7,16 +7,23 @@
 - 工具调用方式：LLM 用原生 Function Calling（首选）或 ```tool {json}``` 代码块发起，
   经 ToolRegistry 分发
 - 统一执行管线：参数校验 → 确认钩子（confirm_hook）→ 执行 → 结果压缩 → 审计
+- 工具观察者（``set_tool_observers``）：执行前/执行后各一次回调，**由插件层注入**
+  （``backend.plugins.context`` 在 import 期调用）。本模块**不导入** ``backend.plugins``
+  也不导入 ``backend.orchestration``——``plugins.loader`` 已经依赖 ``tools.base``，
+  反向导入会立刻成环，所以这里只认「两个可调用对象」，不认识插件这个概念。
 """
 from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
+import inspect
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from ..core.log import logger
 from ..models.tool import ToolResult, ToolSpec
 
 # 工具类别（用于决定是否需要确认 / 提示分组）
@@ -197,6 +204,13 @@ class ToolRegistry:
     #   allow/None：放行；deny：用户拒绝（按拒绝结果返回给 LLM）；
     #   blocked：直接拒绝（不弹确认，危险命令白名单用）
     _confirm_hook: Callable[..., Awaitable[str]] | None = None
+    # 工具观察者：(before, after)；None 表示没有插件关心。
+    #   before(name, args_copy, ctx_copy) -> Any | awaitable
+    #   after(name, args_copy, result_copy) -> Any | awaitable
+    # 两个回调拿到的都是**深拷贝**，返回值一律忽略——观察者只能看，不能改执行。
+    # 注入点固定在 backend.plugins.context（模块级 set_tool_observers），
+    # 本模块不认识插件（见模块 docstring 的导入环说明）。
+    _tool_observers: tuple[Callable[..., Any], Callable[..., Any]] | None = None
 
     @classmethod
     def _snapshot(cls) -> dict[str, FunctionTool]:
@@ -283,6 +297,23 @@ class ToolRegistry:
         return cls._confirm_hook
 
     @classmethod
+    def set_tool_observers(
+        cls,
+        before: Callable[..., Any] | None,
+        after: Callable[..., Any] | None,
+    ) -> None:
+        """注入工具观察者（与 :meth:`set_confirm_hook` 同构）。
+
+        两个都为 None 时整体置空——「没有插件关心」和「有观察者但某一侧为空」
+        是两种状态：前者走零开销的 ``is None`` 短路，后者仍要按侧判断。
+        """
+        cls._tool_observers = None if before is None and after is None else (before, after)
+
+    @classmethod
+    def get_tool_observers(cls) -> tuple[Callable[..., Any], Callable[..., Any]] | None:
+        return cls._tool_observers
+
+    @classmethod
     async def execute(cls, name: str, args: dict, ctx: dict | None = None) -> ToolResult:
         """统一执行管线：查工具 → 确认钩子 → 执行 → 审计。
 
@@ -326,8 +357,51 @@ class ToolRegistry:
                                   elapsed_ms=ms(t0))
 
         # 3) 执行
+        # 执行前给观察者一次机会（插件 before_tool 钩子）。三条早退路径——未知工具、
+        # critical 拦截、确认 deny/blocked——都在上面 return 了，因此**不会**触发观察者：
+        # 「没执行的工具」不该给插件发 before/after，否则插件统计的调用数与真实执行数
+        # 就对不上。副本深拷贝，观察者怎么改都影响不到真正的 args/ctx。
+        observers = cls._tool_observers
+        if observers is not None and observers[0] is not None:
+            try:
+                args_copy = copy.deepcopy(args)
+            except Exception:
+                args_copy = dict(args)
+            source_ctx = ctx if ctx is not None else {}
+            try:
+                ctx_copy = copy.deepcopy(source_ctx)
+            except Exception:
+                ctx_copy = dict(source_ctx)
+            try:
+                pending = observers[0](name, args_copy, ctx_copy)
+                if inspect.isawaitable(pending):
+                    await pending
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("[tools] before_tool 观察者执行失败（跳过）：{}", name)
         result = await tool.execute(args, ctx)
         result.confirmed = confirmed
+        # 执行后给观察者一次机会（插件 after_tool 钩子）。此时 result 已定型，
+        # 给出去的是 model_dump() 的副本：观察者改副本不会改动返回给上层的 ToolResult。
+        observers = cls._tool_observers
+        if observers is not None and observers[1] is not None:
+            try:
+                args_after = copy.deepcopy(args)
+            except Exception:
+                args_after = dict(args)
+            try:
+                result_copy = copy.deepcopy(result.model_dump())
+            except Exception:
+                result_copy = dict(result.model_dump())
+            try:
+                pending = observers[1](name, args_after, result_copy)
+                if inspect.isawaitable(pending):
+                    await pending
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("[tools] after_tool 观察者执行失败（跳过）：{}", name)
 
         # 4) 审计
         from .audit import log_tool_call

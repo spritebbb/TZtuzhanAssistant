@@ -8,8 +8,10 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 import ConfirmDialog from '../ConfirmDialog.vue'
 import McpServersSection from './McpServersSection.vue'
+import PluginConfigForm from './PluginConfigForm.vue'
 import { apiFetch } from '../../api'
 import { useConfirmAction } from '../../composables/useConfirmAction'
+import type { PluginConfigField } from './PluginConfigForm.vue'
 
 const props = defineProps<{ personaName?: string }>()
 
@@ -19,6 +21,10 @@ interface PluginInfo {
   version: string
   description: string
   author: string
+  /** 插件形态：package（目录包 + manifest.json）或 legacy（单文件 .py） */
+  kind?: string
+  /** 自描述配置声明；只有声明了可配置项的插件才渲染「配置」按钮 */
+  config_schema?: PluginConfigField[]
   tools: string[]
   routes: string[]
   tasks: string[]
@@ -35,6 +41,17 @@ const pluginSource = ref('')
 const pluginSourceName = ref('')
 const loadError = ref('')
 const { confirmShow, confirmTitle, confirmBody, ask, settle } = useConfirmAction()
+
+/** 配置折叠态按插件名记账：轮询整份替换 plugins 数组时展开状态不受影响 */
+const expandedConfig = ref<Record<string, boolean>>({})
+
+function hasConfig(plugin: PluginInfo): boolean {
+  return (plugin.config_schema?.length ?? 0) > 0
+}
+
+function toggleConfig(name: string): void {
+  expandedConfig.value = { ...expandedConfig.value, [name]: !expandedConfig.value[name] }
+}
 
 let pluginTimer: ReturnType<typeof setInterval> | null = null
 
@@ -135,6 +152,12 @@ async function pluginAction(name: string, action: 'enable' | 'disable' | 'reload
         <span v-if="plugin.version" class="settings-card-meta">v{{ plugin.version }}</span>
         <span class="settings-status" :class="pluginStatus(plugin).cls">{{ pluginStatus(plugin).label }}</span>
         <span class="settings-card-actions">
+          <button
+            v-if="hasConfig(plugin)" type="button" class="settings-btn"
+            :class="{ 'is-active': expandedConfig[plugin.name] }"
+            :aria-expanded="expandedConfig[plugin.name] ? 'true' : 'false'"
+            @click="toggleConfig(plugin.name)"
+          >{{ expandedConfig[plugin.name] ? '收起' : '配置' }}</button>
           <button type="button" class="settings-btn" @click="viewSource(plugin.name)">源码</button>
           <button
             v-if="plugin.disabled" type="button" class="settings-btn"
@@ -159,6 +182,10 @@ async function pluginAction(name: string, action: 'enable' | 'disable' | 'reload
         <span v-for="task in plugin.tasks" :key="'k' + task" class="settings-chip" title="定时任务">⏱ {{ task }}</span>
         <span v-for="(count, key) in (plugin.hooks || {})" :key="'h' + key" class="settings-chip" title="钩子">🪝 {{ key }}×{{ count }}</span>
       </div>
+      <PluginConfigForm
+        v-if="hasConfig(plugin) && expandedConfig[plugin.name]"
+        :plugin-name="plugin.name" :schema="plugin.config_schema ?? []"
+      />
       <p v-if="plugin.error" class="settings-msg is-error" role="alert">{{ plugin.error }}</p>
     </article>
     <p v-if="pluginMsg" class="settings-msg" :class="{ 'is-error': pluginMsg.startsWith('✗') }"
