@@ -73,9 +73,9 @@ async def arbitrate_and_forget(user_id: str, text: str, recent_context: str = ""
         logger.warning("[记忆纠偏] {} 的仲裁调用失败，本次不删", user_id)
         return []
 
-    from .daily import _parse_json
+    from .llm_json import parse_llm_json
 
-    data = _parse_json(resp)
+    data = parse_llm_json(resp)
     raw_ids = data.get("wrong_ids") if isinstance(data, dict) else None
     if not isinstance(raw_ids, list) or not raw_ids:
         return []

@@ -10,6 +10,8 @@ from datetime import date, datetime, timedelta
 
 from . import affection
 from .llm import chat
+from .llm_json import parse_llm_json
+from .llm_json import repair_truncated_json as _repair_truncated_json
 from .log import logger
 from .pipeline import clean_address
 from .userdb import db, list_facts
@@ -71,53 +73,9 @@ STYLE_MAP_PROMPT = """你是表达观察员。根据对话，总结「用户在�
 
 
 def _parse_json(resp: str) -> dict:
-    """解析 LLM 返回的 JSON，容忍常见噪声；截断时尽力补全。"""
-    text = resp.strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-    if text.startswith("json"):
-        text = text[4:].strip()
-    try:
-        data = json.loads(text)
-        return data if isinstance(data, dict) else {}
-    except json.JSONDecodeError:
-        pass
-    # 截断修复：LLM（尤其推理模型）可能因 max_tokens 被切断，
-    # 尝试补全未闭合的引号/数组/对象后再解析。
-    repaired = _repair_truncated_json(text)
-    if repaired is not None:
-        return repaired
-    return {}
-
-
-def _repair_truncated_json(text: str) -> dict | None:
-    """尽力修复被截断的 JSON（补全引号/方括号/花括号），失败返回 None。"""
-    t = text
-    try:
-        data = json.loads(t)
-        return data if isinstance(data, dict) else None
-    except json.JSONDecodeError:
-        pass
-    candidates = []
-    # 字符串值被切断（引号数成奇数）：补闭合引号，并连同括号一起闭合
-    if t.count('"') % 2 == 1:
-        candidates.append(t + '"')
-        candidates.append(t + '"]}')
-        candidates.append(t + '"]')
-        candidates.append(t + '"}')
-    for extra in ("]}", "}]", "]", "}"):
-        candidates.append(t + extra)
-    seen = set()
-    for cand in candidates:
-        if cand in seen:
-            continue
-        seen.add(cand)
-        try:
-            data = json.loads(cand)
-            return data if isinstance(data, dict) else None
-        except json.JSONDecodeError:
-            continue
-    return None
+    """兼容入口：显式传入本模块命名空间下的 _repair_truncated_json，
+    保证 patch("backend.core.daily._repair_truncated_json") 仍然生效。"""
+    return parse_llm_json(resp, repair=_repair_truncated_json)
 
 
 async def run_daily_batch(user_id: str, day: date) -> None:
