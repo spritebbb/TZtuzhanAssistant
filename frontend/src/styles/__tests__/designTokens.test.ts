@@ -542,4 +542,29 @@ describe('Phase 3 · 设计系统 Token 门禁', () => {
     expect(sheet.match(/#[0-9a-fA-F]{3,8}\b/)?.[0], 'session-list.css 出现裸 hex 色值').toBeUndefined()
     expect(sheet.match(/rgba?\(/)?.[0], 'session-list.css 出现 rgba() 字面量').toBeUndefined()
   })
+
+  // Phase 3 · Slice 3.7（NP-11 迷你速聊窗）：这扇窗是独立入口（minichat.html → mini-main.ts），
+  // 不加载 style.css，所以它的样式必须自己走语义层——否则 20 套主题在这扇窗里一张都不跟。
+  // 门禁：MiniChat.vue <= 180 行且零 <style> 块；styles/mini-chat.css 零裸 #hex / rgba()；
+  // 入口必须显式引入 primitives → themes → mini-chat 三张表（漏一张就是裸样式窗口）。
+  it('MiniChat.vue 与 styles/mini-chat.css 行数达标、零 <style>、零裸色值', () => {
+    const vueFile = join(SRC, 'components', 'MiniChat.vue')
+    const source = readFileSync(vueFile, 'utf8')
+    const lines = source.split(/\r?\n/).length
+    expect(lines, `MiniChat.vue 行数 ${lines} 超过 180 行上限`).toBeLessThanOrEqual(180)
+    expect(
+      styleOnly(source).trim(),
+      'MiniChat.vue 不应再自带 <style>（样式全部在 styles/mini-chat.css）',
+    ).toBe('')
+
+    const sheet = stripComments(readFileSync(join(SRC, 'styles', 'mini-chat.css'), 'utf8'))
+    expect(sheet.match(/#[0-9a-fA-F]{3,8}\b/)?.[0], 'mini-chat.css 出现裸 hex 色值').toBeUndefined()
+    expect(sheet.match(/rgba?\(/)?.[0], 'mini-chat.css 出现 rgba() 字面量').toBeUndefined()
+
+    // 独立入口必须显式引入三层设计系统（顺序：原子层 → 语义层 → 本窗组件层）
+    const entry = readFileSync(join(SRC, 'mini-main.ts'), 'utf8')
+    for (const css of ['primitives.css', 'themes.css', 'mini-chat.css']) {
+      expect(entry, `mini-main.ts 缺少对 styles/${css} 的引入`).toContain(`./styles/${css}`)
+    }
+  })
 })

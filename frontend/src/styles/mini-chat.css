@@ -1,0 +1,165 @@
+/* ===== NP-11 迷你速聊窗（minichat.html）组件层 =====
+   MiniChat.vue 原 <style scoped> 的样式全部搬到这里（Phase 3 · 清理遗留样式）：
+   组件文件只剩结构与行为（0 个 <style>），行数门与「零裸色值」门都能稳定通过。
+
+   入口是 src/mini-main.ts，不走 style.css（主窗那张全局表不该被带进这扇小窗），
+   所以三层设计系统在入口里显式引入，顺序同 style.css：原子层 → 语义层 → 本文件。
+
+   约定：
+   1. 规则全部挂在本窗专属的 `.mini*` 类名上（原 scoped 的天然作用域），
+      拆掉 scoped 后既不会外溢到主窗，也不会被主窗的样式反灌；
+   2. 取值只走语义层 Token（themes.css 的 10 套预设 × 亮/暗 = 20 组合），
+      需要透明度时一律用 color-mix(in srgb, <语义Token> <比例>%, transparent) 现算，
+      因此这里不允许出现任何裸色值，主题切换自动跟随。
+*/
+
+/* ───────────── 1 窗口骨架 ───────────── */
+
+.mini {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) 14px;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--surface-glass-drawer) 92%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand-solid) 35%, transparent);
+  border-radius: var(--radius-lg);
+  backdrop-filter: blur(10px);
+  font-family: inherit;
+  color: var(--text-primary);
+}
+
+.mini-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* ───────────── 2 状态点 + 呼吸动画 ───────────── */
+
+.mini-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand-solid);
+  flex-shrink: 0;
+}
+
+.mini-dot.live {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+/* ───────────── 3 输入行 ───────────── */
+
+.mini-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 8px 12px;
+  outline: none;
+}
+
+.mini-input:focus {
+  border-color: var(--brand-solid);
+}
+
+.mini-input::placeholder {
+  color: var(--text-muted);
+}
+
+.mini-stop {
+  border: none;
+  border-radius: 8px;
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+  width: 32px;
+  height: 32px;
+  cursor: pointer;
+  flex-shrink: 0;
+  font-size: 0.7rem;
+}
+
+/* ───────────── 4 回复区 ───────────── */
+
+.mini-reply {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  font-size: 0.84rem;
+  line-height: 1.65;
+}
+
+.mini-tool {
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  margin-bottom: 4px;
+}
+
+.mini-confirm {
+  color: var(--status-warn);
+  font-size: 0.76rem;
+}
+
+.mini-confirm-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: 6px;
+}
+
+/* ───────────── 5 确认按钮与错误行 ───────────── */
+
+.mini-btn {
+  border: 1px solid var(--border-glass);
+  border-radius: 8px;
+  padding: 4px 14px;
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+}
+
+.mini-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mini-btn.allow {
+  color: var(--status-ok);
+  border-color: color-mix(in srgb, var(--status-ok) 50%, transparent);
+}
+
+/* 拒绝与错误同色（原样式 .mini-error 只有 color，border-color 对无边框的 div 无副作用） */
+.mini-btn.deny,
+.mini-error {
+  color: var(--status-danger);
+  border-color: color-mix(in srgb, var(--status-danger) 40%, transparent);
+}
+
+.mini-error {
+  font-size: 0.8rem;
+}
+
+.mini-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ───────────── 6 降低动效偏好 ───────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .mini-dot.live {
+    animation: none;
+  }
+}
