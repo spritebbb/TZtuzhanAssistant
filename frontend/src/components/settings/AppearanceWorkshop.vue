@@ -7,7 +7,7 @@
 import { computed } from 'vue'
 
 import { hasAppPinia } from '../../stores/piniaGuard'
-import { BUILTIN_WALLPAPER, useShellStore } from '../../stores/shell'
+import { BUILTIN_WALLPAPER, builtinCharacterWallpaper, useShellStore } from '../../stores/shell'
 import { FLAVOR_PACKS } from '../../themes/flavorPacks'
 import { THEME_PRESETS, type ColorMode, type FlavorPackId, type ThemePresetId, type WallpaperKind, type WidgetMode } from '../../themes/themeTypes'
 
@@ -35,15 +35,16 @@ const widgetModes = [
 
 const flavorOptions = Object.values(FLAVOR_PACKS).map(pack => ({ id: pack.id, label: pack.label }))
 
-/** 壁纸类型切换：实景回到内置图，纯渐变清空图片，角色立绘保留已上传的图 */
+/** 壁纸类型切换：实景回到内置图，纯渐变清空图片，角色立绘优先保留已上传图、否则载入当前主题内置剧情壁纸 */
 function setWallpaperKind(kind: WallpaperKind): void {
   if (!shell) return
   const mode = shell.appearance.colorMode === 'light' ? 'light' : 'dark'
   const current = shell.appearance.wallpaperUrl
-  const keep = current.startsWith('data:') ? current : ''
+  const keep = current.startsWith('data:') ? current : builtinCharacterWallpaper(shell.appearance.presetId, mode)
   shell.setWallpaperSettings({
     wallpaperKind: kind,
     wallpaperUrl: kind === 'gradient' ? '' : kind === 'scenery' ? BUILTIN_WALLPAPER[mode] : keep,
+    widgetMode: kind === 'character' ? 'minimized' : shell.appearance.widgetMode,
   })
 }
 

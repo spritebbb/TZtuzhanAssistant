@@ -55,8 +55,25 @@ const BUILTIN_WALLPAPER: Record<'light' | 'dark', string> = {
   light: '/bg/bg_daylit-greenhouse-v1.png',
 }
 
+/** 方案 B 角色剧情壁纸映射（按真实性格校准生成，右三分之一构图 + 左中留白） */
+const BUILTIN_CHARACTER_WALLPAPER: Partial<Record<ThemePresetId, string>> = {
+  'classic-moonlit': '/bg/bg_tuzhan-moonlit-v2.webp',
+  'classic-daylit': '/bg/bg_tuzhan-daylit-v2.webp',
+  'fatfish-whale': '/bg/bg_fatfish-whale-v1.webp',
+  'gemini-catgirl': '/bg/bg_gemini-catgirl-night.webp',
+  'gpt-dragongirl': '/bg/bg_gpt-dragongirl-day.webp',
+  'claude-literary': '/bg/bg_claude-literary-day.webp',
+}
+
+export function builtinCharacterWallpaper(presetId: ThemePresetId, mode: 'light' | 'dark'): string {
+  if (presetId === 'classic-moonlit' || presetId === 'classic-daylit') {
+    return mode === 'light' ? '/bg/bg_tuzhan-daylit-v2.webp' : '/bg/bg_tuzhan-moonlit-v2.webp'
+  }
+  return BUILTIN_CHARACTER_WALLPAPER[presetId] ?? ''
+}
+
 /** 内置实景壁纸（Slice 3.5：设置页的「实景」模式切换要能回到这张图，故对外导出） */
-export { BUILTIN_WALLPAPER }
+export { BUILTIN_WALLPAPER, BUILTIN_CHARACTER_WALLPAPER }
 
 const FLAVOR_IDS: readonly FlavorPackId[] = ['tuzhan', 'fatfish', 'gemini', 'gpt', 'claude', 'neutral']
 const WALLPAPER_KINDS: readonly WallpaperKind[] = ['scenery', 'character', 'gradient']
@@ -89,11 +106,15 @@ function urlModeOverride(): 'light' | 'dark' | null {
 
 function defaultAppearance(prefs: PersonaAppearancePrefs): AppearancePrefs {
   const mode = urlModeOverride() ?? normalizeMode(prefs.colorMode)
+  const wallpaperUrl = prefs.wallpaperKind === 'scenery'
+    ? BUILTIN_WALLPAPER[mode]
+    : prefs.wallpaperKind === 'character'
+      ? builtinCharacterWallpaper(prefs.presetId, mode)
+      : ''
   return {
     ...prefs,
     colorMode: mode,
-    // 只有实景壁纸人格（菟菚）默认铺图；其他自定义人格走渐变底，省显存也不撞图
-    wallpaperUrl: prefs.wallpaperKind === 'scenery' ? BUILTIN_WALLPAPER[mode] : '',
+    wallpaperUrl,
     wallpaperScrim: DEFAULT_SCRIM,
     wallpaperBlur: 0,
     autoBlurInChat: true,
@@ -277,17 +298,29 @@ export const useShellStore = defineStore('shell', () => {
 
   function setThemePreset(id: ThemePresetId): void {
     if (!isThemePresetId(id)) return
-    setWallpaperSettings({ presetId: id })
+    const current = appearance.value
+    const mode = normalizeMode(current.colorMode)
+    const charBg = builtinCharacterWallpaper(id, mode)
+    const patch: Partial<AppearancePrefs> = { presetId: id }
+    if (charBg && !current.wallpaperUrl.startsWith('data:') && current.wallpaperKind !== 'gradient') {
+      patch.wallpaperKind = 'character'
+      patch.wallpaperUrl = charBg
+      patch.widgetMode = 'minimized'
+    }
+    setWallpaperSettings(patch)
   }
 
-  /** Ctrl+Shift+T 与底栏快切共用；实景壁纸人格顺带在月夜/晨光两张内置图之间换装 */
+  /** Ctrl+Shift+T 与底栏快切共用；实景与菟菚角色壁纸顺带在月夜/晨光两张内置图之间换装 */
   function toggleColorMode(): 'light' | 'dark' {
     const current = appearance.value
     const next = current.colorMode === 'light' ? 'dark' : 'light'
-    const builtin = Object.values(BUILTIN_WALLPAPER)
+    const builtinScenery = Object.values(BUILTIN_WALLPAPER)
+    const builtinChar = Object.values(BUILTIN_CHARACTER_WALLPAPER)
     const patch: Partial<AppearancePrefs> = { colorMode: next }
-    if (!current.wallpaperUrl || builtin.includes(current.wallpaperUrl)) {
-      patch.wallpaperUrl = current.wallpaperKind === 'scenery' ? BUILTIN_WALLPAPER[next] : current.wallpaperUrl
+    if (current.wallpaperKind === 'scenery' && (!current.wallpaperUrl || builtinScenery.includes(current.wallpaperUrl))) {
+      patch.wallpaperUrl = BUILTIN_WALLPAPER[next]
+    } else if (current.wallpaperKind === 'character' && (!current.wallpaperUrl || builtinChar.includes(current.wallpaperUrl))) {
+      patch.wallpaperUrl = builtinCharacterWallpaper(current.presetId, next) || current.wallpaperUrl
     }
     setWallpaperSettings(patch)
     return next
