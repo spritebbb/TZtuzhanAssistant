@@ -33,6 +33,7 @@ _RESOURCE_ALIASES: tuple[tuple[str, str], ...] = (
     ("文学少女", "literary"),
     ("literary", "literary"),
 )
+_BUILTIN_PERSONA_IDS: tuple[str, ...] = ("fatfish", "catgirl", "dragongirl", "literary")
 _lock = threading.RLock()
 
 # active_id() 进程内缓存：chat 主链路每轮会经 active_user_id / scoped_user_id /
@@ -136,8 +137,22 @@ def _default_settings(profile_id: str, name: str) -> dict:
     }
 
 
+def _settings_from_card(profile_id: str, text: str, fallback_filename: str) -> dict:
+    """根据人格卡正文与可选 front matter 构造默认 settings.json。"""
+    metadata = _metadata_from_card(text)
+    name = (metadata.get("name") or _name_from_card(text, fallback_filename))[:40]
+    settings = _default_settings(profile_id, name)
+    if metadata.get("subtitle"):
+        settings["subtitle"] = metadata["subtitle"][:80]
+    if metadata.get("theme") in {"dark", "light"}:
+        settings["theme"] = metadata["theme"]
+    if metadata.get("voice"):
+        settings["voice"] = metadata["voice"][:120]
+    return settings
+
+
 def ensure_library() -> None:
-    """Create the library and migrate the repository's original card once."""
+    """Create the library and migrate the repository's original & built-in cards."""
     with _lock:
         _ROOT.mkdir(parents=True, exist_ok=True)
         default_card = _card_path(DEFAULT_PERSONA_ID)
@@ -155,6 +170,20 @@ def ensure_library() -> None:
                 default_settings,
                 _default_settings(DEFAULT_PERSONA_ID, _name_from_card(text, config.persona_file.name)),
             )
+        for pid in _BUILTIN_PERSONA_IDS:
+            src_card = _RESOURCES_ROOT / pid / "persona.md"
+            if not src_card.is_file():
+                continue
+            card_path = _card_path(pid)
+            settings_path = _settings_path(pid)
+            if not card_path.exists():
+                text = src_card.read_text(encoding="utf-8")
+                card_path.parent.mkdir(parents=True, exist_ok=True)
+                card_path.write_text(text, encoding="utf-8")
+            else:
+                text = card_path.read_text(encoding="utf-8")
+            if not settings_path.exists():
+                _write_json(settings_path, _settings_from_card(pid, text, "persona.md"))
         if not _STATE.exists():
             _write_json(_STATE, {"active_id": DEFAULT_PERSONA_ID})
 
@@ -266,14 +295,7 @@ def import_card(filename: str, data: bytes) -> dict:
         folder = _ROOT / profile_id
         folder.mkdir(parents=True)
         (folder / "persona.md").write_text(text, encoding="utf-8")
-        settings = _default_settings(profile_id, name)
-        if metadata.get("subtitle"):
-            settings["subtitle"] = metadata["subtitle"][:80]
-        if metadata.get("theme") in {"dark", "light"}:
-            settings["theme"] = metadata["theme"]
-        if metadata.get("voice"):
-            settings["voice"] = metadata["voice"][:120]
-        _write_json(folder / "settings.json", settings)
+        _write_json(folder / "settings.json", _settings_from_card(profile_id, text, filename))
     return load_profile(profile_id)
 
 

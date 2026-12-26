@@ -127,3 +127,30 @@ def test_import_card_and_resolve_resource_id(tmp_path: Path, monkeypatch) -> Non
         block = expression_exemplars.build_block("test-user", "初识", 80)
         assert block is not None and "EX-001" not in block and "晚安" in block
         _ = prefix
+
+
+def test_builtin_ai_personas_auto_provisioned_in_library(tmp_path: Path, monkeypatch) -> None:
+    data_personas = tmp_path / "personas"
+    monkeypatch.setattr(persona_profiles, "_ROOT", data_personas)
+    monkeypatch.setattr(persona_profiles, "_STATE", data_personas / "active.json")
+    monkeypatch.setattr(persona_profiles, "_cached_active_id", None)
+    monkeypatch.setattr(persona_profiles, "_cached_state_mtime", 0.0)
+
+    profiles = persona_profiles.list_profiles()
+    by_id = {p["id"]: p for p in profiles}
+
+    assert persona_profiles.active_id() == persona_profiles.DEFAULT_PERSONA_ID
+    assert "default" in by_id
+    for resource_id, cn_name, _prefix in PERSONA_PACKS:
+        assert resource_id in by_id, f"缺少内置 AI 人格 {resource_id}"
+        assert by_id[resource_id]["name"] == cn_name
+        assert by_id[resource_id]["subtitle"]
+        assert by_id[resource_id]["data_key"] == f"{persona_profiles.DEFAULT_USER_ID}::persona::{resource_id}"
+
+    # 已有用户自定义卡与设置时，重复 ensure_library 不得覆盖
+    fatfish_card = data_personas / "fatfish" / "persona.md"
+    fatfish_card.write_text("# 大肥鱼\n\n用户手改内容\n", encoding="utf-8")
+    persona_profiles.update_profile("fatfish", {"subtitle": "自定义副标题"})
+    persona_profiles.ensure_library()
+    assert "用户手改内容" in fatfish_card.read_text(encoding="utf-8")
+    assert persona_profiles.load_profile("fatfish")["subtitle"] == "自定义副标题"
