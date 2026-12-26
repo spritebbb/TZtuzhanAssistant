@@ -16,7 +16,7 @@ _KIND_TABLES = {"lm": "long_memory", "facts": "facts"}
 def backfill_user(user_id: str, *, kinds: tuple[str, ...] = ("lm", "facts")) -> int:
     """补齐单用户两个主分区的缺失向量，返回补灌条数。全程 fail-soft。"""
     from ..core.memory import vector_store as vs
-    from ..core.userdb import db
+    from ..storage.db_gateway import gateway
 
     if not vs.enabled() or vs._rebuilding or not vs._embedding_ready_for_write():
         return 0
@@ -24,10 +24,11 @@ def backfill_user(user_id: str, *, kinds: tuple[str, ...] = ("lm", "facts")) -> 
     try:
         for kind in kinds:
             table = _KIND_TABLES[kind]
-            rows = db.conn.execute(
-                f"SELECT id, content FROM {table} WHERE user_id=? ORDER BY id",
-                (user_id,),
-            ).fetchall()
+            with gateway.read() as conn:
+                rows = conn.execute(
+                    f"SELECT id, content FROM {table} WHERE user_id=? ORDER BY id",
+                    (user_id,),
+                ).fetchall()
             if not rows:
                 continue
             miss = vs.missing_ids(user_id, kind, [r["id"] for r in rows])
@@ -49,12 +50,13 @@ def backfill_user(user_id: str, *, kinds: tuple[str, ...] = ("lm", "facts")) -> 
 
 def backfill_all() -> int:
     """遍历有记忆行的用户补灌；返回总条数（0=无缺口或前置不满足）。"""
-    from ..core.userdb import db
+    from ..storage.db_gateway import gateway
 
     try:
-        rows = db.conn.execute(
-            "SELECT DISTINCT user_id FROM long_memory UNION SELECT DISTINCT user_id FROM facts"
-        ).fetchall()
+        with gateway.read() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT user_id FROM long_memory UNION SELECT DISTINCT user_id FROM facts"
+            ).fetchall()
     except Exception:
         logger.exception("[向量补灌] 用户列表查询失败")
         return 0

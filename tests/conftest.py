@@ -299,6 +299,42 @@ def _reset_storage_runtime_state() -> None:
                 pass
 
 
+def _reset_llm_cached_client() -> None:
+    """重置 ``backend.core.llm`` 的进程级缓存 client（仅已导入时生效）。
+
+    为什么必须清：``llm.get_client()`` 把「第一条路由的 client」缓存进模块级
+    ``_client``，之后 ``chat(..., task=None)`` 一直复用它，**完全绕过**
+    ``_client_for_route``。而 tests/test_model_routes.py 的 ``suite_*`` 用例正是靠
+    ``monkeypatch.setattr(llm, "_client_for_route", ...)`` 注入假 client——同一个
+    xdist worker 上只要前面有任何一个用例先真实跑过 ``get_client()``，
+    ``_client`` 就已被钉成真实实例，后面这些用例会静默拿到旧 client（断言
+    ``used == ["chat_routine"]`` 变红或真的去打网络）。所以收尾时一并复位。
+
+    优先调用模块自带的 ``reset_client()``（若将来加上），否则按同一语义手工清：
+    ``_client = None`` + 清空按端点缓存的 ``_client_cache``。
+    """
+    llm = sys.modules.get("backend.core.llm")
+    if llm is None:
+        return
+    reset = getattr(llm, "reset_client", None)
+    if callable(reset):
+        try:
+            reset()
+            return
+        except Exception:  # noqa: BLE001 - 清不掉也不该让用例变红
+            pass
+    try:
+        llm._client = None
+    except Exception:  # noqa: BLE001
+        pass
+    cache = getattr(llm, "_client_cache", None)
+    if isinstance(cache, dict):
+        try:
+            cache.clear()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class GoldenTemplates(NamedTuple):
     """金模板三件套（全 session 只建一次，之后每用例 copyfile）。"""
 
@@ -425,8 +461,10 @@ def isolated_data_dir(tmp_path, _golden_template_db) -> Path:
     （其余 rebind 都读它），再 userdb（拷模板库 + 置快开位），再 features
     （开关文件），最后回填已导入模块的缓存路径、再拷 sessions/agent_tasks
     模板库并置 ``_initialized``。收尾把 config 属性和各模块状态还原到夹具
-    进入前的样子、清 storage.runtime/key broker 进程内状态、关掉 userdb 与
-    telemetry 的连接（后者不关会占住 tmp_path 的文件句柄），避免污染后续用例。
+    进入前的样子、清 storage.runtime/key broker 进程内状态、复位
+    ``backend.core.llm`` 的缓存 client（否则跨用例残留旧实例，见
+    ``_reset_llm_cached_client``）、关掉 userdb 与 telemetry 的连接（后者不关会
+    占住 tmp_path 的文件句柄），避免污染后续用例。
     """
     from backend.core import features
     from backend.core import userdb as userdb_mod
@@ -443,6 +481,7 @@ def isolated_data_dir(tmp_path, _golden_template_db) -> Path:
         yield tmp_path
     finally:
         _reset_storage_runtime_state()
+        _reset_llm_cached_client()
         try:
             userdb_mod.db.close()
         except Exception:  # noqa: BLE001 - 已关闭/锁定态关闭失败不该让用例变红

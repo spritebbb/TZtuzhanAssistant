@@ -26,6 +26,12 @@ def register(ctx):
 
 热加载：`start_watch()` 启动后台任务监听 plugins/ 目录，新增/修改/删除 .py 文件时
 自动加载/重载/卸载，无需重启服务。禁用的插件（data/plugins.json）不加载。
+
+Phase 1 Slice 1.4（插件 v3 能力面）：插件可以用 ``PLUGIN_META["ui_capabilities"]``
+声明自己点亮哪些**界面能力**，本模块负责汇总（``ui_capabilities()`` /
+``has_capability()`` / ``is_plugin_enabled()``），``/api/meta`` 与 ``/api/plugins``
+把它透给前端，前端据此决定显示哪些面板。能力一律**从已加载且未禁用的插件**现算，
+不做缓存——启停插件后能力面必须立刻跟着变（缓存会让「点了禁用但界面没变」）。
 """
 from __future__ import annotations
 
@@ -47,18 +53,26 @@ PLUGINS_DIR = Path(__file__).resolve().parents[2] / "plugins"
 # 禁用状态持久化文件：默认 data/plugins.json；测试/部署可随数据目录隔离。
 _STATE_FILE = config.data_dir / "plugins.json"
 
-# 出厂默认禁用的插件（Phase 0 Slice 0.3）。
+# 出厂默认禁用的插件（Phase 0 Slice 0.3 起 system；Phase 1 Slice 1.4 补两个功能插件）。
 #
 # system = 本机操控（system_info / 进程 / 窗口 / 截图 / 剪贴板 / 打开应用），
 # 装完就能读屏、结束进程、启动任意程序——默认发行版不该自带这份能力面，
 # 需要的人在插件管理里点「启用」即可（启用会写 plugins.json 持久化，之后
 # 热加载/重启都保持启用）。
 #
+# tavern_bridge = 酒馆（外部会话桥）接入：开启即把外部会话流接进本地关系数据，
+# 需要用户先在自己的酒馆侧配好地址/凭据，默认不主动出网。
+#
+# world_feeds = 外部资讯（每日事件感摘要 + 兴趣源抓取）：register() 会自己注册
+# 两个每小时 tick 的后台任务，默认发行版不替用户决定「要不要抓外部内容」。
+#
 # 语义边界很重要：默认禁用只在「状态文件不存在」（= 全新安装 / 用户从未
-# 改过插件开关）时生效。一旦用户启用过 system，plugins.json 里就只剩
-# {"disabled": []}，之后即使升级代码也不会被重新禁用——不能让默认值覆盖
-# 用户的显式选择。
-DEFAULT_DISABLED_PLUGINS: frozenset[str] = frozenset({"system"})
+# 改过插件开关）时生效。一旦用户启用过某个默认禁用插件，plugins.json 里就
+# 不再含它，之后即使升级代码也不会被重新禁用——不能让默认值覆盖用户的
+# 显式选择。
+DEFAULT_DISABLED_PLUGINS: frozenset[str] = frozenset(
+    {"system", "tavern_bridge", "world_feeds"}
+)
 
 
 def plugin_name_ok(name: str) -> bool:
@@ -379,6 +393,7 @@ def plugin_states() -> dict[str, dict]:
             "version": st.meta.get("version", ""),
             "description": st.meta.get("description", ""),
             "author": st.meta.get("author", ""),
+            "ui_capabilities": _meta_capabilities(st.meta),
             "tools": list(st.tools),
             "routes": list(st.routes),
             "tasks": list(st.tasks),
@@ -390,6 +405,58 @@ def plugin_states() -> dict[str, dict]:
         }
         for name, st in _PLUGIN_STATE.items()
     }
+
+
+# ---- 界面能力面（Phase 1 Slice 1.4） ----
+
+def _meta_capabilities(meta: dict) -> list[str]:
+    """从一份 PLUGIN_META 里取 ``ui_capabilities``，规整成去重排序的 str 列表。
+
+    写坏的值（字符串、None、含非字符串元素）一律**丢弃而不是抛错**：一个插件的
+    META 写错不该让整个能力面查询失败（那会把「前端少一个面板」升级成 500）。
+    """
+    if not isinstance(meta, dict):
+        return []
+    raw = meta.get("ui_capabilities")
+    if isinstance(raw, str):  # 常见笔误：写成单值字符串
+        raw = [raw]
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return []
+    return sorted({c.strip() for c in raw if isinstance(c, str) and c.strip()})
+
+
+def is_plugin_enabled(name: str) -> bool:
+    """插件是否「已加载且未被禁用」（= 当前真的在贡献工具/路由/能力）。
+
+    判据只看加载状态：状态表里没有该插件、加载失败（loaded=False）、或用户在
+    管理面板里禁用了它，都算「没启用」。
+    """
+    st = _PLUGIN_STATE.get(name)
+    return bool(st is not None and st.loaded and not st.disabled)
+
+
+def ui_capabilities() -> list[str]:
+    """当前点亮的界面能力清单（去重 + 排序），来源是已加载且未禁用插件的 META。
+
+    META 约定：``PLUGIN_META["ui_capabilities"] = ["companion_atelier", ...]``。
+    每次调用都现算（插件启停后立刻反映），O(插件数 × 能力数)，无需缓存。
+    """
+    caps: set[str] = set()
+    for st in _PLUGIN_STATE.values():
+        if not (st.loaded and not st.disabled):
+            continue
+        caps.update(_meta_capabilities(st.meta))
+    return sorted(caps)
+
+
+def has_capability(cap: str) -> bool:
+    """某个界面能力当前是否点亮（前端/后端分支判据）。"""
+    if not isinstance(cap, str):
+        return False
+    value = cap.strip()
+    if not value:
+        return False
+    return value in ui_capabilities()
 
 
 def load_all_plugins(plugins_dir: Path | None = None) -> list[str]:

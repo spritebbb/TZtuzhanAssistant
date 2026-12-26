@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
 from .activities import ActivityError, pause_all_active_locked
 from .userdb import db
 
@@ -39,11 +40,12 @@ def _clean(value: str, maximum: int, label: str, *, required: bool = False) -> s
 
 
 def _items_locked(user_id: str, activity_id: int) -> list[dict]:
-    rows = db.conn.execute(
-        "SELECT id, title, creator, note, added_by, ts FROM list_items "
-        "WHERE user_id = ? AND activity_id = ? ORDER BY id",
-        (user_id, activity_id),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT id, title, creator, note, added_by, ts FROM list_items "
+            "WHERE user_id = ? AND activity_id = ? ORDER BY id",
+            (user_id, activity_id),
+        ).fetchall()
     return [
         {"id": int(row["id"]), "title": row["title"], "creator": row["creator"],
          "note": row["note"], "added_by": row["added_by"], "ts": row["ts"]}
@@ -52,22 +54,24 @@ def _items_locked(user_id: str, activity_id: int) -> list[dict]:
 
 
 def _compiled_locked(user_id: str, activity_id: int) -> str:
-    row = db.conn.execute(
-        "SELECT content FROM artifacts WHERE user_id = ? AND artifact_type = 'co_list' "
-        "AND source_type = 'activity' AND source_id = ? AND status = 'active'",
-        (user_id, activity_id),
-    ).fetchone()
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT content FROM artifacts WHERE user_id = ? AND artifact_type = 'co_list' "
+            "AND source_type = 'activity' AND source_id = ? AND status = 'active'",
+            (user_id, activity_id),
+        ).fetchone()
     return str(row["content"]) if row else ""
 
 
 def _detail_locked(user_id: str, activity_id: int) -> dict | None:
-    row = db.conn.execute(
-        "SELECT a.id, a.kind, a.title, a.status, a.created_at, a.updated_at, a.completed_at, "
-        "l.list_kind FROM activities a JOIN activity_lists l "
-        "ON l.activity_id = a.id AND l.user_id = a.user_id "
-        "WHERE a.user_id = ? AND a.id = ? AND a.kind = 'list'",
-        (user_id, activity_id),
-    ).fetchone()
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT a.id, a.kind, a.title, a.status, a.created_at, a.updated_at, a.completed_at, "
+            "l.list_kind FROM activities a JOIN activity_lists l "
+            "ON l.activity_id = a.id AND l.user_id = a.user_id "
+            "WHERE a.user_id = ? AND a.id = ? AND a.kind = 'list'",
+            (user_id, activity_id),
+        ).fetchone()
     if row is None:
         return None
     result = dict(row)
@@ -78,21 +82,19 @@ def _detail_locked(user_id: str, activity_id: int) -> dict | None:
 
 
 def get_list(user_id: str, activity_id: int) -> dict | None:
-    with db._lock:
+    with gateway.read():
         return _detail_locked(user_id, activity_id)
 
 
 def list_lists(user_id: str, limit: int = 30) -> list[dict]:
-    with db._lock:
-        ids = [
-            int(row["id"])
-            for row in db.conn.execute(
-                "SELECT id FROM activities WHERE user_id = ? AND kind = 'list' "
-                "ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, "
-                "updated_at DESC, id DESC LIMIT ?",
-                (user_id, max(1, min(50, int(limit)))),
-            ).fetchall()
-        ]
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT id FROM activities WHERE user_id = ? AND kind = 'list' "
+            "ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, "
+            "updated_at DESC, id DESC LIMIT ?",
+            (user_id, max(1, min(50, int(limit)))),
+        ).fetchall()
+        ids = [int(row["id"]) for row in rows]
         return [item for lid in ids if (item := _detail_locked(user_id, lid))]
 
 
@@ -101,21 +103,20 @@ def start_list(user_id: str, title: str, list_kind: str = "song") -> dict:
     if list_kind not in _LIST_KINDS:
         raise ActivityError("清单类型只能是 song（歌单）或 book（书单）")
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         pause_all_active_locked(user_id, now)
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO activities "
             "(user_id, kind, document_id, title, status, position, created_at, updated_at) "
             "VALUES (?, 'list', 0, ?, 'active', 0, ?, ?)",
             (user_id, title, now, now),
         )
         activity_id = int(cur.lastrowid)
-        db.conn.execute(
+        conn.execute(
             "INSERT INTO activity_lists (activity_id, user_id, list_kind, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?)",
             (activity_id, user_id, list_kind, now, now),
         )
-        db.conn.commit()
         return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
@@ -129,7 +130,7 @@ def add_item(
     if added_by not in {"user", "tuzhan"}:
         raise ActivityError("添加者只能是 user 或 tuzhan")
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("这份清单不存在")
@@ -137,43 +138,41 @@ def add_item(
             raise ActivityError("已经收列的清单不能再添加；想继续可以从头再攒一份")
         if len(detail["items"]) >= _MAX_ITEMS:
             raise ActivityError(f"一份清单最多 {_MAX_ITEMS} 条")
-        db.conn.execute(
+        conn.execute(
             "INSERT INTO list_items (user_id, activity_id, title, creator, note, added_by, ts) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (user_id, activity_id, title, creator, note, added_by, now),
         )
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET updated_at = ? WHERE id = ? AND user_id = ?",
             (now, activity_id, user_id),
         )
-        db.conn.commit()
         return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
 def remove_item(user_id: str, activity_id: int, item_id: int) -> dict:
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("这份清单不存在")
         if detail["status"] in {"completed", "cancelled"}:
             raise ActivityError("已经收列的清单不能改动")
-        cur = db.conn.execute(
+        cur = conn.execute(
             "DELETE FROM list_items WHERE user_id = ? AND activity_id = ? AND id = ?",
             (user_id, activity_id, int(item_id)),
         )
         if cur.rowcount == 0:
             raise ActivityError("这条条目不在清单里")
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET updated_at = ? WHERE id = ? AND user_id = ?",
             (_now(), activity_id, user_id),
         )
-        db.conn.commit()
         return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
 def _change_status(user_id: str, activity_id: int, target: str) -> dict:
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("这份清单不存在")
@@ -185,11 +184,10 @@ def _change_status(user_id: str, activity_id: int, target: str) -> dict:
             raise ActivityError(f"当前状态不能{action}")
         if target == "active":
             pause_all_active_locked(user_id, now)
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?",
             (target, now, activity_id, user_id),
         )
-        db.conn.commit()
         return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
@@ -220,19 +218,19 @@ def _compile_list(detail: dict) -> str:
 
 def complete_list(user_id: str, activity_id: int, *, create_artifact: bool = True) -> dict:
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("这份清单不存在")
         if detail["status"] in {"completed", "cancelled"}:
             raise ActivityError("这份清单已经收列")
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET status = 'completed', updated_at = ?, completed_at = ? "
             "WHERE id = ? AND user_id = ?",
             (now, now, activity_id, user_id),
         )
         if create_artifact:
-            db.conn.execute(
+            conn.execute(
                 "INSERT INTO artifacts "
                 "(user_id, artifact_type, source_type, source_id, title, content, version, created_at, updated_at) "
                 "VALUES (?, 'co_list', 'activity', ?, ?, ?, 1, ?, ?) "
@@ -256,13 +254,12 @@ def complete_list(user_id: str, activity_id: int, *, create_artifact: bool = Tru
             occurred_at=now,
             commit=False,
         )
-        db.conn.commit()
-        # P1-5：钩子（气质证据/初历）必须在事件真正提交之后登记
-        if event_id is not None:
-            from .relationship_events import register_event_hooks
+    # P1-5：钩子（气质证据/初历）必须在事件真正提交之后登记
+    if event_id is not None:
+        from .relationship_events import register_event_hooks
 
-            register_event_hooks(user_id, event_id, "list_completed", occurred_at=now)
-        return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
+        register_event_hooks(user_id, event_id, "list_completed", occurred_at=now)
+    return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
 def export_markdown(user_id: str, activity_id: int) -> str:
@@ -294,8 +291,8 @@ def context_blocks(user_id: str, *, activity_ids: list[int] | None = None,
             return []
         extra = f" AND a.id IN ({','.join('?' * len(activity_ids))})"
         params.extend(int(i) for i in activity_ids)
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT a.id, a.title, a.status, a.updated_at, l.list_kind FROM activities a "
             "JOIN activity_lists l ON l.activity_id = a.id AND l.user_id = a.user_id "
             f"WHERE a.user_id = ? AND a.kind = 'list' AND a.status IN ('active', 'completed'){extra} "

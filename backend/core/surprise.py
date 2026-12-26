@@ -14,6 +14,8 @@ from __future__ import annotations
 import datetime
 import random
 
+from ..storage.db_gateway import gateway
+from .deferred import module as _deferred_module
 from .log import logger
 from .userdb import db, kv_get, kv_set
 
@@ -49,15 +51,15 @@ def _pick_material(user_id: str) -> dict | None:
     cutoff = (datetime.datetime.now() - datetime.timedelta(
         days=config.proactive_surprise_material_days
     )).isoformat(timespec="seconds")
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT id, artifact_type, title, content, updated_at FROM artifacts "
             "WHERE user_id = ? AND status = 'active' AND updated_at >= ? "
             f"AND artifact_type IN ({','.join('?' * len(_MATERIAL_TYPES))}) "
             "ORDER BY updated_at DESC, id DESC LIMIT 10",
             (user_id, cutoff, *_MATERIAL_TYPES),
         ).fetchall()
-        revisited = db.conn.execute(
+        revisited = conn.execute(
             "SELECT DISTINCT source_id FROM pending_thoughts "
             "WHERE user_id = ? AND kind = 'artifact_revisit' "
             "AND source_type = 'artifact'",
@@ -90,9 +92,12 @@ async def maybe_orchestrate_surprise(user_id: str, *, roll: int | None = None) -
     user = db.get_user(user_id)
     if not user:
         return None
-    from .initiative import _STAGE_ORDER, _MIN_STAGE
+    # Slice 1.5b-1：门面 initiative 经仲裁层反向调用本模块（_maybe_surprise），
+    # 静态 import 门面就成 3-环（initiative → initiative_arbiter → surprise → initiative）。
+    # 运行时按名取门面属性，与原来的函数内 import 等价、patch 语义不变。
+    ini = _deferred_module("initiative")
 
-    if _STAGE_ORDER.get(stage_of(user["affection"] or 0), 0) < _STAGE_ORDER[_MIN_STAGE]:
+    if ini._STAGE_ORDER.get(stage_of(user["affection"] or 0), 0) < ini._STAGE_ORDER[ini._MIN_STAGE]:
         return None
     if _surprised_recently(user_id):
         return None
@@ -105,7 +110,7 @@ async def maybe_orchestrate_surprise(user_id: str, *, roll: int | None = None) -
     if material is None:
         return None
 
-    from .initiative import _arbited_proactive
+    arbited_proactive = _deferred_module("initiative")._arbited_proactive
     from .persona import build_system_prompt
 
     async def produce() -> str | None:
@@ -144,7 +149,7 @@ async def maybe_orchestrate_surprise(user_id: str, *, roll: int | None = None) -
         kv_set(user_id, _LAST_SURPRISE_KEY, datetime.date.today().isoformat())
         kv_set(user_id, _LAST_SURPRISE_ARTIFACT_KEY, str(material["id"]))
 
-    text = await _arbited_proactive(
+    text = await arbited_proactive(
         user_id,
         source="initiative:surprise",
         idle_minutes=config.proactive_surprise_idle_minutes,

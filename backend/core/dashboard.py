@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+from ..storage.db_gateway import gateway
 from .affection import display as affection_display
 from .config import config
 from .state import load_state
@@ -28,39 +29,39 @@ def dashboard_summary(user_id: str, days: int = 30) -> dict:
     until = (today + timedelta(days=1)).isoformat()
     db.ensure_user(user_id)
 
-    with db._lock:
-        affection_base_row = db.conn.execute(
+    with gateway.read() as conn:
+        affection_base_row = conn.execute(
             "SELECT value FROM affection_log "
             "WHERE user_id = ? AND ts < ? AND value IS NOT NULL "
             "ORDER BY ts DESC, id DESC LIMIT 1",
             (user_id, since),
         ).fetchone()
-        affection_rows = db.conn.execute(
+        affection_rows = conn.execute(
             "SELECT value, delta, reason, ts FROM affection_log "
             "WHERE user_id = ? AND ts >= ? AND ts < ? "
             "ORDER BY ts, id",
             (user_id, since, until),
         ).fetchall()
 
-        mood_base_row = db.conn.execute(
+        mood_base_row = conn.execute(
             "SELECT value FROM mood_log WHERE user_id = ? AND ts < ? "
             "ORDER BY ts DESC, id DESC LIMIT 1",
             (user_id, since),
         ).fetchone()
-        mood_rows = db.conn.execute(
+        mood_rows = conn.execute(
             "SELECT value, ts FROM mood_log WHERE user_id = ? AND ts >= ? AND ts < ? "
             "ORDER BY ts, id",
             (user_id, since, until),
         ).fetchall()
 
-        message_rows = db.conn.execute(
+        message_rows = conn.execute(
             "SELECT substr(ts, 1, 10) AS day, COUNT(*) AS messages, "
             "SUM(CASE WHEN role = 'user' THEN 1 ELSE 0 END) AS user_messages "
             "FROM messages WHERE user_id = ? AND ts >= ? AND ts < ? "
             "GROUP BY substr(ts, 1, 10)",
             (user_id, since, until),
         ).fetchall()
-        usage_rows = db.conn.execute(
+        usage_rows = conn.execute(
             "SELECT substr(ts, 1, 10) AS day, "
             "COALESCE(SUM(prompt_tokens), 0) AS prompt, "
             "COALESCE(SUM(completion_tokens), 0) AS completion, COUNT(*) AS calls "
@@ -68,17 +69,17 @@ def dashboard_summary(user_id: str, days: int = 30) -> dict:
             "GROUP BY substr(ts, 1, 10)",
             (user_id, since, until),
         ).fetchall()
-        promises = [dict(row) for row in db.conn.execute(
+        promises = [dict(row) for row in conn.execute(
             "SELECT id, content, follow_up, created_at FROM promises "
             "WHERE user_id = ? AND status IN ('pending','open') "
             "ORDER BY CASE WHEN follow_up = '' THEN 1 ELSE 0 END, follow_up, id LIMIT 5",
             (user_id,),
         ).fetchall()]
-        pending_promise_count = int(db.conn.execute(
+        pending_promise_count = int(conn.execute(
             "SELECT COUNT(*) FROM promises WHERE user_id = ? AND status IN ('pending','open')",
             (user_id,),
         ).fetchone()[0])
-        diary_count = int(db.conn.execute(
+        diary_count = int(conn.execute(
             "SELECT COUNT(*) FROM diary WHERE user_id = ? AND date >= ? AND date < ?",
             (user_id, since, until),
         ).fetchone()[0])

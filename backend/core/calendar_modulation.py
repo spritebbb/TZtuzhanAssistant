@@ -22,6 +22,7 @@ import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .userdb import db, kv_get, kv_set
 
 KV_STATE = "state:calendar"
@@ -132,8 +133,8 @@ def _row_phase(row: dict, day: date) -> CalendarPhase | None:
 
 def active_phases(user_id: str, today: date) -> list[CalendarPhase]:
     """当前生效的日历阶段（预热/当天/结束标记），按日期实时计算不缓存。"""
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT * FROM important_dates WHERE user_id = ? "
             "AND (kind IN ('birthday', 'anniversary') OR year IS NULL OR year = ?)",
             (user_id, today.year),
@@ -227,20 +228,20 @@ def ensure_canon_dates(user_id: str, persona_id: str = "default") -> None:
     """
     if persona_id != "default":
         return
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT id FROM important_dates WHERE user_id = ? AND date = '08-27' "
             "AND namespace = 'character_fiction'",
             (user_id,),
         ).fetchone()
-        if row:
-            return
-        db.conn.execute(
+    if row:
+        return
+    with gateway.transaction() as conn:
+        conn.execute(
             "INSERT INTO important_dates (user_id, date, label, kind, year, ts, namespace) "
             "VALUES (?, '08-27', '她的醒来日', 'anniversary', NULL, ?, 'character_fiction')",
             (user_id, datetime.now().isoformat(timespec="seconds")),
         )
-        db.conn.commit()
 
 
 def advance_calendar(user_id: str, today: date, *, persona_id: str = "default") -> dict:

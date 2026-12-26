@@ -26,8 +26,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from ..storage.db_gateway import gateway
+from . import schedule
+from .affection import display
 from .config import config
 from .log import logger
+from .persona_profiles import DEFAULT_PERSONA_ID, active_id
+from .state import load_state
+from .userdb import kv_get, kv_set
 
 TEMPLATE_SCHEMA_VERSION = 1
 KV_LIFE_TEMPLATES = "state:life_templates"
@@ -121,8 +127,6 @@ def _bundled_template_path() -> Path:
 
 def _active_persona_id() -> str:
     try:
-        from .persona_profiles import active_id
-
         return active_id()
     except Exception:
         return "default"
@@ -138,8 +142,6 @@ def load_templates(persona_id: str | None = None) -> tuple[LifeTemplate, ...]:
     仓库内置模板池是菟菚的正典生活，只对默认人格回退；其他人格没有自己的
     life_templates.json 时空池（只剩中性 rest 兜底），不套用菟菚的日常。
     """
-    from .persona_profiles import DEFAULT_PERSONA_ID
-
     pid = persona_id or _active_persona_id()
     path = _template_path(pid)
     now = datetime.now().timestamp()
@@ -200,8 +202,6 @@ def _fallback_rest_template() -> LifeTemplate:
 # ---- 冷却/取消状态（kv runtime，reset 覆盖，不导出） ----
 
 def _load_kv(user_id: str) -> dict:
-    from .userdb import kv_get
-
     raw = kv_get(user_id, KV_LIFE_TEMPLATES)
     if raw:
         try:
@@ -214,8 +214,6 @@ def _load_kv(user_id: str) -> dict:
 
 
 def _save_kv(user_id: str, data: dict) -> None:
-    from .userdb import kv_set
-
     kv_set(user_id, KV_LIFE_TEMPLATES, json.dumps(data, ensure_ascii=False))
 
 
@@ -318,9 +316,6 @@ def commit_life_event(user_id: str, tpl: LifeTemplate, now: datetime) -> dict | 
 
     幂等：同一用户同日最多一个生活模板；成功返回事件 payload，失败/重复返回 None。
     """
-    from . import schedule
-    from .userdb import db
-
     local_date = now.astimezone().date()
     # occurrence 仍按本地日做幂等键；occurred_at 必须保存实际触发时刻，供
     # 最多两小时的离线窗判断。旧实现写成当天 00:00，导致外出状态失真。
@@ -334,11 +329,12 @@ def commit_life_event(user_id: str, tpl: LifeTemplate, now: datetime) -> dict | 
         "output_kind": tpl.output_kind,
         "energy_cost": tpl.energy_cost,
     }
-    already_committed = db.conn.execute(
-        "SELECT 1 FROM character_life_events WHERE user_id=? AND occurrence=? "
-        "AND block_id LIKE 'lt-%' LIMIT 1",
-        (user_id, local_date.isoformat()),
-    ).fetchone()
+    with gateway.read() as conn:
+        already_committed = conn.execute(
+            "SELECT 1 FROM character_life_events WHERE user_id=? AND occurrence=? "
+            "AND block_id LIKE 'lt-%' LIMIT 1",
+            (user_id, local_date.isoformat()),
+        ).fetchone()
     if already_committed:
         return None
     ok = schedule.record_life_event(
@@ -361,13 +357,12 @@ def commit_life_event(user_id: str, tpl: LifeTemplate, now: datetime) -> dict | 
 
 def latest_outing(user_id: str, *, limit: int = 3) -> list[dict]:
     """最近的 outing 事件（新→旧，供状态行/主动候选消费）。"""
-    from .userdb import db
-
-    rows = db.conn.execute(
-        "SELECT block_id, occurrence, payload_json, occurred_at FROM character_life_events "
-        "WHERE user_id = ? AND kind = 'outing' ORDER BY occurred_at DESC LIMIT ?",
-        (user_id, max(1, min(10, int(limit)))),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT block_id, occurrence, payload_json, occurred_at FROM character_life_events "
+            "WHERE user_id = ? AND kind = 'outing' ORDER BY occurred_at DESC LIMIT ?",
+            (user_id, max(1, min(10, int(limit)))),
+        ).fetchall()
     events: list[dict] = []
     for row in rows:
         try:
@@ -416,8 +411,6 @@ def _roll(user_id: str, local_date, extra: str = "") -> int:
 
 def _current_energy(user_id: str) -> int:
     try:
-        from .state import load_state
-
         return int(load_state(user_id).energy)
     except Exception:
         return 80
@@ -425,8 +418,6 @@ def _current_energy(user_id: str) -> int:
 
 def _current_stage(user_id: str) -> str:
     try:
-        from .affection import display
-
         return str(display(user_id).get("stage") or "初识")
     except Exception:
         return "初识"
@@ -435,8 +426,6 @@ def _current_stage(user_id: str) -> str:
 def _spend_energy(user_id: str, cost: int) -> None:
     """一次性扣能量：写进当日行程能量记账（schedule 状态），不改昼夜节律基线。"""
     try:
-        from . import schedule
-
         schedule.spend_energy_today(user_id, float(cost))
     except Exception:
         logger.warning("[生活模板] 扣能量失败（不阻塞事件）：user={}", user_id)
@@ -460,8 +449,6 @@ _EXPRESSED_OUTING_KEY = "life_templates:outing_expressed:{day}"
 
 
 def _outing_expressed_on(user_id: str, day: str) -> bool:
-    from .userdb import kv_get
-
     return bool(kv_get(user_id, _EXPRESSED_OUTING_KEY.format(day=day)))
 
 
@@ -472,8 +459,6 @@ def outing_expressed_today(user_id: str) -> bool:
 
 def mark_outing_expressed(user_id: str) -> None:
     """仅在主动消息投递成功后登记外出汇报去重键。"""
-    from .userdb import kv_set
-
     key = _EXPRESSED_OUTING_KEY.format(day=datetime.now().date().isoformat())
     kv_set(user_id, key, datetime.now().isoformat(timespec="seconds"))
 

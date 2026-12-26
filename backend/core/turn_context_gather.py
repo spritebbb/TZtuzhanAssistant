@@ -15,7 +15,21 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable
 
+from .activities import active_reading_context
+from .colists import list_context
+from .config import config as _cfg
+from .context_registry import collect_context
+from .cowriting import cowriting_context
+from .experience_metrics import record as _metric
+from .focus import focus_context
+from .goals import goal_context
 from .log import logger
+from .memory import recall, recall_facts
+from .relationship_events import event_recall
+from .situation import situation_context
+from .source_verification import verify_search
+from .tavern import tavern_context
+from .userdb import db
 
 Failure = tuple[str, BaseException] | None
 
@@ -27,9 +41,6 @@ async def _to_thread(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
 
 async def gather_memories(user_id: str, text: str, *, mock: bool) -> tuple[dict, Failure]:
     """短期记忆 + 长期事实 + 事实 id 反查（供解释快照附生命周期元数据）。"""
-    from .memory import recall, recall_facts
-    from .userdb import db
-
     try:
         remembered = await recall(user_id, text, mock=mock)
         facts = await recall_facts(user_id, text, mock=mock)
@@ -57,8 +68,6 @@ async def gather_knowledge(user_id: str, text: str, *, mock: bool) -> tuple[list
 
 async def gather_reading(user_id: str, text: str) -> tuple[str, Failure]:
     """D3 共读背景：只在用户显然在讨论阅读内容时注入。"""
-    from .activities import active_reading_context
-
     try:
         return await _to_thread(active_reading_context, user_id, text), None
     except Exception as exc:  # noqa: BLE001
@@ -67,8 +76,6 @@ async def gather_reading(user_id: str, text: str) -> tuple[str, Failure]:
 
 async def gather_focus(user_id: str, text: str, *, ephemeral: bool) -> tuple[str, Failure]:
     """M3.2 专注陪伴：只在谈到专注/计时时注入当前状态。"""
-    from .focus import focus_context
-
     try:
         return (
             await _to_thread(focus_context, user_id, text, settle=not ephemeral),
@@ -80,8 +87,6 @@ async def gather_focus(user_id: str, text: str, *, ephemeral: bool) -> tuple[str
 
 async def gather_goal(user_id: str, text: str) -> tuple[str, Failure]:
     """M3.3 共同目标：只在目标/计划相关话题下注入真实进展。"""
-    from .goals import goal_context
-
     try:
         return await _to_thread(goal_context, user_id, text), None
     except Exception as exc:  # noqa: BLE001
@@ -90,8 +95,6 @@ async def gather_goal(user_id: str, text: str) -> tuple[str, Failure]:
 
 async def gather_writing(user_id: str, text: str) -> tuple[str, Failure]:
     """M3.4 共同创作：只在创作/故事话题注入虚构素材（自带虚构声明）。"""
-    from .cowriting import cowriting_context
-
     try:
         return await _to_thread(cowriting_context, user_id, text), None
     except Exception as exc:  # noqa: BLE001
@@ -100,8 +103,6 @@ async def gather_writing(user_id: str, text: str) -> tuple[str, Failure]:
 
 async def gather_tavern(user_id: str, text: str) -> tuple[str, Failure]:
     """酒馆同玩回忆：真回忆，门控在 tavern_context 内部。"""
-    from .tavern import tavern_context
-
     try:
         return await _to_thread(tavern_context, user_id, text), None
     except Exception as exc:  # noqa: BLE001
@@ -120,8 +121,6 @@ async def gather_list_context(
 
     try:
         if flag("context_registry_enabled"):
-            from .context_registry import collect_context
-
             selection = await _to_thread(
                 collect_context,
                 user_id,
@@ -132,15 +131,11 @@ async def gather_list_context(
             if not ephemeral:
                 # P3-05B 统计：语境来源选择计数（只记 entry id，不记内容）
                 try:
-                    from .experience_metrics import record as _metric
-
                     for item in selection.explain()[:5]:
                         _metric(user_id, "source_pick", str(item.get("id", ""))[:60])
                 except Exception:  # noqa: BLE001 —— 统计失败不影响语境
                     pass
             return {"text": selection.assemble(), "selection": selection}, None
-
-        from .colists import list_context
 
         return {"text": await _to_thread(list_context, user_id, text), "selection": None}, None
     except Exception as exc:  # noqa: BLE001
@@ -149,8 +144,6 @@ async def gather_list_context(
 
 async def gather_event_recall(user_id: str, text: str) -> tuple[dict, Failure]:
     """M2 关系事件回忆：只回忆真实发生过的约定/特殊日子。"""
-    from .relationship_events import event_recall
-
     try:
         result = await _to_thread(event_recall, user_id, text)
     except Exception as exc:  # noqa: BLE001
@@ -163,6 +156,8 @@ async def gather_search(text: str, *, mock: bool, needs_search: bool) -> tuple[d
     if mock or not needs_search:
         return {"hits": [], "report": None}, None
 
+    # 保留函数内导入：pipeline 模块级 -> backend/orchestration/* -> 本模块（模块级），
+    # 提到顶部会变成导入顺序依赖的 ImportError。
     from . import pipeline as _pipeline
 
     hits: list[dict] = []
@@ -172,8 +167,6 @@ async def gather_search(text: str, *, mock: bool, needs_search: bool) -> tuple[d
             k in text
             for k in ("天气", "温度", "冷", "热", "下雨", "气温", "天气预报", "多少度")
         ):
-            from .config import config as _cfg
-
             city = _pipeline._extract_city(text) or _cfg.mood_city
             if city:
                 weather_line = await _to_thread(_pipeline._fetch_weather, city)
@@ -202,8 +195,6 @@ async def gather_search(text: str, *, mock: bool, needs_search: bool) -> tuple[d
     if hits:
         return {"hits": hits, "report": report}, None
 
-    from .source_verification import verify_search
-
     try:
         report = await _to_thread(verify_search, text)
     except Exception as exc:  # noqa: BLE001
@@ -217,8 +208,6 @@ async def gather_situation(user_id: str, *, ephemeral: bool = False) -> tuple[st
     与其他采集器不同：它不做话题门控——「钩子恒定在场」正是这一层的意义
     （不靠检索命中）。flag 关闭时返回空串；临时轮只读不落盘。
     """
-    from .situation import situation_context
-
     try:
         return await _to_thread(situation_context, user_id, persist=not ephemeral), None
     except Exception as exc:  # noqa: BLE001

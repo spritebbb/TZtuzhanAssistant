@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
 from . import behavior, seasons
 from . import state as state_module
 from .userdb import _SCHEMA_VERSION, db
@@ -62,7 +63,8 @@ def _counts_locked(user_id: str) -> dict[str, int]:
     """记录计数：全部按 user_id 严格过滤，不读取任何正文。"""
 
     def count(sql: str) -> int:
-        return int(db.conn.execute(sql, (user_id,)).fetchone()[0])
+        with gateway.read() as conn:
+            return int(conn.execute(sql, (user_id,)).fetchone()[0])
 
     return {
         "messages": count("SELECT COUNT(*) FROM messages WHERE user_id = ?"),
@@ -104,7 +106,7 @@ def _counts_locked(user_id: str) -> dict[str, int]:
 
 
 def _build_snapshot(user_id: str) -> str:
-    """构建检查点 JSON（ensure_ascii=False、sort_keys=True）。调用方需持有 db._lock。"""
+    """构建检查点 JSON（ensure_ascii=False、sort_keys=True）。调用方需在网关上下文内。"""
     snapshot_state = state_module.load_state(user_id)
     season = seasons.current_season(user_id, snapshot_state)
     frame = behavior.build_behavior_frame(
@@ -133,10 +135,11 @@ def _build_snapshot(user_id: str) -> str:
 
 
 def _get_locked(user_id: str, version_id: int):
-    return db.conn.execute(
-        "SELECT * FROM relationship_versions WHERE id = ? AND user_id = ?",
-        (int(version_id), user_id),
-    ).fetchone()
+    with gateway.read() as conn:
+        return conn.execute(
+            "SELECT * FROM relationship_versions WHERE id = ? AND user_id = ?",
+            (int(version_id), user_id),
+        ).fetchone()
 
 
 def _parse_snapshot(row) -> dict:
@@ -170,16 +173,16 @@ def capture_version(user_id: str, label: str) -> dict:
     # 显式写操作：先确保人格存在（读路径不做这件事，避免隐式建档）。
     db.ensure_user(user_id)
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         snapshot_json = _build_snapshot(user_id)
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO relationship_versions "
             "(user_id, label, captured_at, schema_version, snapshot_json, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?)",
             (user_id, label, now, int(_SCHEMA_VERSION), snapshot_json, now),
         )
         version_id = int(cur.lastrowid)
-        db.conn.commit()
+    with gateway.read() as conn:
         row = _get_locked(user_id, version_id)
     return _row_view(row)
 
@@ -191,8 +194,8 @@ def list_versions(user_id: str, limit: int = 50) -> list[dict]:
     except (TypeError, ValueError):
         limit = 50
     limit = max(1, min(100, limit))
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT * FROM relationship_versions WHERE user_id = ? "
             "ORDER BY captured_at DESC, id DESC LIMIT ?",
             (user_id, limit),
@@ -221,7 +224,7 @@ def compare_versions(user_id: str, before_id: int, after_id: int) -> dict:
         raise RelationshipVersionError("版本 id 不正确") from exc
     if before_id == after_id:
         raise RelationshipVersionError("要选两个不同的版本才能比较")
-    with db._lock:
+    with gateway.read():
         before_row = _get_locked(user_id, before_id)
         after_row = _get_locked(user_id, after_id)
     if before_row is None or after_row is None:
@@ -260,10 +263,9 @@ def delete_version(user_id: str, version_id: int) -> bool:
         version_id = int(version_id)
     except (TypeError, ValueError):
         return False
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "DELETE FROM relationship_versions WHERE id = ? AND user_id = ?",
             (version_id, user_id),
         )
-        db.conn.commit()
     return cur.rowcount > 0

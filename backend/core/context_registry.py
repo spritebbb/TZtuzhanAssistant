@@ -17,13 +17,17 @@
   colists.list_context 旧路径，两路互斥不双注入，旧路径不写生命周期。
 
 向量/关键词混合匹配与标注集校准（第 5 步）是后续扩展，首期不引入。
+
+Phase 1 Slice 1.2：``context_lifecycle`` 的 SQL 搬进 ``conversation_repo``（L1），
+本模块只保留「哪些条目该粘住/冷却」的判定。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .userdb import db
+from ..repositories.conversation_repo import conversation_repo
+from ..storage.db_gateway import gateway
 
 CONTEXT_BUDGET = 1200
 MAX_DYNAMIC_ITEMS = 4
@@ -313,26 +317,13 @@ def _ensure_default_providers() -> None:
         register_provider(ProjectContextProvider())
 
 
-# ---- 生命周期（context_lifecycle 表，读写都走 userdb 连接锁语义）----
+# ---- 生命周期（context_lifecycle 表，读写都走仓储/网关的锁语义）----
 
 def _load_lifecycle(user_id: str) -> dict[str, dict]:
     # P3-17：collect_context 会被 turn_context_gather 挪到工作线程执行，
-    # 与事件循环线程的写路径共享同一连接——读也必须持 db._lock
-    # （本文件 commit/invalidate 均持锁，这里是唯一例外）。
-    with db._lock:
-        rows = db.conn.execute(
-            "SELECT entry_id, last_committed_turn, sticky_until_turn, cooldown_until_turn "
-            "FROM context_lifecycle WHERE user_id = ?",
-            (user_id,),
-        ).fetchall()
-    return {
-        r["entry_id"]: {
-            "last": int(r["last_committed_turn"]),
-            "sticky_until": int(r["sticky_until_turn"]),
-            "cooldown_until": int(r["cooldown_until_turn"]),
-        }
-        for r in rows
-    }
+    # 与事件循环线程的写路径共享同一连接——读也必须持锁（网关 read() 即持锁，
+    # 本文件 commit/invalidate 走 gateway.transaction()，同一把锁）。
+    return conversation_repo.load_lifecycle(user_id)
 
 
 @dataclass
@@ -451,7 +442,7 @@ def commit_context_turn(user_id: str, turn_id: int, fresh_entry_keys: set[str]) 
         return
     _ensure_default_providers()
     now = _now()
-    with db._lock:
+    with gateway.transaction():
         lifecycle = _load_lifecycle(user_id)
         for key in fresh_entry_keys:
             entry_id, _, source_id = key.partition(":")
@@ -463,31 +454,13 @@ def commit_context_turn(user_id: str, turn_id: int, fresh_entry_keys: set[str]) 
                 continue  # 重试同一轮不多扣
             sticky_until = turn_id + provider.entry.sticky_turns
             cooldown_until = sticky_until + provider.entry.cooldown_turns
-            db.conn.execute(
-                "INSERT INTO context_lifecycle "
-                "(user_id, entry_id, last_committed_turn, sticky_until_turn, "
-                " cooldown_until_turn, updated_at) VALUES (?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(user_id, entry_id) DO UPDATE SET "
-                "last_committed_turn=excluded.last_committed_turn, "
-                "sticky_until_turn=excluded.sticky_until_turn, "
-                "cooldown_until_turn=excluded.cooldown_until_turn, "
-                "updated_at=excluded.updated_at",
-                (user_id, key, turn_id, sticky_until, cooldown_until, now),
+            conversation_repo.upsert_lifecycle(
+                user_id, key, turn_id, sticky_until, cooldown_until, now=now,
             )
-        db.conn.commit()
 
 
 def invalidate_entry(user_id: str, entry_key: str) -> None:
     """源被关闭/取消/删除时调用：sticky 立即失效并进入长冷却。"""
-    now = _now()
-    with db._lock:
-        db.conn.execute(
-            "INSERT INTO context_lifecycle "
-            "(user_id, entry_id, last_committed_turn, sticky_until_turn, "
-            " cooldown_until_turn, updated_at) VALUES (?, ?, 0, 0, ?, ?) "
-            "ON CONFLICT(user_id, entry_id) DO UPDATE SET "
-            "sticky_until_turn=0, cooldown_until_turn=excluded.cooldown_until_turn, "
-            "updated_at=excluded.updated_at",
-            (user_id, entry_key, _FOREVER_TURN, now),
-        )
-        db.conn.commit()
+    conversation_repo.invalidate_lifecycle(
+        user_id, entry_key, _FOREVER_TURN, now=_now(),
+    )

@@ -10,7 +10,7 @@
 - 虚构隔离：source_type='fiction' 不映射任何现实来源表（导出/恢复原样保留
   合成 source_id）；双视角锚点/候选与关系快照汇编已排除 fiction，惊喜素材
   走 artifact_type 白名单天然不含 fiction；不注册关系事件、不进任何召回。
-- source_id 是 fiction 命名空间内单调递增的合成编号：在 db._lock 内查
+- source_id 是 fiction 命名空间内单调递增的合成编号：在同一个 gateway 事务里查
   MAX(source_id)+1 再插入，满足 UNIQUE(user_id, artifact_type, source_id)。
 - 删除只允许删本人格的两种 fiction artifact_type；现实 artifact 不可经此删除。
 """
@@ -19,6 +19,7 @@ from __future__ import annotations
 import html
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
 from .llm import chat
 from .log import logger
 from .userdb import db
@@ -139,21 +140,21 @@ def collect(user_id: str, mode: str, title: str, content: str) -> dict:
     title = _clean(title, _MAX_TITLE, "标题", required=True)
     content = _clean(content, _MAX_CONTENT, "正文", required=True)
     now = datetime.now().isoformat(timespec="seconds")
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.transaction() as conn:
+        row = conn.execute(
             "SELECT COALESCE(MAX(source_id), 0) AS max_id FROM artifacts "
             "WHERE user_id = ? AND source_type = 'fiction'",
             (user_id,),
         ).fetchone()
         source_id = int(row["max_id"]) + 1
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO artifacts (user_id, artifact_type, source_type, source_id, "
             "title, content, version, created_at, updated_at, status) "
             "VALUES (?, ?, 'fiction', ?, ?, ?, 1, ?, ?, 'active')",
             (user_id, artifact_type, source_id, title, content, now, now),
         )
-        db.conn.commit()
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT id, artifact_type, source_type, source_id, title, content, "
             "version, created_at, updated_at FROM artifacts WHERE id = ?",
             (int(cur.lastrowid),),
@@ -163,12 +164,11 @@ def collect(user_id: str, mode: str, title: str, content: str) -> dict:
 
 def delete_collected(user_id: str, artifact_id: int) -> bool:
     """真删除；只允许删本人格的 fiction artifact，现实产物不可经此删除。"""
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "DELETE FROM artifacts WHERE id = ? AND user_id = ? "
             "AND source_type = 'fiction' "
             "AND artifact_type IN ('dream_fragment', 'parallel_possibility')",
             (int(artifact_id), user_id),
         )
-        db.conn.commit()
     return bool(cur.rowcount)

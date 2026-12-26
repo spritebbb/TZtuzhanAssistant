@@ -92,7 +92,13 @@ async def pull_due_feeds(user_id: str) -> int:
 
 
 async def feed_loop() -> None:
-    """常驻循环：每小时检查一次到期源（无源时零动作零成本）。"""
+    """常驻循环：每小时检查一次到期源（无源时零动作零成本）。
+
+    Phase 1 Slice 1.4：**启动期不再由 app.py 拉起本循环**——生命周期已移交
+    ``plugins/world_feeds.py``（默认禁用的插件，启用后自己 ctx.schedule 每小时
+    tick，禁用/重载即取消）。保留本函数只作手动/脚本入口，不要在 startup 里重新
+    接回去。
+    """
     from .persona_profiles import active_user_id
     from .userdb import db
 

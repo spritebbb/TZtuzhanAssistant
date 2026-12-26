@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+import io
 import time
 import hashlib
 import json
@@ -20,7 +21,15 @@ import unicodedata
 from datetime import datetime
 from pathlib import Path
 
+from ..storage.db_gateway import gateway
+from .activities import forget_activity_data
+from .config import config
+from .consistency_judge import judge_opinion
+from .deferred import module as _deferred
 from .log import logger
+from .memory import vector_store
+from .persona_profiles import persona_name_for_user_id
+from .userdb import db
 
 _SUPPORTED_FORMATS = {"pdf", "txt", "md", "epub"}
 
@@ -41,18 +50,19 @@ def detect_format(filename: str) -> str:
 def parse_document(fmt: str, data: bytes) -> str:
     """把文件字节解析成纯文本。解析失败抛 KnowledgeError。"""
     if fmt == "epub":
-        # L01：EPUB 走受限解析（spine 顺序 + 防炸），不破坏既有 txt/md/pdf 路径
-        from .document_import import DocumentImportError, parse_epub
+        # L01：EPUB 走受限解析（spine 顺序 + 防炸），不破坏既有 txt/md/pdf 路径。
+        # Slice 1.5b-1：解析实现归 document_import，而 document_import 反过来要用
+        # 本模块的入库能力（唯一允许的方向是 document_import → knowledge）。这里按名
+        # 惰性取实现，静态依赖图里不留 knowledge → document_import 的边。
+        doc_import = _deferred("document_import")
 
         try:
-            text = parse_epub(data)
-        except DocumentImportError as exc:
+            text = doc_import.parse_epub(data)
+        except doc_import.DocumentImportError as exc:
             raise KnowledgeError(str(exc)) from exc
         return text
     if fmt == "pdf":
         try:
-            import io
-
             from pypdf import PdfReader
 
             reader = PdfReader(io.BytesIO(data))
@@ -125,8 +135,6 @@ def chunk_text(text: str, size: int = 600, overlap: int = 120) -> list[str]:
 # ---------- 入库 / 删除 / 列表 ----------
 
 def _documents_dir(user_id: str) -> Path:
-    from .config import config
-
     safe = re.sub(r"[^\w-]", "_", user_id)
     path = config.data_dir / "documents" / safe
     path.mkdir(parents=True, exist_ok=True)
@@ -139,9 +147,6 @@ def ingest_document(user_id: str, filename: str, data: bytes) -> dict:
     向量化失败（Chroma 不可用/embedding 未就绪）不影响入库：文档仍可读可列，
     只是暂时检索不到——与向量库"写入失败静默"的设计一致。
     """
-    from .config import config
-    from .userdb import db
-
     fmt = detect_format(filename)
     if len(data) > config.kb_max_file_mb * 1024 * 1024:
         raise KnowledgeError(f"文件超过 {config.kb_max_file_mb}MB 上限")
@@ -151,30 +156,29 @@ def ingest_document(user_id: str, filename: str, data: bytes) -> dict:
         raise KnowledgeError("文档分块结果为空")
 
     ts = datetime.now().isoformat(timespec="seconds")
-    with db._lock:
-        count = db.conn.execute(
+    with gateway.transaction() as conn:
+        count = conn.execute(
             "SELECT COUNT(*) FROM kb_documents WHERE user_id = ?", (user_id,)
         ).fetchone()[0]
         if count >= config.kb_max_documents:
             raise KnowledgeError(f"知识库最多存 {config.kb_max_documents} 份文档，先删掉一些")
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO kb_documents (user_id, filename, stored_path, format, size_bytes, chunk_count, ts) "
             "VALUES (?, ?, '', ?, ?, ?, ?)",
             (user_id, filename, fmt, len(data), len(chunks), ts),
         )
         doc_id = cur.lastrowid
         stored = _documents_dir(user_id) / f"{doc_id}_{Path(filename).name}"
-        db.conn.execute(
+        conn.execute(
             "UPDATE kb_documents SET stored_path = ? WHERE id = ?", (str(stored), doc_id)
         )
         chunk_ids: list[int] = []
         for seq, piece in enumerate(chunks):
-            cur = db.conn.execute(
+            cur = conn.execute(
                 "INSERT INTO kb_chunks (user_id, doc_id, seq, text, ts) VALUES (?, ?, ?, ?, ?)",
                 (user_id, doc_id, seq, piece, ts),
             )
             chunk_ids.append(cur.lastrowid)
-        db.conn.commit()
     try:
         stored.write_bytes(data)
     except Exception:
@@ -182,8 +186,6 @@ def ingest_document(user_id: str, filename: str, data: bytes) -> dict:
 
     indexed = 0
     try:
-        from .memory import vector_store
-
         for chunk_id, piece in zip(chunk_ids, chunks):
             if vector_store.add(user_id, "kb", chunk_id, piece,
                                 extra={"doc_id": doc_id, "filename": filename}):
@@ -205,10 +207,8 @@ def ingest_document(user_id: str, filename: str, data: bytes) -> dict:
 
 
 def list_documents(user_id: str) -> list[dict]:
-    from .userdb import db
-
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT id, filename, format, size_bytes, chunk_count, ts "
             "FROM kb_documents WHERE user_id = ? ORDER BY id DESC",
             (user_id,),
@@ -217,10 +217,8 @@ def list_documents(user_id: str) -> list[dict]:
 
 
 def get_document(user_id: str, doc_id: int) -> dict | None:
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT id, filename, format, size_bytes, chunk_count, ts, stored_path "
             "FROM kb_documents WHERE user_id = ? AND id = ?",
             (user_id, doc_id),
@@ -230,58 +228,51 @@ def get_document(user_id: str, doc_id: int) -> dict | None:
 
 def delete_document(user_id: str, doc_id: int) -> bool:
     """删除文档：分块向量 + 分块行 + 文档行 + 落盘原文。文档不存在返回 False。"""
-    from .userdb import db
-
     doc = get_document(user_id, doc_id)
     if doc is None:
         return False
-    with db._lock:
-        opinion_rows = db.conn.execute(
+    with gateway.transaction() as conn:
+        opinion_rows = conn.execute(
             "SELECT id FROM knowledge_opinions WHERE user_id=? AND document_id=?",
             (user_id, doc_id),
         ).fetchall()
         opinion_ids = [int(row["id"]) for row in opinion_rows]
         if opinion_ids:
             marks = ",".join("?" for _ in opinion_ids)
-            db.conn.execute(
+            conn.execute(
                 f"DELETE FROM knowledge_opinion_sources WHERE user_id=? AND opinion_id IN ({marks})",
                 [user_id, *opinion_ids],
             )
-        db.conn.execute(
+        conn.execute(
             "DELETE FROM knowledge_opinions WHERE user_id=? AND document_id=?",
             (user_id, doc_id),
         )
-        activity_rows = db.conn.execute(
+        activity_rows = conn.execute(
             "SELECT id FROM activities WHERE user_id = ? AND document_id = ?",
             (user_id, doc_id),
         ).fetchall()
-        from .activities import forget_activity_data
-
         for activity in activity_rows:
             # 共读观点/共同书摘随源删除，reading_finished 事件作废，不留幽灵回忆
             forget_activity_data(user_id, activity["id"])
-            db.conn.execute(
+            conn.execute(
                 "DELETE FROM activity_notes WHERE user_id = ? AND activity_id = ?",
                 (user_id, activity["id"]),
             )
-        db.conn.execute(
+        conn.execute(
             "DELETE FROM activities WHERE user_id = ? AND document_id = ?",
             (user_id, doc_id),
         )
-        rows = db.conn.execute(
+        rows = conn.execute(
             "SELECT id FROM kb_chunks WHERE user_id = ? AND doc_id = ?", (user_id, doc_id)
         ).fetchall()
         chunk_ids = [row["id"] for row in rows]
-        db.conn.execute(
+        conn.execute(
             "DELETE FROM kb_chunks WHERE user_id = ? AND doc_id = ?", (user_id, doc_id)
         )
-        db.conn.execute(
+        conn.execute(
             "DELETE FROM kb_documents WHERE user_id = ? AND id = ?", (user_id, doc_id)
         )
-        db.conn.commit()
     try:
-        from .memory import vector_store
-
         for chunk_id in chunk_ids:
             vector_store.delete(user_id, "kb", chunk_id)
     except Exception:
@@ -333,8 +324,6 @@ def save_opinion(
     - supersede → 正常新增后把目标标为 superseded（保留演化链，不物理删）；
     - add / None / 非法 → 与旧行为完全一致（add 也写决策日志，审计完整）。
     """
-    from .userdb import db
-
     stance = _normalize_stance(stance)
     if not stance or len(stance) > 2000:
         raise KnowledgeError("观点内容必须为 1–2000 字")
@@ -361,15 +350,15 @@ def save_opinion(
     now = datetime.now().isoformat(timespec="seconds")
     confidence = max(0.0, min(1.0, float(confidence)))
 
-    with db._lock:
-        doc = db.conn.execute(
+    with gateway.transaction() as conn:
+        doc = conn.execute(
             "SELECT id FROM kb_documents WHERE user_id=? AND id=?", (user_id, int(document_id))
         ).fetchone()
         if doc is None:
             raise KnowledgeError("知识文档不存在")
         source_rows: list[tuple[dict, str]] = []
         for span in spans:
-            row = db.conn.execute(
+            row = conn.execute(
                 "SELECT id,text FROM kb_chunks WHERE user_id=? AND doc_id=? AND id=?",
                 (user_id, int(document_id), span["chunk_id"]),
             ).fetchone()
@@ -384,19 +373,18 @@ def save_opinion(
             source_rows.append((span, source_hash))
         # end_offset 规范化后重算，保证同一来源的省略 end 与显式末尾同键。
         digest = _opinion_hash(stance, spans)
-        existing = db.conn.execute(
+        existing = conn.execute(
             "SELECT id,status,version FROM knowledge_opinions "
             "WHERE user_id=? AND document_id=? AND opinion_hash=?",
             (user_id, int(document_id), digest),
         ).fetchone()
         if existing is not None:
             if existing["status"] != "active":
-                db.conn.execute(
+                conn.execute(
                     "UPDATE knowledge_opinions SET status='active',version=version+1,"
                     "confidence=?,updated_at=? WHERE id=? AND user_id=?",
                     (confidence, now, int(existing["id"]), user_id),
                 )
-                db.conn.commit()
             return get_opinion(user_id, int(existing["id"]))
 
         # 岗位一：佐证分支——不新增行，confidence 上调 + 新 span 并入目标观点
@@ -404,36 +392,35 @@ def save_opinion(
         target_id = (verdict or {}).get("target_id")
         reason = str((verdict or {}).get("reason") or "")[:120] or "-"
         if action == "corroborate" and target_id is not None:
-            target = db.conn.execute(
+            target = conn.execute(
                 "SELECT id,status FROM knowledge_opinions WHERE user_id=? AND id=?",
                 (user_id, int(target_id)),
             ).fetchone()
             if target is not None and target["status"] == "active":
-                db.conn.execute(
+                conn.execute(
                     "UPDATE knowledge_opinions SET confidence=MIN(1.0, confidence+0.1),"
                     "updated_at=? WHERE id=? AND user_id=?",
                     (now, int(target_id), user_id),
                 )
                 # 新 span 并入（表有 UNIQUE 约束，重复 span 静默跳过）
                 for span, source_hash in source_rows:
-                    db.conn.execute(
+                    conn.execute(
                         "INSERT OR IGNORE INTO knowledge_opinion_sources "
                         "(user_id,opinion_id,chunk_id,start_offset,end_offset,source_hash) "
                         "VALUES (?,?,?,?,?,?)",
                         (user_id, int(target_id), span["chunk_id"],
                          span["start"], span["end"], source_hash),
                     )
-                db.conn.execute(
+                conn.execute(
                     "INSERT INTO knowledge_opinion_decisions "
                     "(user_id,new_opinion_id,target_opinion_id,action,reason,created_at) "
                     "VALUES (?,?,?,?,?,?)",
                     (user_id, int(target_id), int(target_id), "corroborate", reason, now),
                 )
-                db.conn.commit()
                 return get_opinion(user_id, int(target_id))
             # 目标失效（已删/已撤销）→ 按普通 add 落库
 
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO knowledge_opinions "
             "(user_id,document_id,stance,opinion_hash,origin,confidence,version,status,created_at,updated_at) "
             "VALUES (?,?,?,?,?,?,1,'active',?,?)",
@@ -441,7 +428,7 @@ def save_opinion(
         )
         opinion_id = int(cur.lastrowid)
         for span, source_hash in source_rows:
-            db.conn.execute(
+            conn.execute(
                 "INSERT INTO knowledge_opinion_sources "
                 "(user_id,opinion_id,chunk_id,start_offset,end_offset,source_hash) "
                 "VALUES (?,?,?,?,?,?)",
@@ -450,12 +437,12 @@ def save_opinion(
         # 崗位一：supersede —— 新觀點落庫後把被取代者標記（保留演化鏈，不物理刪）
         effective_action = "add"
         if action == "supersede" and target_id is not None:
-            target = db.conn.execute(
+            target = conn.execute(
                 "SELECT id,status FROM knowledge_opinions WHERE user_id=? AND id=?",
                 (user_id, int(target_id)),
             ).fetchone()
             if target is not None and target["status"] == "active":
-                db.conn.execute(
+                conn.execute(
                     "UPDATE knowledge_opinions SET status='superseded',superseded_by=?,"
                     "version=version+1,updated_at=? WHERE id=? AND user_id=?",
                     (opinion_id, now, int(target_id), user_id),
@@ -463,7 +450,7 @@ def save_opinion(
                 effective_action = "supersede"
             else:
                 action, effective_action = "add", "add"
-        db.conn.execute(
+        conn.execute(
             "INSERT INTO knowledge_opinion_decisions "
             "(user_id,new_opinion_id,target_opinion_id,action,reason,created_at) "
             "VALUES (?,?,?,?,?,?)",
@@ -471,22 +458,19 @@ def save_opinion(
              int(target_id) if effective_action == "supersede" else None,
              effective_action, reason, now),
         )
-        db.conn.commit()
     return get_opinion(user_id, opinion_id)
 
 
 def get_opinion(user_id: str, opinion_id: int) -> dict | None:
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT o.*,d.filename FROM knowledge_opinions o "
             "JOIN kb_documents d ON d.id=o.document_id AND d.user_id=o.user_id "
             "WHERE o.user_id=? AND o.id=?", (user_id, int(opinion_id)),
         ).fetchone()
         if row is None:
             return None
-        sources = db.conn.execute(
+        sources = conn.execute(
             "SELECT s.chunk_id,s.start_offset,s.end_offset,s.source_hash,c.text "
             "FROM knowledge_opinion_sources s JOIN kb_chunks c "
             "ON c.id=s.chunk_id AND c.user_id=s.user_id "
@@ -513,8 +497,6 @@ def get_opinion(user_id: str, opinion_id: int) -> dict | None:
 
 
 def list_opinions(user_id: str, document_id: int | None = None, *, active_only: bool = True) -> list[dict]:
-    from .userdb import db
-
     where = ["user_id=?"]
     args: list = [user_id]
     if document_id is not None:
@@ -522,8 +504,8 @@ def list_opinions(user_id: str, document_id: int | None = None, *, active_only: 
         args.append(int(document_id))
     if active_only:
         where.append("status='active'")
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             f"SELECT id FROM knowledge_opinions WHERE {' AND '.join(where)} ORDER BY id DESC",
             args,
         ).fetchall()
@@ -531,16 +513,14 @@ def list_opinions(user_id: str, document_id: int | None = None, *, active_only: 
 
 
 def revoke_opinion(user_id: str, opinion_id: int) -> bool:
-    from .userdb import db
-
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE knowledge_opinions SET status='revoked',version=version+1,updated_at=? "
             "WHERE user_id=? AND id=? AND status='active'",
             (datetime.now().isoformat(timespec="seconds"), user_id, int(opinion_id)),
         )
-        db.conn.commit()
-    return cur.rowcount == 1
+        revoked = cur.rowcount == 1
+    return revoked
 
 
 def _terms(text: str) -> set[str]:
@@ -582,14 +562,12 @@ async def extract_opinions(user_id: str, document_id: int) -> list[dict]:
 
     每条观点经 save_opinion 落库（来源必须是该文档真实分块，hash 去重）。
     LLM 失败 / 无产出 → 返回空列表，不报错。"""
-    from .userdb import db
-
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT id,text FROM kb_chunks WHERE user_id=? AND doc_id=? ORDER BY seq",
             (user_id, int(document_id)),
         ).fetchall()
-        doc = db.conn.execute(
+        doc = conn.execute(
             "SELECT id FROM kb_documents WHERE user_id=? AND id=?",
             (user_id, int(document_id)),
         ).fetchone()
@@ -598,10 +576,11 @@ async def extract_opinions(user_id: str, document_id: int) -> list[dict]:
     if not rows:
         return []
 
-    from .llm import chat
-    from .persona_profiles import persona_name_for_user_id
-
     numbered = "\n".join(f"[{seq}] {row['text']}" for seq, row in enumerate(rows))
+    # ⚠️ 保留函数内导入：tests/test_knowledge_base.py 与 test_knowledge_judge.py 用
+    # patch("backend.core.llm.chat", ...) 打桩，必须是运行时按属性取。
+    from .llm import chat
+
     try:
         resp = await chat(
             [
@@ -639,8 +618,6 @@ async def extract_opinions(user_id: str, document_id: int) -> list[dict]:
         # （save_opinion 直调不传 verdict）——用户说啥是啥。
         verdict = None
         try:
-            from .consistency_judge import judge_opinion
-
             related = relevant_opinions(user_id, stance, limit=5)
             verdict = await judge_opinion(stance, related)
         except Exception:  # noqa: BLE001
@@ -666,15 +643,11 @@ def recall_knowledge(user_id: str, query: str, top_k: int | None = None) -> list
     返回 [{"text", "filename", "doc_id", "distance"}]，按相关度升序（最相关在前）。
     知识库为空 / 向量库不可用 / 全超阈值 → 返回 []（调用方按无知识注入继续）。
     """
-    from .config import config
-
     if not config.kb_enabled or not query or not query.strip():
         return []
     top_k = top_k or config.kb_recall_top_k
     started = time.monotonic()
     try:
-        from .memory import vector_store
-
         hits = vector_store.search(user_id, query, top_k=top_k * 2, kind="kb")
     except Exception:
         logger.warning("[知识库] 检索失败：{}", query[:30])
@@ -683,8 +656,6 @@ def recall_knowledge(user_id: str, query: str, top_k: int | None = None) -> list
     # P3-29 权威闸门：距离达标后再回查 SQLite——chunk 已删或所属文档已删的
     # 命中是孤儿向量（删除失败残留），直接丢弃并惰性清理；查库异常 fail-open。
     in_range = [h for h in hits if h.distance <= config.kb_recall_max_distance]
-    from .userdb import db
-
     try:
         alive_chunk_ids = db.existing_kb_chunk_ids(user_id, [h.record_id for h in in_range])
     except Exception:

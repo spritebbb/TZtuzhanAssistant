@@ -31,6 +31,7 @@ from ..core.userdb import (
     update_fact_surface_policy,
 )
 from ..core.persona_profiles import active_user_id
+from ..storage.db_gateway import gateway
 
 router = APIRouter(prefix="/api/memory", tags=["memory"])
 
@@ -166,8 +167,8 @@ def _version_conflict(uid: str, fact_id: int, expected: str | None) -> bool:
         return False
     from ..core.memory_salience import fact_version
 
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT * FROM facts WHERE user_id=? AND id=?", (uid, int(fact_id))
         ).fetchone()
     if row is None:

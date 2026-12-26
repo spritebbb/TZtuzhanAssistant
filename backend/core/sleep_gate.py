@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import os
 
+from . import schedule
+from .presence_base import base_presence
+from .state import load_state
 from .userdb import db, kv_get, kv_set
 
 _WAKE_KEY = "sleep:wake_until"
@@ -18,10 +22,14 @@ def _instant(now: datetime | None) -> datetime:
 
 
 def _resting_now(user_id: str, now: datetime) -> bool:
-    """读取统一 Presence 的基础状态，但忽略已经建立的唤醒覆盖。"""
-    from .presence import current_presence
+    """读取统一 Presence 的基础状态，但忽略已经建立的唤醒覆盖。
 
-    return current_presence(user_id, now=now, include_wake=False) == "rest"
+    Slice 1.5b-1：基础判定下沉到 ``presence_base``（无唤醒覆盖的那一支），
+    本模块因此**零 import presence**——否则 presence→sleep_gate→presence 成环。
+    """
+    state = load_state(user_id, create_if_missing=False)
+    activity = schedule.current_activity(user_id, now=now)
+    return base_presence(user_id, activity, state, now=now) == "rest"
 
 
 def is_awake(user_id: str, *, now: datetime | None = None) -> bool:
@@ -67,8 +75,6 @@ def before_user_message(
     conftest 为 pytest 进程默认置位并随 env 继承到套件子进程，生产不设
     即保持真实门控。
     """
-    import os
-
     if os.getenv("TZTUZHAN_NO_SLEEP_GATE", "").strip().lower() in {"1", "true"}:
         return "active"
     instant = _instant(now)

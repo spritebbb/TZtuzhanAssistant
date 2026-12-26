@@ -19,6 +19,11 @@
 
 实现走「按表 DELETE」而非删 bot.db 文件重建：避免删除动作与正在打开的连接/WAL
 冲突（reset() 的降级分支正是这个做法），且无需担心文件被占用。
+
+要清哪些表**不再手抄**（Phase 1 Slice 1.3a）：per_user 表按 user_id 清、无
+user_id 列的全局表整表清、job_runs 按 scope_key 清，清单全部来自
+``reset_registry``（九仓储在 import 期各自登记），新增表只要在仓储里登记
+``TableSpec`` 就自动被覆盖。
 """
 from __future__ import annotations
 
@@ -29,9 +34,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from .config import config
+from .hooks import fire_reset_quiesce
 from .log import logger
+from ..foundation.reset_registry import SCOPE_PER_USER, reset_registry
 from ..storage.connect import connect_database
-from .userdb import db
+from ..storage.db_gateway import gateway as db_gateway
+from .. import repositories  # noqa: F401 —— import 期把九仓储的 TableSpec 登记进注册表
 
 
 def _connect_reset(path, *, timeout: float = 10.0):
@@ -49,42 +57,38 @@ def _connect_reset(path, *, timeout: float = 10.0):
         path, timeout=timeout, encrypted_key=runtime.database_key_or_none()
     )
 
-# userdb 中需要清空的全部业务表（与 userdb.reset() 降级分支保持一致）
-_TABLES = (
-    "affection_log", "mood_log", "long_memory", "facts", "user_meta", "messages",
-    "users", "kv_store", "important_dates", "stickers",
-    "user_profile", "user_terms", "user_style_map", "diary", "research_reports", "triples",
-    "tasks", "promises", "usage_log", "activity_notes", "activities",
-    "activity_viewpoints", "activity_goals", "goal_progress",
-    "activity_writings", "writing_turns", "activity_lists", "list_items",
-    "relationship_events", "artifacts", "context_lifecycle",
-    "character_life_events", "relationship_dimension_ledger", "relationship_style_evidence",
-    "memory_policy", "memory_annotations", "first_occurrences",
-    "user_preferences", "event_chains",
-    "reunion_arcs",
-    "knowledge_opinion_sources", "knowledge_opinions",
-    "pending_thoughts", "future_letters", "relationship_snapshots", "dual_perspectives",
-    "relationship_versions", "greeting_variant_usage", "open_questions",
-    "companion_requests", "thought_context_receipts", "humor_usage", "source_links",
-    "wrapup_outbox", "reading_segments", "reading_bookmarks",
-    "activity_draft_receipts", "document_segments", "document_import_jobs", "observation_entries",
-    "domain_trust_events", "domain_trust_snapshot",
-    "aesthetic_preferences", "artifact_placements",
-    "shared_resources", "resource_grants",
-    "persona_evolution_log", "experience_metrics",
-    "learning_candidates", "watches",
-    "kb_documents", "kb_chunks", "unlocks",
-    "manager_memories",
-    "tavern_sessions",
-    "situation_files",
-    # 38项#22 兴趣源：授权清单与素材都随重置清空（用户重新授权即可重建）
-    "interest_feeds", "interest_feed_items",
-)
+# 重置清单不再手抄：Phase 1 Slice 1.3a 起由 ``reset_registry`` 动态生成。
+# 九仓储在 import 期各自登记自己负责的表（见 backend/repositories/*.py），
+# 上面 ``from .. import repositories`` 保证它们在本次 import 时已经登记完。
+# 「新增用户数据表忘了同步这份清单 → 重置留残渣」由此结构性消失。
+# 全局短生命周期表（job_runs）不整表删：它没有 user_id 列，按 scope_key
+# 精确清当前人格的认领记录（见 reset_everything 里的 persona::<id>）。
+_SCOPE_KEYED_GLOBAL_TABLES = frozenset({"job_runs"})
 
-# 无 user_id 列的传输态/运行资产表（按整体清除；素材本体在加密工作区不受影响）
-_TABLES_NO_USER = (
-    "voice_profiles", "voice_manifests",
-)
+
+def _reset_table_plan() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """从注册表算出 (按 user_id 清的表, 整表清的表)。"""
+    specs = reset_registry.specs()
+    per_user = tuple(
+        spec.name for spec in specs
+        if spec.scope == SCOPE_PER_USER and spec.user_id_column
+    )
+    global_tables = tuple(
+        spec.name for spec in specs
+        if spec.scope != SCOPE_PER_USER
+        and spec.name not in _SCOPE_KEYED_GLOBAL_TABLES
+    )
+    return per_user, global_tables
+
+
+#: 兼容旧名字（多个用例断言「这张表在 reset 清单里」）：per_user 表 /
+#: 无 user_id 列的全局表。
+_TABLES, _TABLES_NO_USER = _reset_table_plan()
+
+# 注册表空 = 九仓储没被 import ⇒ 重置会「什么都没删却报成功」。宁可在 import
+# 期就炸，也不要让「彻底失忆」变成静默失效。
+if not _TABLES or not _TABLES_NO_USER:
+    raise RuntimeError("reset_registry 未登记任何表：backend.repositories 是否未被 import？")
 
 _reset_lock = asyncio.Lock()
 _resetting = False
@@ -164,11 +168,11 @@ async def _quiesce_user_writers() -> None:
 
     # P2-3：URL 导入 worker 是裸 threading.Thread，不在任何任务集合里——
     # 不等它结束就会在清表后回写，「彻底失忆」后知识库复活。
-    from . import document_import
-
+    # Slice 1.5b-1：实现方（document_import）在导入期经 register_reset_quiesce_hook
+    # 登记「等自己线程结束」，本模块因此**零 import document_import**（它反过来要用
+    # 本模块的 reset epoch；双向 import 就是导入环）。
     def _join_workers() -> None:
-        if not document_import.wait_url_import_workers(timeout=_QUIESCE_TIMEOUT):
-            raise TimeoutError("URL 导入线程未结束，请稍后重试")
+        fire_reset_quiesce(_QUIESCE_TIMEOUT)
 
     await asyncio.to_thread(_join_workers)
 
@@ -309,7 +313,7 @@ def _sweep_media(names: set[str]) -> int:
 def _sweep_user_media(user_names: set[str]) -> int:
     """删除用户图片里「已无人引用」的部分（其余行的引用一律保留）。
 
-    在工作线程里执行，因此另开连接而不是复用 db.conn（后者由事件循环持有）。
+    在工作线程里执行，因此另开连接而不是复用网关连接（后者由事件循环持有）。
     """
     if not user_names:
         return 0
@@ -460,24 +464,21 @@ async def reset_everything(*, deep: bool = False) -> dict:
                 from .knowledge import clear_user_documents
 
                 await asyncio.to_thread(clear_user_documents, uid)
-                with db._lock:
-                    db.conn.execute("BEGIN IMMEDIATE")
-                    try:
-                        for table in _TABLES:
-                            db.conn.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
-                        for table in _TABLES_NO_USER:
-                            db.conn.execute(f"DELETE FROM {table}")
-                        # P1-04 任务认领记录按人格作用域清理（job_runs 无 user_id 列）
-                        db.conn.execute(
-                            "DELETE FROM job_runs WHERE scope_key=?",
-                            (f"persona::{active_persona}",),
-                        )
-                        db.conn.commit()
-                    except Exception:
-                        db.conn.rollback()
-                        raise
-                stats["userdb_tables"] = len(_TABLES)
-                logger.info("[重置] userdb 业务表已清空（{} 张）", len(_TABLES))
+                per_user, global_tables = _reset_table_plan()
+                # 走网关事务（不再裸连接）：写锁、迁移闸门、加密态都在网关里，
+                # 最外层退出自动提交、异常自动回滚。
+                with db_gateway.transaction() as conn:
+                    for table in per_user:
+                        conn.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
+                    for table in global_tables:
+                        conn.execute(f"DELETE FROM {table}")
+                    # P1-04 任务认领记录按人格作用域清理（job_runs 无 user_id 列）
+                    conn.execute(
+                        "DELETE FROM job_runs WHERE scope_key=?",
+                        (f"persona::{active_persona}",),
+                    )
+                stats["userdb_tables"] = len(per_user)
+                logger.info("[重置] userdb 业务表已清空（{} 张）", len(per_user))
             except Exception as exc:
                 stats["failures"].append(f"userdb 清空失败：{exc}")
                 logger.warning("[重置] userdb 清空失败：{}", exc)

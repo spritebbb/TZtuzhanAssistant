@@ -12,11 +12,17 @@
   （源已删除的演化按失效处理，偏移归零），得到唯一当前值；源删除后对应
   偏移自动失效；
 - 演化历史随 life 类别导出（运行统计不导出，见 experience_metrics）。
+
+Phase 1 Slice 1.2：``persona_evolution_log`` 的 SQL 搬进 ``ops_repo``（L1）。
+其中「来源事件是否还活着」查的是 ``relationship_events``（事件域的表，不在
+本仓储的登记范围），这里用 ``gateway.read()`` 只读判定，不接管它的写入。
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from ..repositories.ops_repo import ops_repo
+from ..storage.db_gateway import gateway
 from .log import logger
 
 # 白名单（2026-09-07 用户拍板：仅表达层）。
@@ -50,15 +56,7 @@ def current_value(user_id: str, parameter: str) -> float:
     if parameter not in WHITELIST:
         raise ValueError(f"参数不在白名单：{parameter}")
     base = WHITELIST[parameter][0]
-    from .userdb import db
-
-    with db._lock:
-        rows = db.conn.execute(
-            "SELECT id, source_event_id, old, new FROM persona_evolution_log "
-            "WHERE user_id=? AND parameter=? AND reverted_at IS NULL "
-            "ORDER BY id",
-            (user_id, parameter),
-        ).fetchall()
+    rows = ops_repo.evolution_chain(user_id, parameter)
     value = base
     for row in rows:
         # 源已删除/作废的演化偏移失效（source_event_id 非空时校验事件仍存在）
@@ -73,27 +71,17 @@ def current_value(user_id: str, parameter: str) -> float:
 
 
 def _event_alive(event_id: int) -> bool:
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT id, status FROM relationship_events WHERE id=?", (event_id,)
+    """来源关系事件是否仍是 active（事件域的表只读，不在此写入）。"""
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT id, status FROM relationship_events WHERE id = ?", (event_id,)
         ).fetchone()
     return row is not None and row["status"] == "active"
 
 
 def _last_change_at(user_id: str, parameter: str) -> str | None:
     """最近一次真实入账时间（撤销/幂等跳过不算——不进入冷却）。"""
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT created_at FROM persona_evolution_log "
-            "WHERE user_id=? AND parameter=? AND reverted_at IS NULL AND delta!=0 "
-            "ORDER BY id DESC LIMIT 1",
-            (user_id, parameter),
-        ).fetchone()
-    return str(row["created_at"]) if row else None
+    return ops_repo.last_evolution_at(user_id, parameter)
 
 
 def _in_cooldown(user_id: str, parameter: str, now: datetime) -> bool:
@@ -120,18 +108,15 @@ def evolve(user_id: str, parameter: str, delta: float, *,
     delta = _clamp(float(delta), -_MAX_STEP, _MAX_STEP)
     if abs(delta) < 1e-9:
         return None
-    from .userdb import db
 
     now = datetime.now()
-    with db._lock:
+    with gateway.transaction():
         # 幂等：同一 source_event 只演化一次（幂等跳过不进冷却；测试同秒连
         # 发两次演化也放行——冷却以「最后一次真实入账」计，同秒差不为负）
         if source_event_id is not None:
-            dup = db.conn.execute(
-                "SELECT id, reverted_at FROM persona_evolution_log WHERE user_id=? "
-                "AND parameter=? AND source_event_id=?",
-                (user_id, parameter, int(source_event_id)),
-            ).fetchone()
+            dup = ops_repo.find_evolution_by_source(
+                user_id, parameter, int(source_event_id)
+            )
             if dup is not None and dup["reverted_at"] is None:
                 return {"applied": False, "reason": "idempotent",
                         "value": current_value(user_id, parameter)}
@@ -140,51 +125,34 @@ def evolve(user_id: str, parameter: str, delta: float, *,
                     "value": current_value(user_id, parameter)}
         old = current_value(user_id, parameter)
         new = _clamp(old + delta, *WHITELIST[parameter][1:])
-        cur = db.conn.execute(
-            "INSERT INTO persona_evolution_log "
-            "(user_id, source_event_id, parameter, old, new, delta, rule_version, "
-            "reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (user_id, source_event_id, parameter, old, new, round(new - old, 6),
-             RULE_VERSION, reason[:200], _now()),
+        log_id = ops_repo.insert_evolution(
+            user_id,
+            source_event_id=source_event_id,
+            parameter=parameter,
+            old=old, new=new, delta=new - old,
+            rule_version=RULE_VERSION,
+            reason=reason[:200],
+            created_at=_now(),
         )
-        db.conn.commit()
     logger.info("[演化] {} {} {} → {}（{}）", user_id, parameter, old, new,
                 reason or "unspecified")
-    return {"applied": True, "id": int(cur.lastrowid), "old": old, "new": new,
+    return {"applied": True, "id": int(log_id), "old": old, "new": new,
             "value": new}
 
 
 def revert(user_id: str, log_id: int) -> dict:
     """撤销一次演化并重算当前值（不覆盖历史，重放得到唯一当前值）。"""
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT id, parameter FROM persona_evolution_log WHERE id=? AND user_id=?",
-            (int(log_id), user_id),
-        ).fetchone()
-        if row is None:
-            raise ValueError("演化记录不存在")
-        db.conn.execute(
-            "UPDATE persona_evolution_log SET reverted_at=? WHERE id=? AND reverted_at IS NULL",
-            (_now(), int(log_id)),
-        )
-        db.conn.commit()
+    row = ops_repo.get_evolution(int(log_id), user_id)
+    if row is None:
+        raise ValueError("演化记录不存在")
+    ops_repo.revert_evolution(int(log_id), reverted_at=_now())
     parameter = str(row["parameter"])
     return {"parameter": parameter, "value": current_value(user_id, parameter)}
 
 
 def has_evolution(user_id: str, parameter: str) -> bool:
     """该参数是否已有有效演化（未演化时消费方保持默认行为，不引入扰动）。"""
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT 1 FROM persona_evolution_log WHERE user_id=? AND parameter=? "
-            "AND reverted_at IS NULL LIMIT 1",
-            (user_id, parameter),
-        ).fetchone()
-    return row is not None
+    return ops_repo.has_evolution(user_id, parameter)
 
 
 def behavior_hints(user_id: str) -> dict[str, float]:
@@ -205,19 +173,7 @@ def behavior_hints(user_id: str) -> dict[str, float]:
 
 def history(user_id: str, parameter: str | None = None, limit: int = 30) -> list[dict]:
     """演化历史（给用户的可解释视图：只报参数/方向/时间/是否已撤销）。"""
-    from .userdb import db
-
-    limit = max(1, min(100, int(limit)))
-    sql = ("SELECT id, parameter, old, new, delta, reason, created_at, reverted_at, "
-           "source_event_id FROM persona_evolution_log WHERE user_id=?")
-    params: list = [user_id]
-    if parameter:
-        sql += " AND parameter=?"
-        params.append(parameter)
-    sql += " ORDER BY id DESC LIMIT ?"
-    params.append(limit)
-    with db._lock:
-        rows = db.conn.execute(sql, params).fetchall()
+    rows = ops_repo.evolution_history(user_id, parameter, max(1, min(100, int(limit))))
     return [
         {
             "id": int(r["id"]), "parameter": r["parameter"],

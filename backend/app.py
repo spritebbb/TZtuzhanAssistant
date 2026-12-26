@@ -67,6 +67,7 @@ from .maintenance.loop import checkpoint_all, maintenance_loop
 from .session import store as session_store
 from .tools import mcp_server
 from .core.log import logger
+from .plugins.context import cleanup_all_plugins
 
 
 def create_app() -> FastAPI:
@@ -501,21 +502,10 @@ def create_app() -> FastAPI:
             _spawn_bg(_startup_recap())
         except Exception:
             logger.exception("[离线补算] 启动预生成任务创建失败")
-        # 38项#23 事件感：每小时为当前人格补一条当日外部世界摘要（幂等、
-        # fail-soft），进问候素材池末位
-        try:
-            from .core.news_digest import news_loop as _news_loop
-
-            _spawn_bg(_news_loop())
-        except Exception:
-            logger.exception("[事件感] 后台新闻循环启动失败")
-        # 38项#22 兴趣源：每小时检查到期授权源拉新素材（无源零动作）
-        try:
-            from .core.interest_feed import feed_loop as _feed_loop
-
-            _spawn_bg(_feed_loop())
-        except Exception:
-            logger.exception("[兴趣源] 后台循环启动失败")
+        # 38项#23 事件感 / #22 兴趣源：两个每小时的后台循环已移交 world_feeds 插件
+        # （Phase 1 Slice 1.4）。插件默认禁用，启用后由 register() 自己注册定时任务，
+        # 禁用/重载时随插件一起取消——这里不再硬编码任何启动循环。
+        # 想手动补跑一次：POST /plugins/world_feeds/tick（需插件已启用）。
 
     _bg_tasks: set = set()
 
@@ -554,6 +544,12 @@ def create_app() -> FastAPI:
                 task.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
+            # 插件上下文收尾：world_feeds 之类插件注册的常驻定时任务挂在插件注册表
+            # 上（不在 _bg_tasks 里），不在这里取消就会活过事件循环关闭。
+            try:
+                cleanup_all_plugins()
+            except Exception:
+                logger.exception("[插件] 上下文收尾失败（不影响关闭）")
             checkpoint_all()
 
     app.router.lifespan_context = _lifespan

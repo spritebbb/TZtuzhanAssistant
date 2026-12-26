@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
 from .log import logger
 
 RESOURCE_TYPES: tuple[str, ...] = ("kb_document", "artifact", "writing", "list")
@@ -62,10 +63,11 @@ def _resource_exists(user_id: str, resource_type: str, resource_id: int) -> bool
     from .userdb import db
 
     try:
-        row = db.conn.execute(
-            f"SELECT id FROM {table} WHERE id = ? AND user_id = ?",
-            (int(resource_id), user_id),
-        ).fetchone()
+        with gateway.read() as conn:
+            row = conn.execute(
+                f"SELECT id FROM {table} WHERE id = ? AND user_id = ?",
+                (int(resource_id), user_id),
+            ).fetchone()
     except Exception:
         return False
     return row is not None
@@ -82,42 +84,41 @@ def share(user_id: str, resource_type: str, resource_id: int,
         raise SharedResourceError("资源已在本人格内，无需分享")
     from .userdb import db
 
-    with db._lock:
+    with gateway.transaction() as conn:
         if not _resource_exists(user_id, resource_type, resource_id):
             raise SharedResourceError("资源不存在或已删除，无法分享")
-        db.conn.execute(
+        conn.execute(
             "INSERT OR IGNORE INTO shared_resources "
             "(user_id, resource_type, resource_id, created_at) VALUES (?, ?, ?, ?)",
             (user_id, resource_type, int(resource_id), _now()),
         )
-        row = db.conn.execute(
+        row = conn.execute(
             "SELECT id FROM shared_resources WHERE user_id=? AND resource_type=? "
             "AND resource_id=?",
             (user_id, resource_type, int(resource_id)),
         ).fetchone()
         share_id = int(row["id"])
         # 重新分享：先复活既有 revoked 行，再幂等插入（UNIQUE 不挡复活路径）
-        db.conn.execute(
+        conn.execute(
             "UPDATE resource_grants SET revoked_at=NULL WHERE resource_id=? "
             "AND grantee_scope=? AND permission='read' AND revoked_at IS NOT NULL",
             (share_id, grantee_scope),
         )
-        db.conn.execute(
+        conn.execute(
             "INSERT OR IGNORE INTO resource_grants "
             "(user_id, resource_id, grantee_scope, permission, created_at) "
             "VALUES (?, ?, ?, 'read', ?)",
             (user_id, share_id, grantee_scope, _now()),
         )
-        db.conn.execute(
+        conn.execute(
             "UPDATE shared_resources SET revoked_at=NULL WHERE id=? AND revoked_at IS NOT NULL",
             (share_id,),
         )
-        grant = db.conn.execute(
+        grant = conn.execute(
             "SELECT id FROM resource_grants WHERE resource_id=? AND grantee_scope=? "
             "AND permission='read'",
             (share_id, grantee_scope),
         ).fetchone()
-        db.conn.commit()
     logger.info("[共享] {} 分享 {}#{} → {}", user_id, resource_type, resource_id, grantee_scope)
     return {"resource_id": share_id, "grant_id": int(grant["id"]),
             "resource_type": resource_type, "permission": "read"}
@@ -129,8 +130,8 @@ def revoke(user_id: str, resource_type: str, resource_id: int,
     from .userdb import db
 
     now = _now()
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.transaction() as conn:
+        row = conn.execute(
             "SELECT id FROM shared_resources WHERE user_id=? AND resource_type=? "
             "AND resource_id=?",
             (user_id, resource_type, int(resource_id)),
@@ -139,23 +140,22 @@ def revoke(user_id: str, resource_type: str, resource_id: int,
             return 0
         share_id = int(row["id"])
         if grantee_scope is None:
-            cur = db.conn.execute(
+            cur = conn.execute(
                 "UPDATE resource_grants SET revoked_at=? WHERE resource_id=? "
                 "AND revoked_at IS NULL",
                 (now, share_id),
             )
-            db.conn.execute(
+            conn.execute(
                 "UPDATE shared_resources SET revoked_at=?, version=version+1 "
                 "WHERE id=? AND revoked_at IS NULL",
                 (now, share_id),
             )
         else:
-            cur = db.conn.execute(
+            cur = conn.execute(
                 "UPDATE resource_grants SET revoked_at=? WHERE resource_id=? "
                 "AND grantee_scope=? AND revoked_at IS NULL",
                 (now, share_id, grantee_scope),
             )
-        db.conn.commit()
     return int(cur.rowcount) if grantee_scope is not None else 1
 
 
@@ -172,8 +172,8 @@ def check_access(grantee_scope: str, resource_type: str, resource_id: int,
         return False
     if _RESOURCE_TABLES.get(resource_type) is None:
         return False
-    with db._lock:
-        shares = db.conn.execute(
+    with gateway.read() as conn:
+        shares = conn.execute(
             "SELECT id, user_id, version, revoked_at FROM shared_resources "
             "WHERE resource_type=? AND resource_id=?",
             (resource_type, int(resource_id)),
@@ -186,7 +186,7 @@ def check_access(grantee_scope: str, resource_type: str, resource_id: int,
             owner = str(share_row["user_id"])
             if not _resource_exists(owner, resource_type, resource_id):
                 continue
-            grant = db.conn.execute(
+            grant = conn.execute(
                 "SELECT id FROM resource_grants WHERE resource_id=? AND grantee_scope=? "
                 "AND permission='read' AND revoked_at IS NULL",
                 (int(share_row["id"]), grantee_scope),
@@ -207,8 +207,8 @@ def authorized_fragments(grantee_scope: str, resource_type: str,
     if not enabled():
         return []
     limit = max(1, min(100, int(limit)))
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT s.resource_id, s.version, s.user_id AS owner "
             "FROM resource_grants g JOIN shared_resources s ON s.id = g.resource_id "
             "WHERE g.grantee_scope=? AND g.permission='read' AND g.revoked_at IS NULL "
@@ -227,8 +227,8 @@ def authorized_fragments(grantee_scope: str, resource_type: str,
             title_col, text_col = "filename", None
         else:
             title_col, text_col = "title", "content"
-        with db._lock:
-            res = db.conn.execute(
+        with gateway.read() as conn:
+            res = conn.execute(
                 f"SELECT * FROM {table} WHERE id=? AND user_id=?",
                 (resource_id, owner),
             ).fetchone()
@@ -251,8 +251,8 @@ def list_shares(user_id: str) -> list[dict]:
     """owner 视角：我分享出去的东西与当前授权状态。"""
     from .userdb import db
 
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT s.id, s.resource_type, s.resource_id, s.version, s.revoked_at, "
             "g.grantee_scope, g.permission, g.revoked_at AS grant_revoked_at "
             "FROM shared_resources s LEFT JOIN resource_grants g "
@@ -280,11 +280,10 @@ def tighten_all_on_restore(target_user_id: str) -> None:
     from .userdb import db
 
     now = _now()
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE resource_grants SET revoked_at=? WHERE user_id=? "
             "AND revoked_at IS NULL",
             (now, target_user_id),
         )
-        db.conn.commit()
     logger.info("[共享] 恢复命名空间 {} 的授权已全部收紧", target_user_id)

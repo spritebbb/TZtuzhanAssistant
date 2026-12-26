@@ -60,14 +60,22 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable, Iterable
 
+from . import watchers as _watchers
+from .deferred import module as _deferred_module
+from .interest_feed import PULL_INTERVAL_HOURS  # noqa: F401（契约引用）
 from .log import logger
+from .surprise import maybe_orchestrate_surprise
+from .userdb import db, kv_get, kv_set
 
 
 def _facade():
-    """运行时取门面模块；只在函数调用时执行，不在模块加载时执行。"""
-    from . import initiative
+    """运行时取门面模块；只在函数调用时执行，不在模块加载时执行。
 
-    return initiative
+    Slice 1.5b-1：门面 ``initiative.py`` 在导入期就把本模块拉起来，本模块若反向
+    ``from . import initiative`` 就是「门面 ↔ 实现」的 2-环。这里按名惰性取：
+    运行时解析、跟着 ``patch.object(initiative, ...)`` 走，静态图里不留这条边。
+    """
+    return _deferred_module("initiative")
 
 
 async def _arbited_proactive(
@@ -210,8 +218,6 @@ async def _maybe_interest_share(uid: str) -> str | None:
     """
     ini = _facade()
     from .features import flag
-    from .interest_feed import PULL_INTERVAL_HOURS  # noqa: F401（契约引用）
-    from .userdb import db
 
     if not flag("interest_feeds_enabled"):
         return None
@@ -258,8 +264,6 @@ async def _maybe_activity_invite(uid: str) -> str | None:
     import time as _time
 
     from .features import flag
-    from .userdb import kv_get, kv_set
-    from .userdb import db
 
     if not flag("interest_feeds_enabled"):
         return None
@@ -320,8 +324,6 @@ async def _maybe_activity_invite(uid: str) -> str | None:
 
 
 async def _maybe_surprise(uid: str) -> str | None:
-    from .surprise import maybe_orchestrate_surprise
-
     return await maybe_orchestrate_surprise(uid)
 
 
@@ -361,12 +363,17 @@ async def _maybe_companion_request(uid: str) -> str | None:
 
 
 async def _maybe_watch_change(uid: str) -> str | None:
-    """监控 Agent：盯着的页面有变化 → 说一句（消耗共享主动额度）。"""
+    """监控 Agent：盯着的页面有变化 → 说一句（消耗共享主动额度）。
+
+    Slice 1.5b-2：``watchers`` 按**模块对象**取用（``_watchers.check_due_watches``），
+    不再在导入期把两个函数名按值绑进来。原因是 ``tests/test_watchers.py`` 用
+    ``wmod.check_due_watches = fake_check`` 直接替换模块属性；按值绑定会让补丁
+    静默失效（打的是真抓取，用例看不出差别只看到"没出牌"）。模块对象导入的边与
+    原来的 ``from .watchers import ...`` 完全相同，不新增循环依赖，也不需要函数内导入。
+    """
     ini = _facade()
     try:
-        from .watchers import acknowledge_changes, check_due_watches
-
-        changes = await asyncio.to_thread(check_due_watches, uid)
+        changes = await asyncio.to_thread(_watchers.check_due_watches, uid)
     except Exception:
         logger.exception("[主动仲裁] 监视检查失败")
         return None
@@ -386,7 +393,7 @@ async def _maybe_watch_change(uid: str) -> str | None:
         idle_minutes=0,
         done_today=lambda: False,
         produce=produce,
-        on_delivered=lambda: acknowledge_changes(uid, watch_ids),
+        on_delivered=lambda: _watchers.acknowledge_changes(uid, watch_ids),
     )
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .activities import ActivityError, pause_all_active_locked
 from .userdb import db
 
@@ -44,11 +45,12 @@ def _reminder_value(mode: str, value: str | None) -> str | None:
 
 
 def _progress_locked(user_id: str, activity_id: int) -> list[dict]:
-    rows = db.conn.execute(
-        "SELECT id, content, percent, next_step, ts FROM goal_progress "
-        "WHERE user_id = ? AND activity_id = ? ORDER BY ts, id",
-        (user_id, activity_id),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT id, content, percent, next_step, ts FROM goal_progress "
+            "WHERE user_id = ? AND activity_id = ? ORDER BY ts, id",
+            (user_id, activity_id),
+        ).fetchall()
     return [
         {
             "id": int(row["id"]),
@@ -62,22 +64,24 @@ def _progress_locked(user_id: str, activity_id: int) -> list[dict]:
 
 
 def _review_locked(user_id: str, activity_id: int) -> str:
-    row = db.conn.execute(
-        "SELECT content FROM artifacts WHERE user_id = ? AND artifact_type = 'goal_review' "
-        "AND source_type = 'activity' AND source_id = ? AND status = 'active'",
-        (user_id, activity_id),
-    ).fetchone()
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT content FROM artifacts WHERE user_id = ? AND artifact_type = 'goal_review' "
+            "AND source_type = 'activity' AND source_id = ? AND status = 'active'",
+            (user_id, activity_id),
+        ).fetchone()
     return str(row["content"]) if row else ""
 
 
 def _detail_locked(user_id: str, activity_id: int) -> dict | None:
-    row = db.conn.execute(
-        "SELECT a.id, a.kind, a.title, a.status, a.created_at, a.updated_at, a.completed_at, "
-        "g.motivation, g.next_step, g.support_mode, g.reminder_at "
-        "FROM activities a JOIN activity_goals g ON g.activity_id = a.id AND g.user_id = a.user_id "
-        "WHERE a.user_id = ? AND a.id = ? AND a.kind = 'goal'",
-        (user_id, activity_id),
-    ).fetchone()
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT a.id, a.kind, a.title, a.status, a.created_at, a.updated_at, a.completed_at, "
+            "g.motivation, g.next_step, g.support_mode, g.reminder_at "
+            "FROM activities a JOIN activity_goals g ON g.activity_id = a.id AND g.user_id = a.user_id "
+            "WHERE a.user_id = ? AND a.id = ? AND a.kind = 'goal'",
+            (user_id, activity_id),
+        ).fetchone()
     if row is None:
         return None
     result = dict(row)
@@ -87,15 +91,15 @@ def _detail_locked(user_id: str, activity_id: int) -> dict | None:
 
 
 def get_goal(user_id: str, activity_id: int) -> dict | None:
-    with db._lock:
+    with gateway.read():
         return _detail_locked(user_id, activity_id)
 
 
 def list_goals(user_id: str, limit: int = 30) -> list[dict]:
-    with db._lock:
+    with gateway.read() as conn:
         ids = [
             int(row["id"])
-            for row in db.conn.execute(
+            for row in conn.execute(
                 "SELECT id FROM activities WHERE user_id = ? AND kind = 'goal' "
                 "ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, "
                 "updated_at DESC, id DESC LIMIT ?",
@@ -120,22 +124,21 @@ def start_goal(
         raise ActivityError("陪伴方式只能是 companion 或 reminder")
     reminder_at = _reminder_value(support_mode, reminder_at)
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         pause_all_active_locked(user_id, now)
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO activities "
             "(user_id, kind, document_id, title, status, position, created_at, updated_at) "
             "VALUES (?, 'goal', 0, ?, 'active', 0, ?, ?)",
             (user_id, title, now, now),
         )
         activity_id = int(cur.lastrowid)
-        db.conn.execute(
+        conn.execute(
             "INSERT INTO activity_goals "
             "(activity_id, user_id, motivation, next_step, support_mode, reminder_at, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (activity_id, user_id, motivation, next_step, support_mode, reminder_at, now, now),
         )
-        db.conn.commit()
         return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
@@ -148,7 +151,7 @@ def update_goal(
     support_mode: str | None = None,
     reminder_at: str | None = None,
 ) -> dict:
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("共同目标不存在")
@@ -174,16 +177,15 @@ def update_goal(
             activity_id,
             user_id,
         )
-        db.conn.execute(
+        conn.execute(
             "UPDATE activity_goals SET motivation = ?, next_step = ?, support_mode = ?, "
             "reminder_at = ?, updated_at = ? WHERE activity_id = ? AND user_id = ?",
             values,
         )
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET updated_at = ? WHERE id = ? AND user_id = ?",
             (values[4], activity_id, user_id),
         )
-        db.conn.commit()
         return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
@@ -200,34 +202,33 @@ def add_progress(
     if percent is not None and not 0 <= int(percent) <= 100:
         raise ActivityError("进度百分比需要在 0–100 之间")
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("共同目标不存在")
         if detail["status"] in {"completed", "cancelled"}:
             raise ActivityError("已经结束的目标不能再记录进展")
-        db.conn.execute(
+        conn.execute(
             "INSERT INTO goal_progress (user_id, activity_id, content, percent, next_step, ts) "
             "VALUES (?, ?, ?, ?, ?, ?)",
             (user_id, activity_id, content, percent, next_step, now),
         )
         if next_step:
-            db.conn.execute(
+            conn.execute(
                 "UPDATE activity_goals SET next_step = ?, updated_at = ? "
                 "WHERE activity_id = ? AND user_id = ?",
                 (next_step, now, activity_id, user_id),
             )
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET updated_at = ? WHERE id = ? AND user_id = ?",
             (now, activity_id, user_id),
         )
-        db.conn.commit()
         return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
 def _change_status(user_id: str, activity_id: int, target: str) -> dict:
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("共同目标不存在")
@@ -239,11 +240,10 @@ def _change_status(user_id: str, activity_id: int, target: str) -> dict:
             raise ActivityError(f"当前状态不能{action}")
         if target == "active":
             pause_all_active_locked(user_id, now)
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?",
             (target, now, activity_id, user_id),
         )
-        db.conn.commit()
         return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
@@ -280,20 +280,20 @@ def _compile_review(detail: dict) -> str:
 
 def complete_goal(user_id: str, activity_id: int, *, create_artifact: bool = True) -> dict:
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("共同目标不存在")
         if detail["status"] in {"completed", "cancelled"}:
             raise ActivityError("已经结束的目标不能再次完成")
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET status = 'completed', updated_at = ?, completed_at = ? "
             "WHERE id = ? AND user_id = ?",
             (now, now, activity_id, user_id),
         )
         if create_artifact:
             review = _compile_review(detail)
-            db.conn.execute(
+            conn.execute(
                 "INSERT INTO artifacts "
                 "(user_id, artifact_type, source_type, source_id, title, content, version, created_at, updated_at) "
                 "VALUES (?, 'goal_review', 'activity', ?, ?, ?, 1, ?, ?) "
@@ -314,12 +314,11 @@ def complete_goal(user_id: str, activity_id: int, *, create_artifact: bool = Tru
             occurred_at=now,
             commit=False,
         )
-        db.conn.commit()
-        # P1-5：钩子（气质证据/初历）必须在事件真正提交之后登记
-        if event_id is not None:
-            from .relationship_events import register_event_hooks
+    # P1-5：钩子（气质证据/初历）必须在事件真正提交之后登记（事务已在上方退出并提交）
+    if event_id is not None:
+        from .relationship_events import register_event_hooks
 
-            register_event_hooks(user_id, event_id, "goal_completed", occurred_at=now)
+        register_event_hooks(user_id, event_id, "goal_completed", occurred_at=now)
     from .pending_thoughts import forget_thoughts_for_source
 
     forget_thoughts_for_source(user_id, "activity", activity_id)
@@ -349,8 +348,8 @@ def goal_context(user_id: str, query: str) -> str:
     """只有用户在谈目标/计划时才注入，普通聊天零污染。"""
     if not query or not _GOAL_CUE_RE.search(query):
         return ""
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT id FROM activities WHERE user_id = ? AND kind = 'goal' "
             "AND status IN ('active', 'paused') ORDER BY updated_at DESC, id DESC LIMIT 1",
             (user_id,),

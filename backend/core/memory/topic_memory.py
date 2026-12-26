@@ -96,7 +96,7 @@ async def extract_topic(user_id: str, *, mock: bool = False) -> str | None:
         # 写入 Chroma（topic kind）；id 加偏移基座与 important_dates 的 id 空间隔离
         try:
             import asyncio
-            from . import vector_store as vec
+            import backend.core.memory.vector_store as vec
             from .engine import _spawn
 
             _spawn(asyncio.to_thread(

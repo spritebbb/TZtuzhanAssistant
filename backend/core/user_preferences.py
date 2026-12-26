@@ -10,6 +10,9 @@
 - 表进迁移 / 双 reset / E03 导出（user_real 类）；撤销无向量残留。
 
 默认不开永久敏感侧写：本模块只存用户显式教过的偏好与低频 legacy 迁移。
+
+Phase 1 Slice 1.2：``user_preferences`` 的 SQL 全部搬进 ``memory_repo``（L1），
+本模块只保留类别/schema 校验与解析优先级这类业务判定。
 """
 from __future__ import annotations
 
@@ -17,7 +20,9 @@ import json
 import re
 from datetime import datetime
 
-from .userdb import db
+from ..repositories.memory_repo import memory_repo
+from ..repositories.user_state_repo import user_state_repo
+from ..storage.db_gateway import gateway
 
 CATEGORIES = ("comfort", "address", "reminder", "humor", "style")
 ORIGINS = ("user_teaching", "legacy", "observed")
@@ -114,81 +119,57 @@ def _normalize_key(category: str, value: dict) -> str:
 def _upsert(user_id: str, category: str, value: dict, *, origin: str,
             source_message_id: int | None, status: str, confidence: float) -> dict | None:
     value = _validate(category, value)
-    key = _normalize_key(category, value)
-    with db._lock:
-        existing = db.conn.execute(
-            "SELECT id, status FROM user_preferences WHERE user_id=? AND category=? "
-            "AND value_json=? AND origin=? ORDER BY id DESC LIMIT 1",
-            (user_id, category, json.dumps(value, ensure_ascii=False, sort_keys=True), origin),
-        ).fetchone()
+    value_json = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    with gateway.transaction():
+        existing = memory_repo.find_preference(user_id, category, value_json, origin)
         if existing is not None:
             if existing["status"] == status:
                 return None  # 幂等：同值同状态已存在
             # 撤销后重新教学：复活原行
-            db.conn.execute(
-                "UPDATE user_preferences SET status=?, confidence=?, updated_at=?, "
-                "revoked_at=NULL, version=version+1 WHERE id=?",
-                (status, confidence, _now(), existing["id"]),
+            memory_repo.revive_preference(
+                int(existing["id"]), status=status, confidence=confidence,
+                updated_at=_now(),
             )
-            db.conn.commit()
-            return _get_row(existing["id"])
-        cur = db.conn.execute(
-            "INSERT INTO user_preferences (user_id, category, value_json, origin, "
-            "source_message_id, confidence, status, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (user_id, category, json.dumps(value, ensure_ascii=False, sort_keys=True),
-             origin, source_message_id, confidence, status, _now(), _now()),
+            return _get_row(int(existing["id"]))
+        new_id = memory_repo.insert_preference(
+            user_id, category, value_json, origin, source_message_id,
+            confidence, status, _now(), _now(),
         )
-        db.conn.commit()
-        return _get_row(int(cur.lastrowid))
+        return _get_row(new_id)
 
 
 def _get_row(pref_id: int) -> dict:
-    row = db.conn.execute(
-        "SELECT * FROM user_preferences WHERE id=?", (pref_id,)
-    ).fetchone()
-    result = dict(row)
+    row = memory_repo.get_preference(pref_id)
+    result = dict(row or {})
     result["value"] = json.loads(result.pop("value_json"))
     return result
 
 
 def confirm_preference(user_id: int | str, pref_id: int, expected_version: int) -> dict:
     """确认草稿激活（CAS：版本不符拒绝）。"""
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT * FROM user_preferences WHERE id=? AND user_id=?",
-            (pref_id, user_id),
-        ).fetchone()
+    with gateway.transaction():
+        row = memory_repo.preference_version(pref_id, user_id, active_only=False)
         if row is None:
             raise PreferenceError("偏好不存在")
         if row["status"] == "revoked":
             raise PreferenceError("偏好已撤销")
         if int(row["version"]) != int(expected_version):
             raise PreferenceError("版本已变化，请刷新后重试")
-        db.conn.execute(
-            "UPDATE user_preferences SET status='active', confidence=1.0, "
-            "updated_at=?, version=version+1 WHERE id=?",
-            (_now(), pref_id),
+        memory_repo.set_preference_status(
+            pref_id, "active", updated_at=_now(), confidence=1.0,
         )
-        db.conn.commit()
     return _get_row(pref_id)
 
 
 def revoke_preference(user_id: int | str, pref_id: int) -> dict:
     """撤销：立即失效并清运行缓存；恢复次高优先级由 resolver 自然回退。"""
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT id FROM user_preferences WHERE id=? AND user_id=? AND status!='revoked'",
-            (pref_id, user_id),
-        ).fetchone()
+    with gateway.transaction():
+        row = memory_repo.preference_version(pref_id, user_id, active_only=True)
         if row is None:
             raise PreferenceError("偏好不存在或已撤销")
-        db.conn.execute(
-            "UPDATE user_preferences SET status='revoked', revoked_at=?, updated_at=?, "
-            "version=version+1 WHERE id=?",
-            (_now(), _now(), pref_id),
+        memory_repo.set_preference_status(
+            pref_id, "revoked", updated_at=_now(), revoked_at=_now(),
         )
-        db.conn.commit()
     _clear_cache()
     return _get_row(pref_id)
 
@@ -196,24 +177,20 @@ def revoke_preference(user_id: int | str, pref_id: int) -> dict:
 def update_preference_value(user_id: int | str, pref_id: int, value: dict,
                             expected_version: int) -> dict:
     """更新偏好值（CAS：版本不符 409 语义）。"""
-    value = _validate(
-        db.conn.execute("SELECT category FROM user_preferences WHERE id=?", (pref_id,)
-                        ).fetchone()["category"], value)
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT version FROM user_preferences WHERE id=? AND user_id=? AND status!='revoked'",
-            (pref_id, user_id),
-        ).fetchone()
+    category = memory_repo.preference_category(pref_id)
+    if category is None:
+        raise PreferenceError("偏好不存在")
+    value = _validate(category, value)
+    with gateway.transaction():
+        row = memory_repo.preference_version(pref_id, user_id, active_only=True)
         if row is None:
             raise PreferenceError("偏好不存在或已撤销")
         if int(row["version"]) != int(expected_version):
             raise PreferenceError("版本已变化，请刷新后重试")
-        db.conn.execute(
-            "UPDATE user_preferences SET value_json=?, updated_at=?, version=version+1 "
-            "WHERE id=?",
-            (json.dumps(value, ensure_ascii=False, sort_keys=True), _now(), pref_id),
+        memory_repo.update_preference_value(
+            pref_id, json.dumps(value, ensure_ascii=False, sort_keys=True),
+            updated_at=_now(),
         )
-        db.conn.commit()
     _clear_cache()
     return _get_row(pref_id)
 
@@ -225,14 +202,7 @@ def record_feedback(user_id: str, category: str, *, negative: bool = True) -> No
     """
     if category not in CATEGORIES:
         return
-    with db._lock:
-        db.conn.execute(
-            "UPDATE user_preferences SET confidence=MAX(0.1, confidence-0.3), "
-            "updated_at=? WHERE user_id=? AND category=? AND status='active' "
-            "AND origin='user_teaching'",
-            (_now(), user_id, category),
-        )
-        db.conn.commit()
+    memory_repo.decay_preference_confidence(user_id, category, updated_at=_now())
     _clear_cache()
 
 
@@ -250,12 +220,7 @@ def resolve(user_id: str) -> dict:
     cached = _resolve_cache.get(user_id)
     if cached is not None:
         return cached
-    with db._lock:
-        rows = db.conn.execute(
-            "SELECT * FROM user_preferences WHERE user_id=? AND status='active' "
-            "ORDER BY origin DESC, updated_at DESC, id DESC",
-            (user_id,),
-        ).fetchall()
+    rows = memory_repo.list_active_preferences(user_id)
     merged: dict[str, dict] = {c: {} for c in CATEGORIES}
     # origin DESC：user_teaching > legacy > observed（同键后写覆盖 = 高优先级胜出）
     for row in rows:
@@ -303,33 +268,21 @@ def resolve_constraints(user_id: str) -> list[str]:
 
 def migrate_legacy(user_id: str) -> None:
     """把 users.nickname_pref 一次性迁移为 address 的 legacy 已确认记录。"""
-    u = db.get_user(user_id)
+    u = user_state_repo.get_user(user_id)
     if not u:
         return
     nickname = (u["nickname_pref"] or "").strip()
     if not nickname or nickname == "你":
         return
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT id FROM user_preferences WHERE user_id=? AND category='address' "
-            "AND origin='legacy' LIMIT 1",
-            (user_id,),
-        ).fetchone()
-    if row is not None:
+    if memory_repo.find_legacy_address_preference(user_id) is not None:
         return
     _upsert(user_id, "address", {"allowed": [nickname]}, origin="legacy",
             source_message_id=None, status="active", confidence=1.0)
 
 
 def list_preferences(user_id: str, include_revoked: bool = False) -> list[dict]:
-    with db._lock:
-        sql = "SELECT * FROM user_preferences WHERE user_id=?"
-        if not include_revoked:
-            sql += " AND status!='revoked'"
-        sql += " ORDER BY category, id"
-        rows = db.conn.execute(sql, (user_id,)).fetchall()
     result = []
-    for row in rows:
+    for row in memory_repo.list_preferences(user_id, include_revoked=include_revoked):
         item = dict(row)
         item["value"] = json.loads(item.pop("value_json"))
         result.append(item)

@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from ..storage.db_gateway import gateway
 from .config import config
 from .log import logger
 
@@ -213,8 +214,8 @@ def _collect_activities(user_id: str, since: str, limit: int) -> list[SourceRef]
     """进行中/近期暂停的活动优先——她惦记着对方正在做的事。"""
     from .userdb import db
 
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT id, kind, title, status, updated_at FROM activities "
             "WHERE user_id=? AND status IN ('active', 'paused') "
             "AND updated_at >= ? "
@@ -363,8 +364,8 @@ def variant_in_cooldown(user_id: str, variant_id: str,
 
     moment = now or datetime.now()
     cutoff = (moment - timedelta(days=COOLDOWN_DAYS)).isoformat(timespec="seconds")
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT last_used_at FROM greeting_variant_usage "
             "WHERE user_id=? AND variant_id=?",
             (user_id, str(variant_id)),
@@ -381,8 +382,8 @@ def mark_variant_used(user_id: str, variant_id: str, *,
     from .userdb import db
 
     moment = now or datetime.now()
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "INSERT INTO greeting_variant_usage "
             "(user_id, variant_id, last_used_at, last_source_id) VALUES (?, ?, ?, ?) "
             "ON CONFLICT(user_id, variant_id) DO UPDATE SET "
@@ -390,7 +391,6 @@ def mark_variant_used(user_id: str, variant_id: str, *,
             (user_id, str(variant_id), moment.isoformat(timespec="seconds"),
              "" if source_id is None else str(source_id)),
         )
-        db.conn.commit()
 
 
 def _pick_category(material: list[SourceRef], *, busy_return: bool) -> str:

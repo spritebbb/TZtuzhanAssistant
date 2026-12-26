@@ -21,8 +21,18 @@ gateway = APIRouter(tags=["plugins"])
 
 @router.get("/plugins")
 async def api_plugins_list():
-    """插件列表：元信息 + 状态 + 注册的能力 + 错误信息。"""
-    return {"ok": True, "plugins": list(loader.plugin_states().values())}
+    """插件列表：元信息 + 状态 + 注册的能力 + 错误信息。
+
+    Phase 1 Slice 1.4：额外给两处 ``ui_capabilities``——每个插件自己的声明
+    （``plugins[].ui_capabilities``，禁用/未加载时为空数组）和当前真正点亮的
+    汇总清单（顶层 ``ui_capabilities``，只统计已加载且未禁用的插件）。
+    前端一次请求就能决定界面露哪些入口，不必自己拼。
+    """
+    return {
+        "ok": True,
+        "plugins": list(loader.plugin_states().values()),
+        "ui_capabilities": loader.ui_capabilities(),
+    }
 
 
 @router.post("/plugins/{name}/enable")

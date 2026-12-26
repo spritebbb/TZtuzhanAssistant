@@ -22,6 +22,7 @@ import re
 import secrets
 from datetime import datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .log import logger
 
 KINDS: tuple[str, ...] = ("goal", "writing", "song_list", "book_list")
@@ -153,8 +154,8 @@ def confirm_draft(user_id: str, token: str, *, title: str | None = None,
     # 幂等：同草稿二次确认返回同一活动
     from .userdb import db
 
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT activity_id FROM activity_draft_receipts WHERE user_id=? AND draft_id=?",
             (user_id, draft_id),
         ).fetchone()
@@ -172,14 +173,13 @@ def confirm_draft(user_id: str, token: str, *, title: str | None = None,
     if activity is None:
         raise ActivityDraftError("创建失败，请手动重试")
     activity_id = int(activity.get("id") or 0)
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "INSERT OR IGNORE INTO activity_draft_receipts "
             "(user_id, draft_id, activity_id, created_at) VALUES (?, ?, ?, ?)",
             (user_id, draft_id, activity_id,
              moment.isoformat(timespec="seconds")),
         )
-        db.conn.commit()
     logger.info("[活动草稿] 确认 {} → activity={}", kind, activity_id)
     return {"ok": True, "activity_id": activity_id, "kind": kind, "activity": activity}
 
@@ -221,8 +221,8 @@ def active_mutex_notice(user_id: str, kind: str) -> str:
              "song_list": "list", "book_list": "list"}.get(kind)
     if shell is None:
         return ""
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT title FROM activities WHERE user_id=? AND kind=? "
             "AND status IN ('active','paused') ORDER BY id DESC LIMIT 1",
             (user_id, shell),

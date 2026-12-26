@@ -12,12 +12,22 @@ users.affection/trust/intimacy。两维变化只走 apply_relationship_event /
 set_affection_absolute。下文所有「加分/扣分」描述均为审计流水语义，
 不改变真实数值。
 """
+import asyncio as _asyncio
+import re
 from collections import deque
 from datetime import date, datetime, timedelta
 
+from ..storage.db_gateway import gateway
+from .config import config
+from .deferred import module as _deferred
+from .fact_decay import decay_expired_facts_async
+from .hooks import (fire_affection_changed, register_affection_dimensions_hook,
+                    register_promise_done_hook)
 from .log import logger
+from .mood import idle_decay_if_due, mood_bonus_multiplier
+from .mood import today_weather as _today_weather
 from .tasks import schedule
-from .userdb import db
+from .userdb import db, kv_get, kv_set
 
 # ---- 分值常量（对应 bot-design.md 规则）----
 DAY_FIRST_BONUS = 2         # 每天首次聊天
@@ -157,8 +167,6 @@ def check_abuse(text: str) -> bool:
     if any(t in lowered for t in _ABUSE_OTHER_TARGET):
         return False
 
-    import re
-
     for w in _abuse_set():
         # 纯英文/拼音缩写：词界匹配，避免「sb」误配「asb」「sbxi」等子串
         if w.isascii():
@@ -287,11 +295,12 @@ def bond_level_dimensions(trust: int, intimacy: int) -> tuple[str, str] | None:
 def _daily_dimension_totals(user_id: str) -> tuple[tuple[int, int], tuple[int, int]]:
     """当天有效（未撤销）ledger 的两维（正合计, 负合计），正负独立核算。"""
     today = date.today().isoformat()
-    rows = db.conn.execute(
-        "SELECT trust_delta, intimacy_delta FROM relationship_dimension_ledger "
-        "WHERE user_id = ? AND occurred_at LIKE ? AND reverted_at IS NULL",
-        (user_id, f"{today}%"),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT trust_delta, intimacy_delta FROM relationship_dimension_ledger "
+            "WHERE user_id = ? AND occurred_at LIKE ? AND reverted_at IS NULL",
+            (user_id, f"{today}%"),
+        ).fetchall()
     t = [int(r["trust_delta"]) for r in rows]
     i = [int(r["intimacy_delta"]) for r in rows]
     return ((sum(v for v in t if v > 0), sum(v for v in t if v < 0)),
@@ -321,8 +330,8 @@ def apply_relationship_event(user_id: str, event_id: int, rule_id: str) -> tuple
     if rule_id not in DIMENSION_RULES:
         raise ValueError(f"未登记的关系事件规则: {rule_id}")
     raw_t, raw_i = DIMENSION_RULES[rule_id]
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "INSERT OR IGNORE INTO relationship_dimension_ledger "
             "(user_id, event_id, rule_id, trust_delta, intimacy_delta, occurred_at) "
             "VALUES (?, ?, ?, 0, 0, ?)",
@@ -333,7 +342,7 @@ def apply_relationship_event(user_id: str, event_id: int, rule_id: str) -> tuple
             return dimensions_of(user_id)  # 幂等：已入账过
         delta_t, delta_i = _clamp_daily(user_id, raw_t, raw_i)
         # 把实际增量（可能被日限截断）写回本行；rule_id 保留原始规则可追溯
-        db.conn.execute(
+        conn.execute(
             "UPDATE relationship_dimension_ledger SET trust_delta=?, intimacy_delta=? "
             "WHERE user_id=? AND event_id=? AND rule_id=? AND reverted_at IS NULL",
             (delta_t, delta_i, user_id, int(event_id), rule_id),
@@ -341,36 +350,37 @@ def apply_relationship_event(user_id: str, event_id: int, rule_id: str) -> tuple
         trust, intimacy = dimensions_of(user_id)
         trust = max(0, min(100, trust + delta_t))
         intimacy = max(0, min(100, intimacy + delta_i))
-        db.conn.execute(
+        conn.execute(
             "UPDATE users SET trust=?, intimacy=?, affection=? WHERE user_id=?",
             (trust, intimacy, min(trust, intimacy), user_id),
         )
-        db.conn.commit()
-        # L05：同一事件由唯一 reducer 同时算领域增量（禁止双入口叠加）
-        try:
-            from .domain_trust import apply_domain_event
-
-            apply_domain_event(user_id, int(event_id), rule_id)
-        except Exception:
-            logger.warning("[领域信任] 领域入账失败（不影响全局维度）：event={}", event_id)
-        # 恋人达成检测（与旧 set_affection_absolute 同口径）
-        u = db.get_user(user_id)
-        if u and int(u["affection"] or 0) >= 75 and not u["lover_confirm"]:
-            db.set_lover_confirm(user_id)
+    # 以下钩子必须在上面的网关事务提交之后运行（钩子内部有自己的事务，不能
+    # 在外层事务未提交时运行，否则会把半截事务提前落库）。
+    # L05：同一事件由唯一 reducer 同时算领域增量（禁止双入口叠加）。
+    # Slice 1.5b-1：实现方 domain_trust 在导入期经 register_affection_changed_hook
+    # 反向登记，本模块因此零 import domain_trust（core 内不许有导入环）。
+    try:
+        fire_affection_changed(user_id, int(event_id), rule_id)
+    except Exception:
+        logger.warning("[领域信任] 领域入账失败（不影响全局维度）：event={}", event_id)
+    # 恋人达成检测（与旧 set_affection_absolute 同口径）
+    u = db.get_user(user_id)
+    if u and int(u["affection"] or 0) >= 75 and not u["lover_confirm"]:
+        db.set_lover_confirm(user_id)
     return dimensions_of(user_id)
 
 
 def revert_relationship_event(user_id: str, event_id: int, rule_id: str) -> tuple[int, int]:
     """撤销一笔入账：标记 reverted_at 并按该笔 delta 反向扣除（clamp）。"""
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.transaction() as conn:
+        row = conn.execute(
             "SELECT trust_delta, intimacy_delta FROM relationship_dimension_ledger "
             "WHERE user_id=? AND event_id=? AND rule_id=? AND reverted_at IS NULL",
             (user_id, int(event_id), rule_id),
         ).fetchone()
         if row is None:
             return dimensions_of(user_id)
-        db.conn.execute(
+        conn.execute(
             "UPDATE relationship_dimension_ledger SET reverted_at=? "
             "WHERE user_id=? AND event_id=? AND rule_id=?",
             (datetime.now().isoformat(timespec="seconds"), user_id, int(event_id), rule_id),
@@ -378,11 +388,10 @@ def revert_relationship_event(user_id: str, event_id: int, rule_id: str) -> tupl
         trust, intimacy = dimensions_of(user_id)
         trust = max(0, min(100, trust - int(row["trust_delta"])))
         intimacy = max(0, min(100, intimacy - int(row["intimacy_delta"])))
-        db.conn.execute(
+        conn.execute(
             "UPDATE users SET trust=?, intimacy=?, affection=? WHERE user_id=?",
             (trust, intimacy, min(trust, intimacy), user_id),
         )
-        db.conn.commit()
     return dimensions_of(user_id)
 
 
@@ -464,8 +473,6 @@ def check_early_confession(text: str) -> bool:
     if not any(w in text for w in EARLY_CONFESSION_WORDS):
         return False
     # 命中词前有否定词 → 不是表白（「不/别/没/不想」）
-    import re
-
     for w in EARLY_CONFESSION_WORDS:
         idx = text.find(w)
         if idx < 0:
@@ -560,15 +567,11 @@ def _cleanup_timestamps() -> None:
 
 def _daily_bonus_done(user_id: str, bonus_key: str) -> bool:
     """检查当天该奖励是否已触发过。"""
-    from .userdb import kv_get
-
     today = date.today().isoformat()
     return kv_get(user_id, f"bonus:{today}:{bonus_key}") is not None
 
 
 def _mark_daily_bonus(user_id: str, bonus_key: str) -> None:
-    from .userdb import kv_set
-
     today = date.today().isoformat()
     kv_set(user_id, f"bonus:{today}:{bonus_key}", "1")
 
@@ -587,10 +590,11 @@ def try_daily_bonus(user_id: str, bonus_key: str, delta: int, reason: str) -> bo
 def _daily_penalty_total(user_id: str) -> int:
     """当天已累计扣分总和（负值）。"""
     today = date.today().isoformat()
-    rows = db.conn.execute(
-        "SELECT delta FROM affection_log WHERE user_id=? AND ts LIKE ? AND delta < 0",
-        (user_id, f"{today}%"),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT delta FROM affection_log WHERE user_id=? AND ts LIKE ? AND delta < 0",
+            (user_id, f"{today}%"),
+        ).fetchall()
     return sum(r["delta"] for r in rows)
 
 
@@ -628,10 +632,6 @@ async def on_message(user_id: str, text: str) -> None:
     # 不再调用 mood.on_user_message（它会做关键词互动检测，与语义感知重复计心情）。
     # 此外本函数还负责「好感度时间维度规则」：基础聊天奖励、每日首次/陪伴奖励、
     # 跨天回滚、刷屏扣分、恋人确认（见函数 docstring），这些与语义感知不重叠。
-    import asyncio as _asyncio
-    from .mood import idle_decay_if_due, mood_bonus_multiplier, today_weather as _today_weather
-    from .config import config
-
     _mood_city = config.mood_city
     try:
         if _mood_city:
@@ -661,13 +661,11 @@ async def on_message(user_id: str, text: str) -> None:
 
     # ---- 基础聊天奖励：每次消息 +1，每日上限 10 次 ----
     # 让日常聊天就能涨好感度，不依赖特定关键词或后台任务
-    from .userdb import kv_get as _kv_get, kv_set as _kv_set
-
     chat_count_key = f"bonus:{today.isoformat()}:chat_count"
-    chat_count = int(_kv_get(user_id, chat_count_key) or "0")
+    chat_count = int(kv_get(user_id, chat_count_key) or "0")
     if chat_count < 10:
         _scaled(1, "日常聊天")
-        _kv_set(user_id, chat_count_key, str(chat_count + 1))
+        kv_set(user_id, chat_count_key, str(chat_count + 1))
 
     # ---- 跨天回滚：昨日每日总结 + 新一天首次聊天/陪伴 ----
     last_day = user["last_chat_date"]
@@ -675,8 +673,6 @@ async def on_message(user_id: str, text: str) -> None:
         # 即使离线期间全是空日、没有任何 daily batch 会被调度，回来的第一句也要
         # 触发一次事实衰减。与 run_daily_batch 的接入互为兜底，函数本身幂等。
         try:
-            from .fact_decay import decay_expired_facts_async
-
             schedule(
                 f"fact-decay:{user_id}:{today.isoformat()}",
                 lambda uid=user_id: decay_expired_facts_async(uid),
@@ -691,7 +687,10 @@ async def on_message(user_id: str, text: str) -> None:
             # 昨天，旧的严格 < 会把唯一要处理的一天排除在外，导致 daily
             # batch（昨日好感判定/日记/约定/共同语言）永远不执行。
             try:
-                from .daily import run_daily_batch  # 延迟导入避免循环
+                # daily 门面反向依赖本模块（常量 + 入账函数），静态 import 会成环
+                # （Slice 1.5b-1）。deferred 在调用那一刻按名取模块对象，与原来的
+                # 函数内 import 运行期等价，只是静态依赖图里不多一条边。
+                run_daily_batch = _deferred("daily").run_daily_batch
 
                 yesterday = today - timedelta(days=1)
                 if user["last_batch_date"]:
@@ -702,8 +701,8 @@ async def on_message(user_id: str, text: str) -> None:
                     # 每日批次（每批含 LLM），且同步 while 会阻塞事件循环。
                     cur = max(cur, yesterday - timedelta(days=29))
                 else:
-                    with db._lock:
-                        row = db.conn.execute(
+                    with gateway.read() as conn:
+                        row = conn.execute(
                             "SELECT MIN(substr(ts, 1, 10)) AS day FROM messages WHERE user_id = ?",
                             (user_id,),
                         ).fetchone()
@@ -729,7 +728,7 @@ async def on_message(user_id: str, text: str) -> None:
                 try:
                     yesterday = today - timedelta(days=1)
                     if user["last_batch_date"] != yesterday.isoformat():
-                        from .daily import run_daily_batch
+                        run_daily_batch = _deferred("daily").run_daily_batch
 
                         schedule(
                             f"daily:{user_id}:{yesterday}",
@@ -775,8 +774,6 @@ def apply_abuse_penalty(user_id: str, text: str) -> bool:
     """
     if not check_abuse(text):
         return False
-    from .config import config
-    from .mood import idle_decay_if_due, mood_bonus_multiplier
 
     try:
         mood = idle_decay_if_due(user_id, city=config.mood_city)
@@ -796,3 +793,24 @@ def apply_abuse_penalty(user_id: str, text: str) -> bool:
     if actual != 0:
         db.update_affection(user_id, actual, "辱骂")
     return actual != 0
+
+
+# ---- Slice 1.5b-1：把「入账 / 读数」实现反向注入给下层调用方 ----
+# 这两条是本模块对外提供的 L2 判定能力，userdb（L1 门面）与 domain_trust（L05）
+# 都需要它，但它们被本模块依赖，直接 import 就是导入环。改成导入期登记进
+# ``hooks``：下层只 fire，不知道实现是谁，静态依赖图里也就没有那条边。
+# ⚠️ 登记的是薄转发函数而不是 apply_relationship_event / dimensions_of 本身：
+# 后者会在登记那一刻把引用钉死，patch("backend.core.affection.xxx") 就不再跟随。
+
+def _promise_done_entry(user_id: str, promise_id: int) -> None:
+    """userdb.mark_promise_done 的入账钩子（按 promise id 幂等）。"""
+    apply_relationship_event(user_id, int(promise_id), "promise_confirmed")
+
+
+def _affection_dimensions_entry(user_id: str) -> tuple[int, int]:
+    """domain_trust 播种领域快照时读的当前二维读数。"""
+    return dimensions_of(user_id)
+
+
+register_promise_done_hook(_promise_done_entry)
+register_affection_dimensions_hook(_affection_dimensions_entry)

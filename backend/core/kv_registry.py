@@ -74,6 +74,11 @@ KV_KEY_SPECS: tuple[KvKeySpec, ...] = (
     KvKeySpec("offline:last_recap", "offline_recap", "D11 上一次已确认/跳过的补算归档", "runtime"),
     KvKeySpec("chat:regen_last_at", "chat", "DF-8 重发 60s 节流窗口锚点", "runtime"),
     KvKeySpec("state:emo_hit_seen", "emotion_state", "DF-8 情绪事件当日去重指纹桶（跨天自重置）", "daily"),
+    # Phase 1 Slice 1.4：插件私有 kv（PluginContext v3 ``ctx.storage``）。
+    # 落地键 format 为 ``plugin:<插件名>:<插件内的 key>``，靠前缀做插件间隔离；
+    # 值一律 JSON 编码。lifecycle=runtime：插件自己的状态可由插件重新推导，
+    # 不属于「关系本体」，故不进关系包导出（export=False）。
+    KvKeySpec("plugin:{plugin_name}:{key}", "plugins", "插件私有 kv（ctx.storage，按插件名前缀隔离）", "runtime"),
 )
 
 

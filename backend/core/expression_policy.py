@@ -25,7 +25,11 @@ D12 意愿 roll（2026-09-21）：
 from __future__ import annotations
 
 import random
-from datetime import datetime
+from datetime import datetime, timedelta
+
+from .config import config
+from .persona_evolution import behavior_hints
+from .userdb import kv_get, kv_set
 
 RULE_VERSION = 1
 NECESSITY_THRESHOLD = 0.6  # 离线校准默认；不在线自调
@@ -86,6 +90,8 @@ _SOURCE_LAST_KEY = "proactive:source_last:{source}"
 
 def _relationship_value(user_id: str) -> float:
     """关系价值 0.20~0.35：由亲密度线性映射（关系越深，她的话越值得说）。"""
+    # ⚠️ 保留函数内导入：tests/test_willingness_roll.py 用
+    # patch.object(affection, "dimensions_of") 打桩，必须是运行时按属性取。
     try:
         from .affection import dimensions_of
 
@@ -98,21 +104,15 @@ def _relationship_value(user_id: str) -> float:
 def _initiative_weight(user_id: str) -> float:
     """P3-05 initiative_template_weight 作为主动强度系数（默认 0.5 → 1.0 倍）。"""
     try:
-        from .persona_evolution import behavior_hints
-
         return 0.5 + float(behavior_hints(user_id).get("initiative_template_weight", 0.5))
     except Exception:
         return 1.0
 
 
 def _source_last_at(user_id: str, source: str):
-    from .userdb import kv_get
-
     raw = kv_get(user_id, _SOURCE_LAST_KEY.format(source=source))
     if not raw:
         return None
-    from datetime import datetime
-
     try:
         return datetime.fromisoformat(raw)
     except ValueError:
@@ -121,10 +121,6 @@ def _source_last_at(user_id: str, source: str):
 
 def note_source_delivered(user_id: str, source: str, *, now=None) -> None:
     """投递成功后登记来源时间（§17.1 重复惩罚的输入；kv runtime，已登记）。"""
-    from datetime import datetime
-
-    from .userdb import kv_set
-
     moment = now or datetime.now()
     kv_set(user_id, _SOURCE_LAST_KEY.format(source=source),
            moment.isoformat(timespec="seconds"))
@@ -140,8 +136,6 @@ def necessity_for_source(user_id: str, source: str, *, idle_minutes: int,
     - interruption_cost：打扰基础成本 0.05，距上次真实聊天不足 10 分钟再加 0.05
       （更近的插话更扰人；空闲阈值本身已由 arbiter 前置把关）
     """
-    from datetime import datetime, timedelta
-
     relevance, novelty = _SOURCE_PROFILE.get(source, _DEFAULT_PROFILE)
     moment = now or datetime.now()
     last = _source_last_at(user_id, source)
@@ -164,6 +158,7 @@ def necessity_for_source(user_id: str, source: str, *, idle_minutes: int,
 # ---------------------------------------------------------------------------
 
 def _stage_of(user_id: str) -> str:
+    # ⚠️ 保留函数内导入（同上：patch.object(affection, "dimensions_of")）。
     try:
         from .affection import dimensions_of, dimensions_stage
 
@@ -174,8 +169,6 @@ def _stage_of(user_id: str) -> str:
 
 
 def _miss_streak(user_id: str) -> int:
-    from .userdb import kv_get
-
     try:
         return max(0, int(kv_get(user_id, _MISSES_KEY) or 0))
     except Exception:
@@ -184,8 +177,6 @@ def _miss_streak(user_id: str) -> int:
 
 def note_willingness_outcome(user_id: str, decision: dict) -> None:
     """出牌后清零、未中后 +1 的想念补偿计数（kv runtime，已登记）。"""
-    from .userdb import kv_set
-
     try:
         if decision.get("speak") or decision.get("hard_rule") or decision.get("disabled"):
             kv_set(user_id, _MISSES_KEY, 0)
@@ -197,8 +188,9 @@ def note_willingness_outcome(user_id: str, decision: dict) -> None:
 
 def willingness(user_id: str, *, source: str = "", now=None) -> dict:
     """她此刻想不想主动说话：p 与一次可复现的掷骰。不做 LLM 调用。"""
-    from .config import config
-
+    # ⚠️ 三个输入保留函数内导入：tests/test_willingness_roll.py 明确按「函数内
+    # import、运行时解析」patch 这三个模块属性（dimensions_of / _load_tension /
+    # focus_in_progress），提到模块顶部补丁就静默失效、公式断言必然错。
     moment = now or datetime.now()
     base = _STAGE_BASE.get(_stage_of(user_id), 0.30)
     try:

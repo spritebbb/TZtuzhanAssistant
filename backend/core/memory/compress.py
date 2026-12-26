@@ -8,6 +8,7 @@
 import re
 from datetime import datetime
 
+from ...storage.db_gateway import gateway
 from ..config import config
 from ..llm import chat
 from ..log import logger
@@ -53,8 +54,8 @@ def _strip_parens(text: str) -> str:
 
 def message_count(user_id: str) -> int:
     """该用户总共的聊天消息数。"""
-    with db._lock:  # P3-31：共享连接的读同样要持锁，与全库锁纪律一致
-        row = db.conn.execute(
+    with gateway.read() as conn:  # P3-31：共享连接的读同样要持锁，与全库锁纪律一致
+        row = conn.execute(
             "SELECT COUNT(*) AS c FROM messages WHERE user_id = ?", (user_id,)
         ).fetchone()
     return row["c"] or 0
@@ -212,7 +213,7 @@ async def compact_context(user_id: str, *, mock: bool = False) -> tuple[str, lis
         if summary:
             try:
                 import asyncio
-                from . import vector_store as vec
+                import backend.core.memory.vector_store as vec
                 from .engine import _spawn
 
                 _spawn(

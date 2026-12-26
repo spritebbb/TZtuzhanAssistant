@@ -8,6 +8,9 @@
 - **不保存网页正文**，只存内容规范化后的哈希：变化时能告知「有更新」，
   需要细节再由用户触发抓取（隐私与存储都省）；
 - 每个监视有独立检查间隔（默认 6 小时），到期才抓，避免频繁打对方站点。
+
+Phase 1 Slice 1.2：``watches`` 表的 SQL 全部搬进 ``ops_repo``（L1），本模块
+只保留抓取、哈希与「到期/变化」判定。
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 
+from ..repositories.ops_repo import ops_repo
 from .log import logger
 
 _FETCH_TIMEOUT = 15
@@ -74,7 +78,6 @@ def add_watch(user_id: str, url: str, label: str = "",
               interval_minutes: int = 360) -> dict:
     """新增一个网页监视（同用户同 URL 幂等，重复添加只更新间隔/标签）。"""
     from ..tools.safety import resolve_public_url
-    from .userdb import db
 
     url = str(url or "").strip()
     ok, err, _ = resolve_public_url(url)
@@ -82,62 +85,24 @@ def add_watch(user_id: str, url: str, label: str = "",
         raise WatchError(f"这个地址不能监视：{err}")
     interval = max(_MIN_INTERVAL, int(interval_minutes or 360))
     now = _now()
-    with db._lock:
-        db.conn.execute(
-            "INSERT INTO watches (user_id, url, label, interval_minutes, status,"
-            " created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?) "
-            "ON CONFLICT(user_id, url) DO UPDATE SET "
-            "label = excluded.label, interval_minutes = excluded.interval_minutes,"
-            " status = 'active', updated_at = excluded.updated_at",
-            (user_id, url, str(label or "")[:60], interval, now, now),
-        )
-        db.conn.commit()
-        row = db.conn.execute(
-            "SELECT * FROM watches WHERE user_id=? AND url=?", (user_id, url)
-        ).fetchone()
+    row = ops_repo.upsert_watch(
+        user_id, url, str(label or "")[:60], interval, now=now,
+    )
     logger.info("[监视] {} 新增监视 {}（每 {} 分钟）", user_id, url, interval)
-    return dict(row)
+    return dict(row or {})
 
 
 def list_watches(user_id: str) -> list[dict]:
-    from .userdb import db
-
-    with db._lock:
-        rows = db.conn.execute(
-            "SELECT id, url, label, interval_minutes, last_checked_at, last_changed_at,"
-            " status FROM watches WHERE user_id=? ORDER BY id DESC",
-            (user_id,),
-        ).fetchall()
-    return [dict(r) for r in rows]
+    return ops_repo.list_watches(user_id)
 
 
 def remove_watch(user_id: str, watch_id: int) -> bool:
-    from .userdb import db
-
-    with db._lock:
-        cur = db.conn.execute(
-            "DELETE FROM watches WHERE user_id=? AND id=?", (user_id, int(watch_id))
-        )
-        db.conn.commit()
-    return bool(cur.rowcount)
+    return bool(ops_repo.delete_watch(user_id, int(watch_id)))
 
 
 def acknowledge_changes(user_id: str, watch_ids: list[int]) -> int:
     """投递成功后确认变化；未确认的哈希会在后续主动轮次继续返回。"""
-    from .userdb import db
-
-    ids = sorted({int(item) for item in watch_ids if int(item) > 0})
-    if not ids:
-        return 0
-    placeholders = ",".join("?" for _ in ids)
-    with db._lock:
-        cur = db.conn.execute(
-            f"UPDATE watches SET last_notified_hash=last_hash, updated_at=? "
-            f"WHERE user_id=? AND id IN ({placeholders})",
-            (_now(), user_id, *ids),
-        )
-        db.conn.commit()
-    return max(0, int(cur.rowcount or 0))
+    return ops_repo.acknowledge_watches(user_id, watch_ids, now=_now())
 
 
 def check_due_watches(user_id: str | None = None, *, now: datetime | None = None,
@@ -148,16 +113,8 @@ def check_due_watches(user_id: str | None = None, *, now: datetime | None = None
     - 每次检查都会更新 last_checked_at（即使内容没变），避免打对方站点；
     - 首次检查只记录基线哈希，不算「变化」。
     """
-    from .userdb import db
-
     moment = now or datetime.now()
-    sql = "SELECT * FROM watches WHERE status='active'"
-    params: list = []
-    if user_id:
-        sql += " AND user_id=?"
-        params.append(user_id)
-    with db._lock:
-        rows = db.conn.execute(sql, params).fetchall()
+    rows = ops_repo.active_watches(user_id)
 
     changes: list[dict] = []
     for row in rows:
@@ -189,35 +146,23 @@ def check_due_watches(user_id: str | None = None, *, now: datetime | None = None
             text = _fetch_text(url)
         except WatchError as exc:
             logger.info("[监视] 抓取失败 {}：{}", url, exc)
-            with db._lock:
-                db.conn.execute(
-                    "UPDATE watches SET last_checked_at=?, updated_at=? WHERE id=?",
-                    (_now(), _now(), watch_id),
-                )
-                db.conn.commit()
+            ops_repo.mark_watch_checked(watch_id, checked_at=_now())
             continue
         digest = _hash(text)
-        with db._lock:
-            if old_hash:
-                # 变化先进入 pending（last_hash != last_notified_hash）；只有主动消息
-                # 投递成功后 acknowledge_changes 才推进确认哈希。
-                db.conn.execute(
-                    "UPDATE watches SET last_checked_at=?, last_hash=?, updated_at=?"
-                    " WHERE id=?",
-                    (_now(), digest, _now(), watch_id),
-                )
-            else:
-                # 首次抓取只是建立基线，不产生通知。
-                db.conn.execute(
-                    "UPDATE watches SET last_checked_at=?, last_hash=?,"
-                    " last_notified_hash=?, updated_at=? WHERE id=?",
-                    (_now(), digest, digest, _now(), watch_id),
-                )
-            if old_hash and old_hash != digest:
-                db.conn.execute(
-                    "UPDATE watches SET last_changed_at=? WHERE id=?", (_now(), watch_id)
-                )
-            db.conn.commit()
+        checked_at = _now()
+        if old_hash:
+            # 变化先进入 pending（last_hash != last_notified_hash）；只有主动消息
+            # 投递成功后 acknowledge_changes 才推进确认哈希。
+            ops_repo.mark_watch_checked(
+                watch_id, checked_at=checked_at, last_hash=digest,
+                changed_at=checked_at if old_hash != digest else None,
+            )
+        else:
+            # 首次抓取只是建立基线，不产生通知。
+            ops_repo.mark_watch_checked(
+                watch_id, checked_at=checked_at, last_hash=digest,
+                last_notified_hash=digest,
+            )
         if old_hash and old_hash != digest:
             changes.append({
                 "watch_id": watch_id,

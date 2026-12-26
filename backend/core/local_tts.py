@@ -177,10 +177,10 @@ def reset_negotiate_for_testing() -> None:
 
 def enabled_voice_profile(persona_id: str) -> dict | None:
     """当前人格启用的本地声纹（无则回退）。"""
-    from .userdb import db
+    from ..storage.db_gateway import gateway
 
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT p.*, m.path AS ref_path, m.text AS ref_text, m.lang AS ref_lang, "
             "m.sha256 AS ref_sha256 FROM voice_profiles p "
             "LEFT JOIN voice_manifests m ON m.id = p.reference_manifest_id "
@@ -197,20 +197,19 @@ def set_voice_profile(
     reference_manifest_id: int, enabled: bool = True,
 ) -> dict:
     """登记/切换人格声纹（同人格旧档案自动停用）。"""
-    from .userdb import db
+    from ..storage.db_gateway import gateway
 
     now = datetime.now().isoformat(timespec="seconds")
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE voice_profiles SET enabled=0 WHERE persona_id=?", (persona_id,)
         )
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO voice_profiles (persona_id, provider_version, model_hash, "
             "reference_manifest_id, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (persona_id, provider_version, model_hash, int(reference_manifest_id),
              1 if enabled else 0, now),
         )
-        db.conn.commit()
         return {"profile_id": int(cur.lastrowid), "persona_id": persona_id,
                 "enabled": bool(enabled)}
 
@@ -220,16 +219,15 @@ def add_voice_manifest(
     duration_sec: float = 0.0,
 ) -> dict:
     """登记素材清单条目（本体在加密工作区；不进关系导出）。"""
-    from .userdb import db
+    from ..storage.db_gateway import gateway
 
     now = datetime.now().isoformat(timespec="seconds")
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "INSERT INTO voice_manifests (path, text, lang, sha256, duration_sec, "
             "created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (path, text[:500], lang, sha256, float(duration_sec), now),
         )
-        db.conn.commit()
         return {"manifest_id": int(cur.lastrowid)}
 
 

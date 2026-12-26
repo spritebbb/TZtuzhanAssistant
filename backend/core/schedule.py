@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from ..storage.db_gateway import gateway
+from .deferred import module as _deferred
 from .userdb import db
 from .log import logger
 
@@ -371,19 +373,19 @@ def _record_event(user_id: str, block_id: str, occurrence: str, kind: str,
                   payload: dict, occurred_at: str, computed_at: str) -> bool:
     """写虚构生活事件（幂等：唯一键冲突即已写过）。
 
-    必须持全局写锁：db.conn 是全库共享连接，锁外 COMMIT 会把任意持锁多语句
+    必须走网关事务：那个连接是全库共享的，锁外 COMMIT 会把任意持锁多语句
     事务（级联删除/冲突解决/reset 大事务）的半截内容提前提交，把本可回滚的
-    操作变成半删状态（2026-09-29 缺陷审查 DF-2）。
+    操作变成半删状态（2026-09-29 缺陷审查 DF-2）。gateway.transaction() 自带
+    写锁与最外层提交，异常回滚整段。
     """
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "INSERT OR IGNORE INTO character_life_events "
             "(user_id, block_id, occurrence, kind, payload_json, namespace, occurred_at, computed_at) "
             "VALUES (?, ?, ?, ?, ?, 'character_fiction', ?, ?)",
             (user_id, block_id, occurrence, kind,
              json.dumps(payload, ensure_ascii=False), occurred_at, computed_at),
         )
-        db.conn.commit()
     return cur.rowcount == 1
 
 
@@ -496,18 +498,23 @@ def advance_schedule(
 
 
 def _maybe_trigger_life_template(user_id: str, local: datetime, summary: dict) -> None:
-    """日切换时尝试触发 L06 生活模板（开关关闭/无候选/提交失败均静默）。"""
+    """日切换时尝试触发 L06 生活模板（开关关闭/无候选/提交失败均静默）。
+
+    Slice 1.5b-1：``life_templates`` 单向依赖本模块（要读行程块/在场值），所以本模块
+    不能静态 import 它（否则成环）。运行时按名取模块与属性——与原来的函数内 import
+    等价，且 ``patch.object(life_templates, "choose_life_event")`` 同样跟随。
+    """
     try:
         from .features import flag
 
         if not flag("life_templates_enabled"):
             return
-        from .life_templates import choose_life_event, commit_life_event
+        life = _deferred("life_templates")
 
-        tpl = choose_life_event(user_id, local)
+        tpl = life.choose_life_event(user_id, local)
         if tpl is None:
             return
-        payload = commit_life_event(user_id, tpl, local)
+        payload = life.commit_life_event(user_id, tpl, local)
         if payload is not None:
             summary["events"] += 1
     except Exception:
@@ -568,11 +575,12 @@ def current_activity(user_id: str, now: datetime | None = None) -> dict:
 
 def latest_life_event(user_id: str, *, limit: int = 3) -> list[dict]:
     """她最近的虚构生活事件（新→旧，供状态行与「她今天经历了什么」展示）。"""
-    rows = db.conn.execute(
-        "SELECT block_id, occurrence, payload_json, occurred_at FROM character_life_events "
-        "WHERE user_id = ? AND kind = 'daily_life' ORDER BY occurred_at DESC LIMIT ?",
-        (user_id, max(1, min(10, int(limit)))),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT block_id, occurrence, payload_json, occurred_at FROM character_life_events "
+            "WHERE user_id = ? AND kind = 'daily_life' ORDER BY occurred_at DESC LIMIT ?",
+            (user_id, max(1, min(10, int(limit)))),
+        ).fetchall()
     events: list[dict] = []
     for row in rows:
         try:

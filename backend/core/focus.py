@@ -12,19 +12,39 @@
 - 结束只做简短复盘、不绩效评判：complete（自然到点或手动结束且实际
   专注满 _WRAPUP_MIN_ELAPSED_SEC）时记录 focus_finished 事件，并由 API 层
   异步触发一句她的收尾；复盘是用户发起的活动闭环消息，不占用每日主动额度。
+
+Phase 1 Slice 1.2：收尾素材与 outbox 投递已抽到 ``focus_wrapup``（那边的
+SQL 走 ``conversation_repo``）。本模块只留计时状态机，并把旧名字 re-export
+出去（``build_wrapup_material`` / ``maybe_send_wrapup`` / ``wrapup_pending`` …），
+调用方与既有测试不用改。
 """
 from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .activities import ActivityError, pause_all_active_locked
-from .log import logger
-from .userdb import db
+from .focus_wrapup import (
+    MAX_WRAPUP_ATTEMPTS,
+    _WRAPUP_MATERIAL_MAX,
+    _WRAPUP_MIN_ELAPSED_SEC,
+    _claim_wrapup,
+    _enqueue_wrapup_locked,
+    _finish_wrapup,
+    _parse_ts,
+    build_wrapup_material,
+    cancel_wrapup_locked,
+    focus_detail as _row_to_detail,
+    focus_row as _get_row_locked,
+    get_focus,
+    maybe_send_wrapup,
+    wrapup_eligible,
+    wrapup_pending,
+)
 
 ALLOWED_MINUTES = (25, 50)
 _SENTINEL_DOC_ID = 0
-_WRAPUP_MIN_ELAPSED_SEC = 300  # 实际专注不足 5 分钟不触发复盘（避免秒开秒关也凑一句）
 _FOCUS_CUE_RE = re.compile(
     r"专注|番茄钟|番茄工作|计时|陪我(?:学习|工作|写|赶|看)|"
     r"安静一会|别打扰我|我要(?:学习|工作|赶稿|写作业)了?"
@@ -35,50 +55,16 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def _parse_ts(value: str) -> datetime:
-    return datetime.fromisoformat(value)
-
-
-def _row_to_detail(row) -> dict:
-    planned = int(row["planned_minutes"] or 0)
-    status = row["status"]
-    ends_at = row["ends_at"]
-    if status == "active" and ends_at:
-        remaining = max(0, int((_parse_ts(ends_at) - datetime.now()).total_seconds()))
-    else:
-        remaining = max(0, int(row["remaining_seconds"] or 0))
-    return {
-        "id": int(row["id"]),
-        "kind": "focus",
-        "title": row["title"],
-        "status": status,
-        "planned_minutes": planned,
-        "remaining_seconds": remaining,
-        "elapsed_seconds": max(0, planned * 60 - remaining),
-        "ends_at": ends_at if status == "active" else None,
-        "created_at": row["created_at"],
-        "updated_at": row["updated_at"],
-        "completed_at": row["completed_at"],
-    }
-
-
-def _get_row_locked(user_id: str, activity_id: int):
-    return db.conn.execute(
-        "SELECT * FROM activities WHERE user_id = ? AND id = ? AND kind = 'focus'",
-        (user_id, activity_id),
-    ).fetchone()
-
-
-def get_focus(user_id: str, activity_id: int) -> dict | None:
-    with db._lock:
-        row = _get_row_locked(user_id, activity_id)
-        return _row_to_detail(row) if row else None
+# Slice 1.5b-1：``_parse_ts`` / ``_get_row_locked`` / ``_row_to_detail`` /
+# ``get_focus`` 的定义已下沉到 ``focus_wrapup.py``（收尾层要读计时状态，而本模块
+# 反过来导入收尾层——两边互相 import 就是导入环）。这里按老名字导入，本文件的
+# 调用点与 ``focus.get_focus`` 的旧路径都不变。
 
 
 def list_focus(user_id: str, limit: int = 10) -> list[dict]:
     limit = max(1, min(30, int(limit)))
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT * FROM activities WHERE user_id = ? AND kind = 'focus' "
             "ORDER BY id DESC LIMIT ?",
             (user_id, limit),
@@ -93,9 +79,9 @@ def start_focus(user_id: str, minutes: int) -> dict:
     minutes = int(minutes)
     now = _now()
     ends_at = (datetime.now() + timedelta(minutes=minutes)).isoformat(timespec="seconds")
-    with db._lock:
+    with gateway.transaction() as conn:
         pause_all_active_locked(user_id, now)
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO activities "
             "(user_id, kind, document_id, title, status, position, "
             "planned_minutes, remaining_seconds, ends_at, created_at, updated_at) "
@@ -112,7 +98,6 @@ def start_focus(user_id: str, minutes: int) -> dict:
             ),
         )
         activity_id = int(cur.lastrowid)
-        db.conn.commit()
         row = _get_row_locked(user_id, activity_id)
     return _row_to_detail(row)
 
@@ -120,7 +105,7 @@ def start_focus(user_id: str, minutes: int) -> dict:
 def pause_focus(user_id: str, activity_id: int) -> dict:
     """进行中 → 暂停：结算剩余时间并清空 ends_at。"""
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         row = _get_row_locked(user_id, activity_id)
         if row is None:
             raise ActivityError("这段专注不存在")
@@ -129,12 +114,11 @@ def pause_focus(user_id: str, activity_id: int) -> dict:
         remaining = max(
             0, int((_parse_ts(row["ends_at"]) - datetime.now()).total_seconds())
         )
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET status = 'paused', remaining_seconds = ?, "
             "ends_at = NULL, updated_at = ? WHERE id = ?",
             (remaining, now, activity_id),
         )
-        db.conn.commit()
         row = _get_row_locked(user_id, activity_id)
     return _row_to_detail(row)
 
@@ -142,7 +126,7 @@ def pause_focus(user_id: str, activity_id: int) -> dict:
 def resume_focus(user_id: str, activity_id: int) -> dict:
     """暂停 → 继续：按结算过的剩余时间重算 ends_at；互斥暂停其它活动。"""
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         row = _get_row_locked(user_id, activity_id)
         if row is None:
             raise ActivityError("这段专注不存在")
@@ -153,22 +137,13 @@ def resume_focus(user_id: str, activity_id: int) -> dict:
             raise ActivityError("这段专注时间已到，直接结束就好")
         pause_all_active_locked(user_id, now)
         ends_at = (datetime.now() + timedelta(seconds=remaining)).isoformat(timespec="seconds")
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET status = 'active', ends_at = ?, updated_at = ? "
             "WHERE id = ?",
             (ends_at, now, activity_id),
         )
-        db.conn.commit()
         row = _get_row_locked(user_id, activity_id)
     return _row_to_detail(row)
-
-
-def wrapup_eligible(detail: dict) -> bool:
-    """是否该由她说一句收尾：完成了、且实际专注过一小段（防秒开秒关）。"""
-    return (
-        detail.get("status") == "completed"
-        and int(detail.get("elapsed_seconds") or 0) >= _WRAPUP_MIN_ELAPSED_SEC
-    )
 
 
 def _record_focus_finished_locked(user_id: str, activity_id: int, detail: dict, now: str) -> int | None:
@@ -195,7 +170,7 @@ def _record_focus_finished_locked(user_id: str, activity_id: int, detail: dict, 
 def complete_focus(user_id: str, activity_id: int) -> dict:
     """结束（完成）：进行中或暂停都可主动收尾；记录事件，复盘资格由 wrapup_eligible 判定。"""
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         row = _get_row_locked(user_id, activity_id)
         if row is None:
             raise ActivityError("这段专注不存在")
@@ -209,7 +184,7 @@ def complete_focus(user_id: str, activity_id: int) -> dict:
             )
         else:
             remaining = max(0, int(row["remaining_seconds"] or 0))
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET status = 'completed', ends_at = NULL, "
             "remaining_seconds = ?, completed_at = ?, updated_at = ? WHERE id = ?",
             (remaining, now, now, activity_id),
@@ -218,36 +193,30 @@ def complete_focus(user_id: str, activity_id: int) -> dict:
         event_id = _record_focus_finished_locked(user_id, activity_id, detail, now)
         # F04：完成事件先写，收尾消息同事务入箱（后台重试，不占主动额度）
         _enqueue_wrapup_locked(user_id, activity_id, detail, now)
-        db.conn.commit()
-        # P1-5：钩子（气质证据/初历）必须在事件真正提交之后登记
-        if event_id is not None:
-            from .relationship_events import register_event_hooks
+    # P1-5：钩子（气质证据/初历）必须在事件真正提交之后登记
+    if event_id is not None:
+        from .relationship_events import register_event_hooks
 
-            register_event_hooks(user_id, event_id, "focus_finished", occurred_at=now)
+        register_event_hooks(user_id, event_id, "focus_finished", occurred_at=now)
     return detail
 
 
 def cancel_focus(user_id: str, activity_id: int) -> dict:
     """中断（取消）：只留状态，不产生事件与复盘。"""
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         row = _get_row_locked(user_id, activity_id)
         if row is None:
             raise ActivityError("这段专注不存在")
         if row["status"] not in ("active", "paused"):
             raise ActivityError("这段专注已经结束了")
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET status = 'cancelled', ends_at = NULL, "
             "completed_at = ?, updated_at = ? WHERE id = ?",
             (now, now, activity_id),
         )
         # F04：取消的活动永不发收尾
-        db.conn.execute(
-            "UPDATE wrapup_outbox SET status = 'cancelled', updated_at = ? "
-            "WHERE user_id = ? AND activity_id = ? AND status = 'pending'",
-            (now, user_id, activity_id),
-        )
-        db.conn.commit()
+        cancel_wrapup_locked(user_id, activity_id, now)
         row = _get_row_locked(user_id, activity_id)
     return _row_to_detail(row)
 
@@ -285,51 +254,52 @@ def current_focus(user_id: str, *, settle: bool = True) -> tuple[dict | None, bo
     自然到点结算，调用方（API）可据此安排复盘。
     """
     just_finished = False
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT * FROM activities WHERE user_id = ? AND kind = 'focus' "
             "AND status IN ('active', 'paused') ORDER BY id DESC LIMIT 1",
             (user_id,),
         ).fetchone()
         if row is None:
             return None, False
-        if (
+        timed_out = (
             row["status"] == "active"
             and row["ends_at"]
             and _parse_ts(row["ends_at"]) <= datetime.now()
-        ):
-            if not settle:
-                # 临时对话等只读调用：展示“已结束”的事实，但不在读取时完成结算、
-                # 创建 artifact 或关系事件。下一次普通读取仍会走权威结算路径。
-                detail = _row_to_detail(row)
-                detail.update({
-                    "status": "completed",
-                    "remaining_seconds": 0,
-                    "elapsed_seconds": int(detail["planned_minutes"]) * 60,
-                })
-                return detail, False
-            # 自然到点：惰性完成（不依赖后台定时器，重启后也能正确结算）。
-            # 时间已跑完，剩余结算为 0，elapsed 才等于计划时长。
-            now = _now()
-            activity_id = int(row["id"])
-            db.conn.execute(
-                "UPDATE activities SET status = 'completed', ends_at = NULL, "
-                "remaining_seconds = 0, completed_at = ?, updated_at = ? WHERE id = ?",
-                (now, now, activity_id),
-            )
-            detail = _row_to_detail(_get_row_locked(user_id, activity_id))
-            event_id = _record_focus_finished_locked(user_id, activity_id, detail, now)
-            # P1-6：自然到点是计时器主场景，收尾消息必须与手动结束一样入箱
-            # （wrapup_outbox 只认 pending 行，漏入箱 = 收尾语永不发出）
-            _enqueue_wrapup_locked(user_id, activity_id, detail, now)
-            db.conn.commit()
-            # P1-5：钩子（气质证据/初历）必须在事件真正提交之后登记
-            if event_id is not None:
-                from .relationship_events import register_event_hooks
+        )
+        if not timed_out:
+            return _row_to_detail(row), just_finished
+        if not settle:
+            # 临时对话等只读调用：展示“已结束”的事实，但不在读取时完成结算、
+            # 创建 artifact 或关系事件。下一次普通读取仍会走权威结算路径。
+            detail = _row_to_detail(row)
+            detail.update({
+                "status": "completed",
+                "remaining_seconds": 0,
+                "elapsed_seconds": int(detail["planned_minutes"]) * 60,
+            })
+            return detail, False
+    # 自然到点：惰性完成（不依赖后台定时器，重启后也能正确结算）。
+    # 时间已跑完，剩余结算为 0，elapsed 才等于计划时长。
+    now = _now()
+    activity_id = int(row["id"])
+    with gateway.transaction() as conn:
+        conn.execute(
+            "UPDATE activities SET status = 'completed', ends_at = NULL, "
+            "remaining_seconds = 0, completed_at = ?, updated_at = ? WHERE id = ?",
+            (now, now, activity_id),
+        )
+        detail = _row_to_detail(_get_row_locked(user_id, activity_id))
+        event_id = _record_focus_finished_locked(user_id, activity_id, detail, now)
+        # P1-6：自然到点是计时器主场景，收尾消息必须与手动结束一样入箱
+        # （wrapup_outbox 只认 pending 行，漏入箱 = 收尾语永不发出）
+        _enqueue_wrapup_locked(user_id, activity_id, detail, now)
+    # P1-5：钩子（气质证据/初历）必须在事件真正提交之后登记
+    if event_id is not None:
+        from .relationship_events import register_event_hooks
 
-                register_event_hooks(user_id, event_id, "focus_finished", occurred_at=now)
-            return detail, True
-        return _row_to_detail(row), just_finished
+        register_event_hooks(user_id, event_id, "focus_finished", occurred_at=now)
+    return detail, True
 
 
 def focus_in_progress(user_id: str) -> bool:
@@ -339,8 +309,8 @@ def focus_in_progress(user_id: str) -> bool:
     暂停期间用户显然在与她交互，超时则专注已事实结束。
     """
     try:
-        with db._lock:
-            row = db.conn.execute(
+        with gateway.read() as conn:
+            row = conn.execute(
                 "SELECT ends_at FROM activities WHERE user_id = ? AND kind = 'focus' "
                 "AND status = 'active' ORDER BY id DESC LIMIT 1",
                 (user_id,),
@@ -380,151 +350,11 @@ def focus_context(user_id: str, query: str, *, settle: bool = True) -> str:
     )
 
 
-MAX_WRAPUP_ATTEMPTS = 2
-_WRAPUP_MATERIAL_MAX = 100
+# ---- F04 收尾子域已迁到 focus_wrapup.py ----
+# 文件顶部 import 的那批名字就是旧 API 的 re-export：
+# ``focus.build_wrapup_material`` / ``focus.wrapup_eligible`` / ``focus.wrapup_pending``
+# / ``focus._enqueue_wrapup_locked`` / ``focus._claim_wrapup`` / ``focus._finish_wrapup``
+# / ``focus.maybe_send_wrapup`` / ``focus.MAX_WRAPUP_ATTEMPTS`` 仍然按老路径可用
+# （api/focus.py 与 tests/test_focus_wrapup.py 就是这么调的）。收尾素材文案、
+# 投递箱状态机与重试预算全部在 focus_wrapup.py，SQL 走 conversation_repo。
 
-
-def build_wrapup_material(detail: dict, state=None) -> str:
-    """收尾素材：只取真实已用时长/是否中断/用户显式目标，≤100 字。
-
-    不评分、不声称用户完成了目标（F04 契约）。
-    """
-    parts: list[str] = []
-    elapsed = int(detail.get("elapsed_seconds") or 0)
-    if elapsed:
-        parts.append(f"实际专注约 {max(1, round(elapsed / 60))} 分钟")
-    if detail.get("status") == "cancelled":
-        parts.append("这段是提前结束的")
-    goal = str(detail.get("goal") or "").strip()
-    if goal:
-        parts.append(f"他开始时说要做的是「{goal[:30]}」")
-    if state is not None:
-        frame_line = str(getattr(state, "mood_line", "") or "").strip()
-        if frame_line:
-            parts.append(frame_line[:24])
-    text = "；".join(parts)
-    return text[:_WRAPUP_MATERIAL_MAX]
-
-
-def _enqueue_wrapup_locked(user_id: str, activity_id: int, detail: dict, now: str) -> None:
-    """完成专注时入箱（幂等：同 user/activity 只一条）。"""
-    from .features import flag
-
-    if not flag("focus_wrapup_enabled") or not wrapup_eligible(detail):
-        return
-    db.conn.execute(
-        "INSERT OR IGNORE INTO wrapup_outbox "
-        "(user_id, activity_id, status, candidate_text, attempt, delivery_id, "
-        "created_at, updated_at) VALUES (?, ?, 'pending', ?, 0, ?, ?, ?)",
-        (user_id, int(activity_id), build_wrapup_material(detail),
-         f"wrapup:{user_id}:{int(activity_id)}", now, now),
-    )
-
-
-def _claim_wrapup(user_id: str, activity_id: int, *, now: str) -> dict | None:
-    """认领一条待投递收尾；重试上限 2 次。"""
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT * FROM wrapup_outbox WHERE user_id=? AND activity_id=? "
-            "AND status='pending' AND attempt < ?",
-            (user_id, int(activity_id), MAX_WRAPUP_ATTEMPTS),
-        ).fetchone()
-        if row is None:
-            return None
-        db.conn.execute(
-            "UPDATE wrapup_outbox SET attempt = attempt + 1, updated_at=? WHERE id=?",
-            (now, int(row["id"])),
-        )
-        db.conn.commit()
-    return dict(row)
-
-
-def _finish_wrapup(user_id: str, activity_id: int, ok: bool, *, now: str) -> None:
-    with db._lock:
-        db.conn.execute(
-            "UPDATE wrapup_outbox SET status=?, updated_at=? WHERE user_id=? AND activity_id=?",
-            ("sent" if ok else "failed", now, user_id, int(activity_id)),
-        )
-        db.conn.commit()
-
-
-def wrapup_pending(user_id: str, activity_id: int) -> dict | None:
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT * FROM wrapup_outbox WHERE user_id=? AND activity_id=?",
-            (user_id, int(activity_id)),
-        ).fetchone()
-    return dict(row) if row is not None else None
-
-
-async def maybe_send_wrapup(user_id: str, activity_id: int) -> bool:
-    """结束复盘：由她说一句简短收尾（不绩效评判）。
-
-    经 enqueue_proactive 走既有投递队列（SSE + 落库），失败静默；
-    这是用户发起的活动闭环消息，不消耗每日主动额度（语义保留）。
-    F04：投递走 wrapup_outbox（唯一 user/activity、重试 ≤2 次、delivery_id 去重）；
-    API 超时不回滚已完成的专注——完成事件与入箱都已先提交。
-    """
-    from .config import config
-
-    if not config.focus_enabled:
-        return False
-    try:
-        detail = get_focus(user_id, activity_id)
-        if detail is None or not wrapup_eligible(detail):
-            return False
-        claim = _claim_wrapup(user_id, activity_id, now=_now())
-        if claim is None:
-            return False  # 已投递 / 已取消 / 重试用尽
-        user = db.get_user(user_id)
-        if not user:
-            _finish_wrapup(user_id, activity_id, False, now=_now())
-            return False
-        from .affection import stage_of
-        from .llm import chat
-        from .persona import build_system_prompt
-
-        affection_val = user["affection"] or 0
-        sys_prompt = build_system_prompt(
-            stage=stage_of(affection_val),
-            address=user["nickname_pref"] or "",
-            lover_confirm=bool(user["lover_confirm"]),
-            first_chat=False,
-            affection=affection_val,
-            user_id=user_id,
-        )
-        material = build_wrapup_material(detail)
-        minutes = detail["planned_minutes"]
-        msgs = [
-            {"role": "system", "content": sys_prompt},
-            {
-                "role": "user",
-                "content": (
-                    f"对方刚结束一段 {minutes} 分钟的专注，这段时间你一直安静陪着。"
-                    + (f"（可参考的真实情况：{material}）" if material else "")
-                    + "现在时间到了，你说一句简短的收尾：告诉他时间到了，"
-                    "让他起来活动一下或喝口水。一两句就够。"
-                    "不要评价他做得好不好，不要统计、不要打分、不要问成果；"
-                    "符合你的人格和说话方式，别加括号动作。"
-                ),
-            },
-        ]
-        text = ""
-        try:
-            text = (await chat(msgs, max_tokens=80, temperature=0.8,
-                               thinking=False)).strip()[:160]  # 小预算：思考会吃光预算
-        except Exception as e:
-            logger.warning("[专注] 复盘文案生成失败，按重试预算处理: {}", e)
-        if not text:
-            if int(claim["attempt"]) + 1 >= MAX_WRAPUP_ATTEMPTS:
-                text = "时间到了，起来动一动，喝口水。"  # 确定性短回顾兜底
-            else:
-                return False  # 保持 pending，留给下一次重试
-        from .initiative import enqueue_proactive
-
-        ok = await enqueue_proactive(user_id, text)
-        _finish_wrapup(user_id, activity_id, ok, now=_now())
-        return ok
-    except Exception as e:
-        logger.warning("[专注] 复盘消息生成失败（不影响完成流程）: {}", e)
-        return False

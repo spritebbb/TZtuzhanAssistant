@@ -10,6 +10,7 @@
 kind 分区：lm（长记忆原文）、facts（事实）、triples（五元组）、profile（画像）、
 topic（话题）、diary（日记）、summary（压缩摘要）、sticker（表情描述）。
 """
+import importlib
 import threading
 import time
 from dataclasses import dataclass, field
@@ -43,7 +44,7 @@ def _ef():
     """返回 chromadb EmbeddingFunction，桥接本地 BGE embedding。"""
     from chromadb import EmbeddingFunction
 
-    from . import embedding as emb
+    import backend.core.memory.embedding as emb
 
     class _LocalEF(EmbeddingFunction):
         def __init__(self):
@@ -176,7 +177,7 @@ def _embedding_ready_for_write() -> bool:
     例外：MEMORY_EMBED_FORCE=1（调试用，永久哈希模式）时允许写入——
     该模式下维度恒为 768，不会出现混写。
     """
-    from . import embedding as emb
+    import backend.core.memory.embedding as emb
 
     if emb.is_loaded():
         return True
@@ -242,7 +243,7 @@ def rebuild_all(reason: str = "") -> int:
     写入/建库，避免「并发 add get_or_create 新 collection 后又被重建删除」的
     竞态窗口导致刚写入的索引丢失。
     """
-    from . import embedding as emb
+    import backend.core.memory.embedding as emb
 
     if not enabled():
         logger.warning("[向量] Chroma 不可用，跳过重建")
@@ -287,9 +288,9 @@ def rebuild_all(reason: str = "") -> int:
         _last_dim_mismatch_ts = 0.0
         logger.info("[向量] 已删除 {} 条旧向量，开始从 SQLite 重灌", removed)
         # 3) 从 SQLite 源表全量重灌（复用 migration 的断点/幂等逻辑）
-        from .migration import migrate
-
-        stats = migrate()
+        # Slice 1.5b-1：``migration`` 单向依赖本模块（它要写向量），本模块不能静态
+        # import 回去，否则是 2-环。按名惰性取，与原来的函数内 import 同理。
+        stats = importlib.import_module(f"{__package__}.migration").migrate()
         if stats.get("skipped"):
             # P1-2/P1-3：删除已发生而重灌未发生——必须显式告警。SQLite 是权威
             # 源且 _needs_migration 会在下次启动判定缺口并补灌，但运维要知道

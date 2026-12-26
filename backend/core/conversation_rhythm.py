@@ -19,6 +19,7 @@ import json
 import re
 from datetime import datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .userdb import db, kv_del, kv_get, kv_set
 
 KV_FOLLOWUPS = "rhythm:followups"
@@ -55,8 +56,8 @@ def _save(user_id: str, items: list[dict]) -> None:
 
 
 def _source_exists(user_id: str, origin_turn_id: int) -> bool:
-    with db._lock:
-        return db.conn.execute(
+    with gateway.read() as conn:
+        return conn.execute(
             "SELECT 1 FROM messages WHERE id=? AND user_id=?",
             (int(origin_turn_id), user_id),
         ).fetchone() is not None
@@ -183,8 +184,8 @@ def handle_user_turn(
                 "cancelled": cancel_followups(user_id, now=now)}
 
     if _INTERRUPT_RE.search(text):
-        with db._lock:
-            row = db.conn.execute(
+        with gateway.read() as conn:
+            row = conn.execute(
                 "SELECT id, content FROM messages WHERE user_id=? AND role='assistant' "
                 "AND id < ? ORDER BY id DESC LIMIT 1",
                 (user_id, int(turn_id)),

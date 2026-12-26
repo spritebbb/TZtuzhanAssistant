@@ -28,7 +28,7 @@ def ensure_ready() -> bool:
         logger.info("[记忆引擎] MEMORY_V2=0，使用旧版检索")
         return False
     try:
-        from . import vector_store as vec
+        import backend.core.memory.vector_store as vec
 
         if not vec.enabled():
             logger.warning("[记忆引擎] Chroma 不可用，向量检索降级为 TF-IDF")
@@ -37,7 +37,7 @@ def ensure_ready() -> bool:
         # 注意：这里不再调用 emb.mode()（那会强制触发模型加载/下载）；
         # 预热由启动流程在后台单独调度，避免阻塞应用启动。
         try:
-            from . import embedding as emb
+            import backend.core.memory.embedding as emb
 
             if emb.is_loaded():
                 logger.info("[记忆引擎] embedding 状态：model:{}", emb.current_model())

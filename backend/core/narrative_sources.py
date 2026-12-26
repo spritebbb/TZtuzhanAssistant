@@ -17,6 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
 from .log import logger
 
 OWNER_TYPES: tuple[str, ...] = ("diary", "research", "promise", "artifact")
@@ -73,23 +74,22 @@ def link_source(user_id: str, owner_type: str, owner_id: int, source_type: str,
         raise NarrativeSourceError(f"未知来源类型：{source_type}")
     from .userdb import db
 
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "INSERT OR IGNORE INTO source_links "
             "(user_id, owner_type, owner_id, source_type, source_id, source_version, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (user_id, owner_type, int(owner_id), source_type, int(source_id),
              str(version or ""), _now(now)),
         )
-        db.conn.commit()
     return bool(cur.rowcount)
 
 
 def links_for(user_id: str, owner_type: str, owner_id: int) -> list[dict]:
     from .userdb import db
 
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT * FROM source_links WHERE user_id=? AND owner_type=? AND owner_id=? "
             "ORDER BY source_type, source_id",
             (user_id, owner_type, int(owner_id)),
@@ -101,12 +101,11 @@ def forget_for_source(user_id: str, source_type: str, source_id: int) -> int:
     """源消失：删除所有指向它的引用边（下游立即不可再引用）。"""
     from .userdb import db
 
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "DELETE FROM source_links WHERE user_id=? AND source_type=? AND source_id=?",
             (user_id, source_type, int(source_id)),
         )
-        db.conn.commit()
     if cur.rowcount:
         logger.info("[素材互通] 源消失，清理引用边 {} 条：{}#{}",
                     cur.rowcount, source_type, source_id)
@@ -117,8 +116,8 @@ def owners_of(user_id: str, source_type: str, source_id: int) -> list[dict]:
     """哪些产物引用了该来源（源删除时用于产物失效判定）。"""
     from .userdb import db
 
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT * FROM source_links WHERE user_id=? AND source_type=? AND source_id=?",
             (user_id, source_type, int(source_id)),
         ).fetchall()
@@ -130,9 +129,9 @@ def owners_of(user_id: str, source_type: str, source_id: int) -> list[dict]:
 def _load_source(user_id: str, source_type: str, source_id: int) -> SourceMaterial | None:
     from .userdb import db
 
-    with db._lock:
+    with gateway.read() as conn:
         if source_type == "event":
-            row = db.conn.execute(
+            row = conn.execute(
                 "SELECT id, object, payload_json, occurred_at FROM relationship_events "
                 "WHERE user_id=? AND id=? AND status='active'",
                 (user_id, int(source_id)),
@@ -145,7 +144,7 @@ def _load_source(user_id: str, source_type: str, source_id: int) -> SourceMateri
             return SourceMaterial("event", int(row["id"]), "reality", text,
                                   version=str(row["occurred_at"] or ""))
         if source_type == "activity":
-            row = db.conn.execute(
+            row = conn.execute(
                 "SELECT id, title, status, updated_at FROM activities WHERE user_id=? AND id=?",
                 (user_id, int(source_id)),
             ).fetchone()
@@ -155,7 +154,7 @@ def _load_source(user_id: str, source_type: str, source_id: int) -> SourceMateri
                                   str(row["title"] or ""),
                                   version=str(row["updated_at"] or ""))
         if source_type == "fact":
-            row = db.conn.execute(
+            row = conn.execute(
                 "SELECT id, content, surface_policy, status FROM facts WHERE user_id=? AND id=?",
                 (user_id, int(source_id)),
             ).fetchone()
@@ -163,7 +162,7 @@ def _load_source(user_id: str, source_type: str, source_id: int) -> SourceMateri
                 return None
             return SourceMaterial("fact", int(row["id"]), "reality", str(row["content"] or ""))
         if source_type == "knowledge":
-            row = db.conn.execute(
+            row = conn.execute(
                 "SELECT id, title, created_at FROM kb_documents WHERE user_id=? AND id=?",
                 (user_id, int(source_id)),
             ).fetchone()
@@ -173,7 +172,7 @@ def _load_source(user_id: str, source_type: str, source_id: int) -> SourceMateri
                                   str(row["title"] or ""),
                                   version=str(row["created_at"] or ""))
         if source_type == "character_life":
-            row = db.conn.execute(
+            row = conn.execute(
                 "SELECT id, payload_json, occurred_at FROM character_life_events "
                 "WHERE user_id=? AND id=?",
                 (user_id, int(source_id)),

@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .log import logger
 from .userdb import db, kv_get, kv_set
 
@@ -163,15 +164,14 @@ _SUBSTAGE_CUTS = (8, 17, 33, 42, 58, 67, 85, 95)
 def _enqueue(user_id: str, key: str) -> bool:
     """入队一个解锁时刻；同 key 一生只解锁一次（UNIQUE 守卫）。返回是否新入队。"""
     d = _DEF_BY_KEY[key]
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "INSERT OR IGNORE INTO unlocks (user_id, key, kind, title, anchors, enqueued_at)"
             " VALUES (?, ?, ?, ?, ?, ?)",
             (user_id, key, d["kind"], d["title"],
              json.dumps(d["anchors"], ensure_ascii=False),
              datetime.now().isoformat(timespec="seconds")),
         )
-        db.conn.commit()
     if cur.rowcount:
         logger.info("[解锁] {} 达成「{}」", user_id, d["title"])
         return True
@@ -195,8 +195,8 @@ def _current_substage_rank(main: int) -> int:
 
 def _chat_streak_days(user_id: str) -> int:
     """连续聊天天数（以有用户消息的日历日计，结尾允许是今天或昨天）。"""
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT DISTINCT substr(ts, 1, 10) AS d FROM messages"
             " WHERE user_id = ? AND role = 'user' ORDER BY d DESC",
             (user_id,),
@@ -217,8 +217,8 @@ def _chat_streak_days(user_id: str) -> int:
 
 
 def _has_kb_document(user_id: str) -> bool:
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT 1 FROM kb_documents WHERE user_id = ? LIMIT 1", (user_id,)
         ).fetchone()
     return row is not None
@@ -282,8 +282,8 @@ def check_and_enqueue(user_id: str) -> list[str]:
 
 def next_pending(user_id: str) -> dict | None:
     """最久等待的一条待说出口解锁（每轮最多一条，她一次只说一件心事）。"""
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT key, kind, title, anchors, enqueued_at FROM unlocks"
             " WHERE user_id = ? AND delivered_at IS NULL"
             " ORDER BY enqueued_at ASC, id ASC LIMIT 1",
@@ -299,13 +299,12 @@ def next_pending(user_id: str) -> dict | None:
 
 def mark_delivered(user_id: str, key: str, excerpt: str) -> None:
     """解锁时刻已随本轮回复说出口：记录时间与她说的话（摘要）。"""
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE unlocks SET delivered_at = ?, content = ?"
             " WHERE user_id = ? AND key = ? AND delivered_at IS NULL",
             (datetime.now().isoformat(timespec="seconds"), excerpt[:300], user_id, key),
         )
-        db.conn.commit()
 
 
 def list_slots(user_id: str) -> list[dict]:
@@ -314,8 +313,8 @@ def list_slots(user_id: str) -> list[dict]:
     小档升档时刻（kind=substage）按 14.10.1 拍板静默解锁：只在对话里自然
     带出，不进收集页清单、不做 UI 提示，故这里不展示。
     """
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT key, enqueued_at, delivered_at, content FROM unlocks WHERE user_id = ?",
             (user_id,),
         ).fetchall()

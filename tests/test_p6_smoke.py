@@ -33,7 +33,13 @@ def main() -> None:
         assert d["ok"] and "tool_list" in d, "meta 应含 tool_list"
         n = len(d["tool_list"])
         assert n >= 34, f"工具数应≥34: {n}"
-        print(f"[OK] /api/meta: {n} 个工具元数据")
+        # Phase 1 Slice 1.4：界面能力面随插件透出（本用例已启用默认禁用插件，
+        # 故含酒馆桥/世界资讯；这里只锁「结构 + 默认启用插件确实点亮」）
+        caps = d.get("ui_capabilities")
+        assert isinstance(caps, list) and caps, f"meta 应带 ui_capabilities: {caps}"
+        assert {"companion_atelier", "corner_keepsakes"} <= set(caps), \
+            f"默认启用插件的能力应已点亮: {caps}"
+        print(f"[OK] /api/meta: {n} 个工具元数据 + {len(caps)} 项界面能力")
 
         # 3) MCP /mcp/tools 含安全元数据（external 桥已删，代表换 agent_run）
         r = client.get("/mcp/tools")

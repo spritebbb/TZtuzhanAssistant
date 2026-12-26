@@ -11,11 +11,14 @@
   flag）与清理（按 user 清空）；
 - 一次统计变化不自动改人格；问题候选交审，系统不以留存/依赖为目标自调参；
 - 运行质量统计**不属于关系包**（不进 relationship_export），reset 清空。
+
+Phase 1 Slice 1.2：``experience_metrics`` 的 SQL 搬进 ``ops_repo``（L1）。
 """
 from __future__ import annotations
 
 from datetime import datetime
 
+from ..repositories.ops_repo import ops_repo
 from .log import logger
 
 KINDS: tuple[str, ...] = (
@@ -45,42 +48,22 @@ def record(user_id: str, kind: str, value: str, *, count: int = 1) -> bool:
         return False
     if not enabled():
         return False
-    from .userdb import db
-
-    with db._lock:
-        db.conn.execute(
-            "INSERT INTO experience_metrics (user_id, kind, value, count, day, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(user_id, kind, value, day) DO UPDATE SET "
-            "count = count + excluded.count, updated_at = excluded.updated_at",
-            (user_id, kind, value[:120], int(count), datetime.now().date().isoformat(), _now()),
-        )
-        db.conn.commit()
+    ops_repo.record_metric(
+        user_id, kind, str(value)[:120], count=int(count),
+        day=datetime.now().date().isoformat(), now=_now(),
+    )
     return True
 
 
 def summary(user_id: str, *, days: int = 30) -> list[dict]:
     """聚合计数（给质量面板复用既有入口；不含任何正文）。"""
-    from .userdb import db
-
-    cutoff = datetime.now().date().isoformat()
-    with db._lock:
-        rows = db.conn.execute(
-            "SELECT kind, SUM(count) AS total FROM experience_metrics "
-            "WHERE user_id=? AND day >= date(?, ?) GROUP BY kind ORDER BY kind",
-            (user_id, cutoff, f"-{int(days)} days"),
-        ).fetchall()
-    return [{"kind": r["kind"], "total": int(r["total"])} for r in rows]
+    return ops_repo.metric_summary(
+        user_id, cutoff_day=datetime.now().date().isoformat(), days=int(days),
+    )
 
 
 def clear_user(user_id: str) -> int:
     """用户主动清理：清空本人格全部统计。"""
-    from .userdb import db
-
-    with db._lock:
-        cur = db.conn.execute(
-            "DELETE FROM experience_metrics WHERE user_id=?", (user_id,)
-        )
-        db.conn.commit()
-    logger.info("[统计] 已清理 {} 的 {} 条统计", user_id, cur.rowcount)
-    return int(cur.rowcount)
+    removed = ops_repo.clear_metrics(user_id)
+    logger.info("[统计] 已清理 {} 的 {} 条统计", user_id, removed)
+    return removed

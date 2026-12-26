@@ -127,6 +127,20 @@ def flag(name: str) -> bool:
     return data.get(name, FLAG_DEFAULTS.get(name, True))
 
 
+def memory_expiry_gate() -> bool:
+    """记忆自动期限的双开关（``memory_lifecycle_enabled`` ∧ ``memory_salience_enabled``）。
+
+    Phase 1 Slice 1.2：这个判定同时被两处使用——``memory_salience.policy_expired_ids``
+    与 ``userdb.recallable_fact_ids``（后者要减掉已到期事实，但不能再 import
+    memory_salience，否则重新长出导入环）。放在这里而不是复制两份，是为了
+    「谁来决定记忆该不该到期」只有一个答案。
+
+    注意：内部按名字查模块级的 ``flag``（而非提前绑定），所以运行时改开关
+    （含测试 patch ``features.flag``）立刻生效。
+    """
+    return flag("memory_lifecycle_enabled") and flag("memory_salience_enabled")
+
+
 def set_flag(name: str, value: bool) -> None:
     """写入开关值（同时清缓存）；原子写避免读到半截 JSON。
 

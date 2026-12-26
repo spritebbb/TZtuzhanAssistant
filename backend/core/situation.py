@@ -20,7 +20,12 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
+from .goals import list_goals
 from .log import logger
+from .open_questions import list_questions
+from .seasons import current_season
+from .state import load_state
 
 FORMAT_VERSION = 1
 RECENT_EVENT_WINDOW = 7          # 近期事件保留详情的条数
@@ -44,8 +49,6 @@ _SECTION_TITLES = {
 # ---------------------------------------------------------------------------
 
 def _active_goals(user_id: str) -> list[str]:
-    from .goals import list_goals
-
     lines = []
     for g in list_goals(user_id, limit=10):
         if g.get("status") not in ("active", "paused"):
@@ -61,10 +64,8 @@ def _active_goals(user_id: str) -> list[str]:
 
 
 def _open_promises(user_id: str) -> list[str]:
-    from .userdb import db
-
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT content, follow_up FROM promises "
             "WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 5",
             (user_id,),
@@ -79,8 +80,6 @@ def _open_promises(user_id: str) -> list[str]:
 
 
 def _open_question_lines(user_id: str) -> list[str]:
-    from .open_questions import list_questions
-
     lines = []
     for q in list_questions(user_id, limit=10):
         if str(q.get("status") or "") not in ("open", "researching"):
@@ -93,10 +92,8 @@ def _open_question_lines(user_id: str) -> list[str]:
 
 def _recent_events(user_id: str, *, limit: int = RECENT_EVENT_WINDOW) -> list[dict]:
     """最近 N 条有效关系事件（新→旧）。payload 只取 title/summary 类短字段。"""
-    from .userdb import db
-
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT id, event_type, subject, object, payload_json, occurred_at "
             "FROM relationship_events WHERE user_id = ? "
             "AND status = 'active' AND (expires_at IS NULL OR expires_at > ?) "
@@ -125,10 +122,8 @@ def _recent_events(user_id: str, *, limit: int = RECENT_EVENT_WINDOW) -> list[di
 
 
 def _older_event_count(user_id: str) -> int:
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT COUNT(*) FROM relationship_events WHERE user_id = ? "
             "AND status = 'active' AND (expires_at IS NULL OR expires_at > ?) "
             "AND id NOT IN (SELECT id FROM relationship_events WHERE user_id = ? "
@@ -144,9 +139,6 @@ def _life_line(user_id: str) -> str:
     from .presence import current_presence
 
     try:
-        from .seasons import current_season
-        from .state import load_state
-
         s = load_state(user_id, create_if_missing=False)
         season = current_season(user_id, s)
         return (
@@ -159,12 +151,10 @@ def _life_line(user_id: str) -> str:
 
 def _focus_line(user_id: str) -> str:
     """关系当下焦点：近 7 天里程碑/修复/庆祝各取最新一条的确定性映射。"""
-    from .userdb import db
-
     wanted = ("goal_completed", "promise_completed", "important_date",
               "memory_corrected", "reading_finished")
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT event_type, payload_json, occurred_at FROM relationship_events "
             "WHERE user_id = ? AND status = 'active' AND event_type IN "
             f"({','.join('?' * len(wanted))}) "
@@ -202,10 +192,8 @@ def rebuild_sections(user_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def get_file(user_id: str) -> dict | None:
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT * FROM situation_files WHERE user_id = ?", (user_id,)
         ).fetchone()
     if row is None:
@@ -229,8 +217,6 @@ def _save_file(
     user_id: str, sections: dict, compressed: str, *, last_event_id: int,
     reset_turns: bool = True, mark_recompiled: bool = False,
 ) -> None:
-    from .userdb import db
-
     now = datetime.now().isoformat(timespec="seconds")
     state = {
         "format_version": FORMAT_VERSION,
@@ -238,8 +224,8 @@ def _save_file(
         "compressed_older": compressed,
         "last_event_id": int(last_event_id),
     }
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "INSERT INTO situation_files "
             "(user_id, format_version, state_json, char_budget, last_event_id, "
             " turn_count, updated_at, recompiled_at) "
@@ -262,14 +248,11 @@ def _save_file(
                 "now": now,
             },
         )
-        db.conn.commit()
 
 
 def _newest_event_id(user_id: str) -> int:
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT COALESCE(MAX(id), 0) FROM relationship_events WHERE user_id = ?",
             (user_id,),
         ).fetchone()
@@ -296,6 +279,8 @@ async def _compress_older(user_id: str, previous: str) -> str:
     material = "\n".join(f"- [{e['at']}] {e['text']}" for e in older)
     if previous:
         material = f"[既有压缩段，可沿用可改写]\n{previous}\n\n[更早事件原文]\n{material}"
+    # ⚠️ 保留函数内导入：llm.chat 是全仓测试最常 patch 的属性
+    # （patch("backend.core.llm.chat")），提到顶部补丁会静默失效、真调模型。
     from .llm import chat
 
     resp = await chat(
@@ -340,14 +325,11 @@ async def update_after_turn(user_id: str) -> dict:
         _save_file(user_id, sections, compressed, last_event_id=newest)
         return {"updated": True, "llm_used": llm_used, "new_events": newest - last_seen}
     # 无需 LLM 更新：只推进轮计数（供下次判定）
-    from .userdb import db
-
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE situation_files SET turn_count = turn_count + 1 WHERE user_id = ?",
             (user_id,),
         )
-        db.conn.commit()
     return {"updated": False, "llm_used": False, "new_events": 0}
 
 

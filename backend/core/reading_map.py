@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
 from .log import logger
 
 SEGMENT_STATUSES: tuple[str, ...] = ("locked", "current", "read", "legacy_position")
@@ -45,16 +46,14 @@ def _hash(text: str) -> str:
 
 def ensure_map(user_id: str, activity_id: int) -> dict:
     """按文档文本稳定切分建全图；已建则原样返回（重开同书不重复建图）。"""
-    from .userdb import db
-
-    with db._lock:
-        existing = db.conn.execute(
+    with gateway.transaction() as conn:
+        existing = conn.execute(
             "SELECT COUNT(*) AS n FROM reading_segments WHERE user_id=? AND activity_id=?",
             (user_id, int(activity_id)),
         ).fetchone()
         if existing and int(existing["n"]) > 0:
             return get_map(user_id, int(activity_id))
-        row = db.conn.execute(
+        row = conn.execute(
             "SELECT a.document_id, a.position, d.chunk_count FROM activities a "
             "JOIN kb_documents d ON d.id = a.document_id AND d.user_id = a.user_id "
             "WHERE a.user_id=? AND a.id=? AND a.kind='reading'",
@@ -64,7 +63,7 @@ def ensure_map(user_id: str, activity_id: int) -> dict:
             raise ReadingMapError("这场共读不存在")
         doc_id = int(row["document_id"])
         position = max(0, int(row["position"] or 0))
-        chunks = db.conn.execute(
+        chunks = conn.execute(
             "SELECT seq, text FROM kb_chunks WHERE user_id=? AND doc_id=? ORDER BY seq",
             (user_id, doc_id),
         ).fetchall()
@@ -77,7 +76,7 @@ def ensure_map(user_id: str, activity_id: int) -> dict:
             text = str(chunk["text"] or "")
             status = ("legacy_position" if seq < position
                       else "current" if seq == position else "locked")
-            db.conn.execute(
+            conn.execute(
                 "INSERT OR IGNORE INTO reading_segments "
                 "(user_id, activity_id, segment_index, source_start, source_end, "
                 "source_hash, title, status, completed_at) "
@@ -87,7 +86,6 @@ def ensure_map(user_id: str, activity_id: int) -> dict:
                  now if status in ("read", "legacy_position") else None),
             )
             offset += len(text)
-        db.conn.commit()
     logger.info("[阅读地图] 建图：activity={} 段数={}", activity_id, len(chunks))
     return get_map(user_id, int(activity_id))
 
@@ -121,15 +119,13 @@ def _bookmark_view(row) -> dict | None:
 
 def get_map(user_id: str, activity_id: int) -> dict:
     """地图 + 每段书签状态；只读，不触发建图。"""
-    from .userdb import db
-
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT * FROM reading_segments WHERE user_id=? AND activity_id=? "
             "ORDER BY segment_index",
             (user_id, int(activity_id)),
         ).fetchall()
-        bookmark_rows = db.conn.execute(
+        bookmark_rows = conn.execute(
             "SELECT b.* FROM reading_bookmarks b "
             "JOIN reading_segments s ON s.id = b.segment_id AND s.user_id = b.user_id "
             "WHERE b.user_id=? AND s.activity_id=?",
@@ -156,11 +152,9 @@ def get_map(user_id: str, activity_id: int) -> dict:
 def finish_segment(user_id: str, activity_id: int, segment_index: int, *,
                    expected_version: str | None = None) -> dict:
     """完成一段：标 read、开下一段；跳页不算已读（只有本接口解锁）。"""
-    from .userdb import db
-
     now = _now()
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.transaction() as conn:
+        row = conn.execute(
             "SELECT * FROM reading_segments WHERE user_id=? AND activity_id=? "
             "AND segment_index=?",
             (user_id, int(activity_id), int(segment_index)),
@@ -171,7 +165,7 @@ def finish_segment(user_id: str, activity_id: int, segment_index: int, *,
             raise ReadingMapConflict("文档内容已改版，请新建阅读版本")
         if row["status"] == "locked":
             # 只允许完成当前段（或 legacy 段），不能跳过
-            current = db.conn.execute(
+            current = conn.execute(
                 "SELECT MIN(segment_index) AS idx FROM reading_segments "
                 "WHERE user_id=? AND activity_id=? AND status='current'",
                 (user_id, int(activity_id)),
@@ -179,16 +173,15 @@ def finish_segment(user_id: str, activity_id: int, segment_index: int, *,
             if current is None or int(current["idx"]) != int(segment_index):
                 raise ReadingMapError("请先完成当前这一段")
         if row["status"] not in ("read", "legacy_position"):
-            db.conn.execute(
+            conn.execute(
                 "UPDATE reading_segments SET status='read', completed_at=? WHERE id=?",
                 (now, int(row["id"])),
             )
-        db.conn.execute(
+        conn.execute(
             "UPDATE reading_segments SET status='current' "
             "WHERE user_id=? AND activity_id=? AND segment_index=? AND status='locked'",
             (user_id, int(activity_id), int(segment_index) + 1),
         )
-        db.conn.commit()
     return get_map(user_id, int(activity_id))
 
 
@@ -196,10 +189,8 @@ def finish_segment(user_id: str, activity_id: int, segment_index: int, *,
 
 def bookmark_draft(user_id: str, segment_id: int) -> dict:
     """确定性草稿：只取该段原文节选与用户已留的书签，不替用户写观点。"""
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT s.*, a.document_id, a.id AS activity_id FROM reading_segments s "
             "JOIN activities a ON a.id = s.activity_id AND a.user_id = s.user_id "
             "WHERE s.user_id=? AND s.id=?",
@@ -207,15 +198,15 @@ def bookmark_draft(user_id: str, segment_id: int) -> dict:
         ).fetchone()
         if row is None:
             raise ReadingMapError("这一段不在阅读地图里")
-        chunk = db.conn.execute(
+        chunk = conn.execute(
             "SELECT text FROM kb_chunks WHERE user_id=? AND doc_id=? AND seq=?",
             (user_id, int(row["document_id"]), int(row["segment_index"])),
         ).fetchone()
-        note = db.conn.execute(
+        note = conn.execute(
             "SELECT content FROM activity_notes WHERE user_id=? AND activity_id=? AND position=?",
             (user_id, int(row["activity_id"]), int(row["segment_index"])),
         ).fetchone()
-        bookmark = db.conn.execute(
+        bookmark = conn.execute(
             "SELECT * FROM reading_bookmarks WHERE user_id=? AND segment_id=?",
             (user_id, int(segment_id)),
         ).fetchone()
@@ -228,8 +219,8 @@ def bookmark_draft(user_id: str, segment_id: int) -> dict:
         "tuzhan_view": str(bookmark["tuzhan_view"] if bookmark else ""),
         "status": "draft",
     }
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "INSERT INTO reading_bookmarks "
             "(user_id, segment_id, origin, user_view, tuzhan_view, summary, status, "
             "source_version, created_at, updated_at) "
@@ -240,28 +231,25 @@ def bookmark_draft(user_id: str, segment_id: int) -> dict:
             (user_id, int(segment_id), draft["user_view"], draft["tuzhan_view"],
              str(row["source_hash"] or ""), _now(), _now()),
         )
-        db.conn.commit()
     return draft
 
 
 def save_bookmark(user_id: str, segment_id: int, *, user_view: str = "",
                   tuzhan_view: str = "", summary: str = "") -> dict:
     """用户确认书签（唯一 confirmed 来源；模型观点只能进 tuzhan_view）。"""
-    from .userdb import db
-
     user_view = str(user_view or "").strip()[:_MAX_VIEW_CHARS]
     tuzhan_view = str(tuzhan_view or "").strip()[:_MAX_VIEW_CHARS]
     summary = str(summary or "").strip()[:_MAX_VIEW_CHARS]
     if not (user_view or tuzhan_view or summary):
         raise ReadingMapError("书签内容不能为空")
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.transaction() as conn:
+        row = conn.execute(
             "SELECT id FROM reading_segments WHERE user_id=? AND id=?",
             (user_id, int(segment_id)),
         ).fetchone()
         if row is None:
             raise ReadingMapError("这一段不在阅读地图里")
-        db.conn.execute(
+        conn.execute(
             "INSERT INTO reading_bookmarks "
             "(user_id, segment_id, origin, user_view, tuzhan_view, summary, status, "
             "source_version, created_at, updated_at) "
@@ -271,8 +259,7 @@ def save_bookmark(user_id: str, segment_id: int, *, user_view: str = "",
             "summary=excluded.summary, status='confirmed', updated_at=excluded.updated_at",
             (user_id, int(segment_id), user_view, tuzhan_view, summary, _now(), _now()),
         )
-        db.conn.commit()
-        row = db.conn.execute(
+        row = conn.execute(
             "SELECT * FROM reading_bookmarks WHERE user_id=? AND segment_id=?",
             (user_id, int(segment_id)),
         ).fetchone()
@@ -301,17 +288,14 @@ def compile_summary(user_id: str, activity_id: int) -> str:
 
 def forget_for_activity(user_id: str, activity_id: int) -> int:
     """活动/文档删除时清空地图与书签（源删不保留摘录）。"""
-    from .userdb import db
-
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "DELETE FROM reading_bookmarks WHERE user_id=? AND segment_id IN "
             "(SELECT id FROM reading_segments WHERE user_id=? AND activity_id=?)",
             (user_id, user_id, int(activity_id)),
         )
-        cur = db.conn.execute(
+        cur = conn.execute(
             "DELETE FROM reading_segments WHERE user_id=? AND activity_id=?",
             (user_id, int(activity_id)),
         )
-        db.conn.commit()
     return int(cur.rowcount)

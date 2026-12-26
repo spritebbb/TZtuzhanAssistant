@@ -23,6 +23,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
+from ..storage.db_gateway import gateway
+from .hooks import register_reset_quiesce_hook
 from .log import logger
 
 PARSER_VERSION = "l01-1"
@@ -297,8 +299,8 @@ def import_text(user_id: str, filename: str, data: bytes, *, fmt: str | None = N
     from .userdb import db
 
     digest = source_hash(data)
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT id, filename FROM kb_documents WHERE user_id=? AND source_hash=?",
             (user_id, digest),
         ).fetchone()
@@ -310,14 +312,14 @@ def import_text(user_id: str, filename: str, data: bytes, *, fmt: str | None = N
     except KnowledgeError as exc:
         raise DocumentImportError(str(exc)) from exc
     doc_id = int(doc["id"])
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE kb_documents SET source_url=?, source_hash=?, parser_version=? WHERE id=?",
             (source_url, digest, PARSER_VERSION, doc_id),
         )
         if segments:
             for seg in segments:
-                db.conn.execute(
+                conn.execute(
                     "INSERT OR IGNORE INTO document_segments "
                     "(user_id, document_id, segment_index, title, text_start, text_end, "
                     "content_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -325,7 +327,6 @@ def import_text(user_id: str, filename: str, data: bytes, *, fmt: str | None = N
                      int(seg["text_start"]), int(seg["text_end"]),
                      str(seg["content_hash"]), datetime.now().isoformat(timespec="seconds")),
                 )
-        db.conn.commit()
     doc.update({"deduplicated": False, "source_hash": digest})
     return doc
 
@@ -358,14 +359,13 @@ def _set_job(job_id: str, **fields) -> None:
 
     status = fields.get("status")
     if status:
-        with db._lock:
-            db.conn.execute(
+        with gateway.transaction() as conn:
+            conn.execute(
                 "UPDATE document_import_jobs SET status=?, document_id=?, error=?, updated_at=? "
                 "WHERE job_id=?",
                 (status, fields.get("document_id"), str(fields.get("error") or ""),
                  datetime.now().isoformat(timespec="seconds"), job_id),
             )
-            db.conn.commit()
 
 
 def job_state(job_id: str) -> dict | None:
@@ -391,14 +391,13 @@ def start_url_import(user_id: str, url: str, *, fetch=None) -> dict:
     checked = check_url(url)
     job_id = uuid.uuid4().hex[:16]
     now = datetime.now().isoformat(timespec="seconds")
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "INSERT INTO document_import_jobs "
             "(job_id, user_id, kind, source, status, created_at, updated_at) "
             "VALUES (?, ?, 'url', ?, 'pending', ?, ?)",
             (job_id, user_id, checked, now, now),
         )
-        db.conn.commit()
     with _JOBS_LOCK:
         _JOBS[job_id] = {"job_id": job_id, "status": "pending", "cancel": False}
 
@@ -448,10 +447,24 @@ def forget_for_document(user_id: str, document_id: int) -> int:
     """文档删除：清阅读段（F05 地图由既有 forget 路径清理）。"""
     from .userdb import db
 
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "DELETE FROM document_segments WHERE user_id=? AND document_id=?",
             (user_id, int(document_id)),
         )
-        db.conn.commit()
     return int(cur.rowcount)
+
+
+# ---- Slice 1.5b-1：登记给 reset 的「清表前等我线程结束」钩子 ----
+# reset 过去在函数内 ``from . import document_import`` 才拿到这个能力，而本模块
+# 反向要用 reset 的 epoch（``from .reset import epoch_is_current, reset_epoch``），
+# 两边互相 import 就是导入环。改成导入期登记：reset 只 fire，不认识本模块。
+
+
+def _reset_quiesce_entry(timeout: float) -> None:
+    """等全部在飞 URL 导入线程结束；等不到就抛 ``TimeoutError``（语义与原实现一致）。"""
+    if not wait_url_import_workers(timeout=timeout):
+        raise TimeoutError("URL 导入线程未结束，请稍后重试")
+
+
+register_reset_quiesce_hook(_reset_quiesce_entry)

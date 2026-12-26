@@ -13,8 +13,26 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
+from . import affection
+from . import unlock as _unlock_mod
+from .context import build_topic_system
+from .conversation_rhythm import presence_line
+from .external_content import EXTERNAL_DATA_POLICY, wrap_untrusted
+from .expression_exemplars import build_block
+from .her_statements import pending_conflict_hint
+from .humor_memory import filter_injectable, is_serious_context, select_humor
 from .log import logger
-from .userdb import db
+from .memory import load_compact_summary
+from .memory.topic_memory import build_continuation
+from .memory.triple_memory import format_triples as _fmt_triples, query_triples
+from .memory_correction import arbitrate_and_forget, is_correction
+from .profile import profile_prompt_text
+from .relationship_events import refresh_important_date
+from .sleep_gate import wake_prompt
+from .source_verification import format_verification_context
+from .user_preferences import migrate_legacy, resolve_constraints
+from .userdb import db, get_dates_for, get_today_important_dates
+from .userdb import kv_get as _kv_get, kv_set as _kv_set
 
 
 # ---------------------------------------------------------------- 时间与关系
@@ -22,13 +40,13 @@ from .userdb import db
 
 def inject_continuation(messages: list[dict], user_id: str, prev_ts: str | None) -> None:
     """4.0.2 新会话开场：跨场且有上次话题时，像记得似的自然接上。"""
+    # 保留函数内导入：pipeline 模块级 -> backend/orchestration/* -> 本模块（模块级），
+    # 提到顶部会变成导入顺序依赖的 ImportError。
     from . import pipeline as _pipeline
 
     if not _pipeline._long_gap(prev_ts):
         return
     try:
-        from .memory.topic_memory import build_continuation
-
         continuation = build_continuation(user_id)
         if not continuation:
             return
@@ -63,8 +81,6 @@ async def inject_today_dates(
         except Exception:  # noqa: BLE001
             logger.exception("[pipeline] 特殊日子识别失败")
 
-    from .userdb import get_today_important_dates
-
     try:
         today_dates = get_today_important_dates(user_id)
     except Exception:  # noqa: BLE001
@@ -77,8 +93,6 @@ async def inject_today_dates(
     if not ephemeral:
         try:
             from datetime import date as _today_cls
-
-            from .relationship_events import refresh_important_date
 
             for row in today_dates:
                 refresh_important_date(user_id, row, _today_cls.today())
@@ -102,8 +116,6 @@ async def inject_today_dates(
 def inject_anniversary_eve(messages: list[dict], user_id: str) -> None:
     """4.2 纪念日预谋：明天有特殊日子时，她今天开始「心不在焉」。"""
     from datetime import date as _date_cls
-
-    from .userdb import get_dates_for
 
     try:
         eve_dates = get_dates_for(user_id, _date_cls.today() + timedelta(days=1))
@@ -157,8 +169,6 @@ def inject_memory_correction(
 ) -> None:
     """4.4 记忆纠偏（C7）：对方在纠正她记错的事——当场承认，后台真删。"""
     try:
-        from .memory_correction import arbitrate_and_forget, is_correction
-
         if not is_correction(text):
             return
         messages.append(
@@ -171,6 +181,8 @@ def inject_memory_correction(
             }
         )
         if not mock and not ephemeral:
+            # 保留函数内导入：pipeline 模块级 -> backend/orchestration/* -> 本模块（模块级），
+            # 提到顶部会变成导入顺序依赖的 ImportError。
             from . import pipeline as _pipeline
 
             _pipeline._spawn_memory_task(arbitrate_and_forget(user_id, text))
@@ -228,8 +240,6 @@ def inject_shared_terms(
             t for t in db.get_terms(user_id, limit=10) if (t.get("count") or 0) >= 2
         ][:5]
         # L04：退役的梗不再出现；严肃/求助/修复场景默认不插。
-        from .humor_memory import filter_injectable, is_serious_context, select_humor
-
         shared_terms = filter_injectable(user_id, shared_terms)
         tension = int(getattr(reply_state, "tension", 0) or 0) if reply_state else 0
         if is_serious_context(text, tension=tension):
@@ -310,8 +320,6 @@ async def inject_memory_block(
     else:
         # 跨会话滚动继承：本轮没触发压缩，但上次会话持久化过 6 分区摘要 → 带进来
         try:
-            from .memory import load_compact_summary
-
             prev_summary = load_compact_summary(user_id)
             if prev_summary:
                 memory_lines.append(
@@ -329,8 +337,6 @@ async def inject_memory_block(
 
     triples: list[tuple] = []
     try:
-        from .memory.triple_memory import format_triples as _fmt_triples, query_triples
-
         # query_triples 内部含 Chroma 同步检索（vec.search）：放线程池，
         # 避免慢查询阻塞事件循环放大并发延迟
         import asyncio as _asyncio
@@ -360,7 +366,6 @@ def inject_knowledge(messages: list[dict], kb_hits: list[dict]) -> None:
     """D2 知识库：她「读过」的资料里与当前话题相关的段落（独立于共同记忆）。"""
     if not kb_hits:
         return
-    from .external_content import EXTERNAL_DATA_POLICY, wrap_untrusted
 
     kb_lines = "\n".join(
         wrap_untrusted(
@@ -423,8 +428,6 @@ def inject_pending_unlock(
     if ephemeral:
         return None
     try:
-        from . import unlock as _unlock_mod
-
         pending_unlock = _unlock_mod.next_pending(user_id)
         if pending_unlock is None:
             return None
@@ -460,7 +463,6 @@ def inject_understanding(messages: list[dict], user_id: str, *, is_chitchat: boo
     understanding_parts: list[str] = []
     try:
         from .features import flag
-        from .profile import profile_prompt_text
 
         if flag("profile_enabled"):
             profile = profile_prompt_text(user_id)
@@ -490,8 +492,6 @@ def inject_understanding(messages: list[dict], user_id: str, *, is_chitchat: boo
 def inject_preference_constraints(messages: list[dict], user_id: str) -> None:
     """4.2b 他亲口教过的相处方式（明确意愿，硬约束，闲聊也生效）。"""
     try:
-        from .user_preferences import migrate_legacy, resolve_constraints
-
         migrate_legacy(user_id)  # 旧称呼配置惰性迁移（幂等，一次）
         pref_lines = resolve_constraints(user_id)
         if pref_lines:
@@ -511,8 +511,6 @@ def inject_preference_constraints(messages: list[dict], user_id: str) -> None:
 def inject_presence(messages: list[dict], user_id: str) -> None:
     """行程可及性提示（她现在在不在、忙不忙）。"""
     try:
-        from .conversation_rhythm import presence_line
-
         presence = presence_line(user_id)
         if presence:
             messages.append({"role": "system", "content": presence})
@@ -527,10 +525,8 @@ def inject_expression_exemplars(messages: list[dict], user_id: str, stage: str) 
 
         if not flag("expression_exemplars_enabled"):
             return
-        from .userdb import db
 
         emotion, _ = db.get_mood(user_id)
-        from .expression_exemplars import build_block
 
         block = build_block(user_id, stage, emotion)
         if block:
@@ -546,7 +542,6 @@ def inject_her_statement_conflicts(messages: list[dict], user_id: str, text: str
 
         if not flag("her_statements_enabled"):
             return
-        from .her_statements import pending_conflict_hint
 
         hint = pending_conflict_hint(user_id, text)
         if hint:
@@ -562,8 +557,6 @@ def inject_stage_transition(
     if ephemeral:
         return
     try:
-        from .userdb import kv_get as _kv_get, kv_set as _kv_set
-
         prev_stage = _kv_get(user_id, "reported_stage")
         if prev_stage and prev_stage != stage:
             messages.append(
@@ -585,8 +578,6 @@ def inject_early_confession(
     messages: list[dict], user_id: str, text: str, stage: str, *, ephemeral: bool
 ) -> None:
     """过早表白/求婚（初识/熟悉阶段）：硬气拒绝 + 扣好感度。"""
-    from . import affection
-
     if stage not in ("初识", "熟悉") or not affection.check_early_confession(text):
         return
     if not ephemeral:
@@ -626,7 +617,6 @@ def inject_wake_prompt(messages: list[dict], sleep_gate_state: str) -> None:
     """被第三条消息吵醒时，注入唤醒提示。"""
     if sleep_gate_state != "woke":
         return
-    from .sleep_gate import wake_prompt
 
     messages.append({"role": "system", "content": wake_prompt()})
 
@@ -635,7 +625,6 @@ def inject_search_context(messages: list[dict], search_report: dict | None) -> N
     """联网搜索的多源求证结论。"""
     if not search_report:
         return
-    from .source_verification import format_verification_context
 
     messages.append(
         {"role": "system", "content": format_verification_context(search_report)}
@@ -721,8 +710,6 @@ def build_think_block(*, streaming: bool) -> str:
 def build_topic_block(text: str, ctx: list[dict]) -> str | None:
     """5.0 话题锚定：明确「当前在聊什么」，避免被旧上下文带偏/串话题。"""
     try:
-        from .context import build_topic_system
-
         # 取上下文里"对方（user）最近几句"用于判断话题切换；ctx 是 role/content 列表
         recent_user_texts = [m["content"] for m in ctx if m.get("role") == "user"]
         hint = build_topic_system(text, recent_user_texts, len(ctx))

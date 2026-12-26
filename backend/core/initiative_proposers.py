@@ -64,14 +64,18 @@ from __future__ import annotations
 import asyncio
 import datetime
 
+from .deferred import module as _deferred_module
 from .log import logger
 
 
 def _facade():
-    """运行时取门面模块；只在函数调用时执行，不在模块加载时执行。"""
-    from . import initiative
+    """运行时取门面模块；只在函数调用时执行，不在模块加载时执行。
 
-    return initiative
+    Slice 1.5b-1：门面 ``initiative.py`` 在导入期就把本模块拉起来，本模块若反向
+    ``from . import initiative`` 就是「门面 ↔ 实现」的 2-环。这里按名惰性取：
+    运行时解析、跟着 ``patch.object(initiative, ...)`` 走，静态图里不留这条边。
+    """
+    return _deferred_module("initiative")
 
 
 _ARCHIVE_THRESHOLD = 40      # 当前会话消息数达到该值时提醒归档

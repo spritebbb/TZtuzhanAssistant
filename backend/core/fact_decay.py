@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
 from .log import logger
 from .userdb import db
 
@@ -18,8 +19,8 @@ def decay_expired_facts(user_id: str, *, now: datetime | None = None) -> list[in
     """
     now_dt = now or datetime.now()
     moment = now_dt.isoformat(timespec="seconds")
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT id FROM facts WHERE user_id = ? AND status = 'active' "
             "AND pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ? "
             "ORDER BY id",
@@ -35,10 +36,10 @@ def decay_expired_facts(user_id: str, *, now: datetime | None = None) -> list[in
 
     deleted = []
     # 用户可能在扫描后固定/重评了记忆；删除前在同一写锁下复查，避免迟到清理。
-    with db._lock:
+    with gateway.read() as conn:
         policy_expired = policy_expired_ids(user_id, now=now_dt)
         for fact_id in expired_ids:
-            row = db.conn.execute(
+            row = conn.execute(
                 "SELECT status, pinned, expires_at FROM facts WHERE user_id=? AND id=?",
                 (user_id, fact_id),
             ).fetchone()

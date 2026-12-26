@@ -16,6 +16,7 @@ import json
 import re
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
 from .activities import ActivityError, pause_all_active_locked
 from .userdb import db
 
@@ -45,11 +46,12 @@ def _clean(value: str, maximum: int, label: str, *, required: bool = False) -> s
 
 
 def _turns_locked(user_id: str, activity_id: int) -> list[dict]:
-    rows = db.conn.execute(
-        "SELECT id, author, content, ts FROM writing_turns "
-        "WHERE user_id = ? AND activity_id = ? ORDER BY id",
-        (user_id, activity_id),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT id, author, content, ts FROM writing_turns "
+            "WHERE user_id = ? AND activity_id = ? ORDER BY id",
+            (user_id, activity_id),
+        ).fetchall()
     return [
         {"id": int(row["id"]), "author": row["author"],
          "content": row["content"], "ts": row["ts"]}
@@ -58,37 +60,41 @@ def _turns_locked(user_id: str, activity_id: int) -> list[dict]:
 
 
 def _story_locked(user_id: str, activity_id: int, subtype: str = "story") -> str:
-    row = db.conn.execute(
-        "SELECT content FROM artifacts WHERE user_id = ? AND artifact_type IN "
-        "('co_story','co_world','co_character') "
-        "AND source_type = 'activity' AND source_id = ? AND status = 'active' "
-        "ORDER BY id DESC LIMIT 1",
-        (user_id, activity_id),
-    ).fetchone()
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT content FROM artifacts WHERE user_id = ? AND artifact_type IN "
+            "('co_story','co_world','co_character') "
+            "AND source_type = 'activity' AND source_id = ? AND status = 'active' "
+            "ORDER BY id DESC LIMIT 1",
+            (user_id, activity_id),
+        ).fetchone()
     return str(row["content"]) if row else ""
 
 
 def _detail_locked(user_id: str, activity_id: int) -> dict | None:
-    row = db.conn.execute(
-        "SELECT a.id, a.kind, a.title, a.status, a.created_at, a.updated_at, a.completed_at, "
-        "w.premise, w.subtype, w.structured_outline_json, w.outline_version "
-        "FROM activities a JOIN activity_writings w "
-        "ON w.activity_id = a.id AND w.user_id = a.user_id "
-        "WHERE a.user_id = ? AND a.id = ? AND a.kind = 'writing'",
-        (user_id, activity_id),
-    ).fetchone()
-    if row is None:
-        return None
-    result = dict(row)
-    result["turns"] = _turns_locked(user_id, activity_id)
-    result["story"] = _story_locked(
-        user_id, activity_id, str(result.get("subtype") or "story"))
-    result["subtype_label"] = _SUBTYPE_LABEL.get(str(result.get("subtype") or "story"), "故事")
-    try:
-        result["outline"] = json.loads(str(result.pop("structured_outline_json") or "{}"))
-    except json.JSONDecodeError:
-        result["outline"] = {}
-    return result
+    # 读上下文持网关的那把 RLock：块内 _turns_locked / _story_locked 再取同一把
+    # 可重入锁，整段拼装仍是同一个一致快照。
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT a.id, a.kind, a.title, a.status, a.created_at, a.updated_at, a.completed_at, "
+            "w.premise, w.subtype, w.structured_outline_json, w.outline_version "
+            "FROM activities a JOIN activity_writings w "
+            "ON w.activity_id = a.id AND w.user_id = a.user_id "
+            "WHERE a.user_id = ? AND a.id = ? AND a.kind = 'writing'",
+            (user_id, activity_id),
+        ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["turns"] = _turns_locked(user_id, activity_id)
+        result["story"] = _story_locked(
+            user_id, activity_id, str(result.get("subtype") or "story"))
+        result["subtype_label"] = _SUBTYPE_LABEL.get(str(result.get("subtype") or "story"), "故事")
+        try:
+            result["outline"] = json.loads(str(result.pop("structured_outline_json") or "{}"))
+        except json.JSONDecodeError:
+            result["outline"] = {}
+        return result
 
 
 # ---- L02 结构化大纲（世界观/角色设定） ----
@@ -101,7 +107,7 @@ _OUTLINE_FIELDS: dict[str, tuple[str, ...]] = {
 
 def propose_outline(user_id: str, activity_id: int) -> dict:
     """确定性大纲草稿：按 subtype 给空骨架，只带入用户已写的设定，不编内容。"""
-    with db._lock:
+    with gateway.read():
         detail = _detail_locked(user_id, activity_id)
     if detail is None:
         raise ActivityError("这个共创不存在")
@@ -124,7 +130,7 @@ def confirm_outline(user_id: str, activity_id: int, outline: dict, *,
                     expected_version: int | None = None) -> dict:
     """用户确认大纲（版本化；版本不符拒绝，避免覆盖并发修改）。"""
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("这个共创不存在")
@@ -141,26 +147,25 @@ def confirm_outline(user_id: str, activity_id: int, outline: dict, *,
                 continue
             items = raw if isinstance(raw, list) else [raw]
             clean[field] = [str(item).strip()[:120] for item in items if str(item).strip()][:20]
-        db.conn.execute(
+        conn.execute(
             "UPDATE activity_writings SET structured_outline_json=?, outline_version=?, "
             "updated_at=? WHERE user_id=? AND activity_id=?",
             (json.dumps(clean, ensure_ascii=False), current_version + 1, now,
              user_id, activity_id),
         )
-        db.conn.commit()
     return propose_outline(user_id, activity_id)
 
 
 def get_writing(user_id: str, activity_id: int) -> dict | None:
-    with db._lock:
+    with gateway.read():
         return _detail_locked(user_id, activity_id)
 
 
 def list_writings(user_id: str, limit: int = 30) -> list[dict]:
-    with db._lock:
+    with gateway.read() as conn:
         ids = [
             int(row["id"])
-            for row in db.conn.execute(
+            for row in conn.execute(
                 "SELECT id FROM activities WHERE user_id = ? AND kind = 'writing' "
                 "ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, "
                 "updated_at DESC, id DESC LIMIT ?",
@@ -183,45 +188,43 @@ def start_writing(user_id: str, title: str, premise: str = "",
     title = _clean(title, _MAX_TITLE, f"{label}名", required=True)
     premise = _clean(premise, _MAX_PREMISE, "开头设定")
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         pause_all_active_locked(user_id, now)
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO activities "
             "(user_id, kind, document_id, title, status, position, created_at, updated_at) "
             "VALUES (?, 'writing', 0, ?, 'active', 0, ?, ?)",
             (user_id, title, now, now),
         )
         activity_id = int(cur.lastrowid)
-        db.conn.execute(
+        conn.execute(
             "INSERT INTO activity_writings "
             "(activity_id, user_id, premise, subtype, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?)",
             (activity_id, user_id, premise, subtype, now, now),
         )
-        db.conn.commit()
-        return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
+    return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
 def add_user_turn(user_id: str, activity_id: int, content: str) -> dict:
     content = _clean(content, _MAX_TURN, "这一段", required=True)
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("这个故事不存在")
         if detail["status"] in {"completed", "cancelled"}:
             raise ActivityError("已经收笔的故事不能再续写；想继续可以从头再写一遍")
-        db.conn.execute(
+        conn.execute(
             "INSERT INTO writing_turns (user_id, activity_id, author, content, ts) "
             "VALUES (?, ?, 'user', ?, ?)",
             (user_id, activity_id, content, now),
         )
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET updated_at = ? WHERE id = ? AND user_id = ?",
             (now, activity_id, user_id),
         )
-        db.conn.commit()
-        return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
+    return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
 async def generate_tuzhan_turn(user_id: str, activity_id: int) -> dict:
@@ -263,26 +266,25 @@ async def generate_tuzhan_turn(user_id: str, activity_id: int) -> dict:
     if not text:
         raise ActivityError("她这轮没接上，稍后再试一次")
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         current = _detail_locked(user_id, activity_id)
         if current is None or current["status"] in {"completed", "cancelled"}:
             raise ActivityError("这个故事已经收笔")
-        db.conn.execute(
+        conn.execute(
             "INSERT INTO writing_turns (user_id, activity_id, author, content, ts) "
             "VALUES (?, ?, 'tuzhan', ?, ?)",
             (user_id, activity_id, text, now),
         )
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET updated_at = ? WHERE id = ? AND user_id = ?",
             (now, activity_id, user_id),
         )
-        db.conn.commit()
-        return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
+    return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
 def _change_status(user_id: str, activity_id: int, target: str) -> dict:
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("这个故事不存在")
@@ -294,12 +296,11 @@ def _change_status(user_id: str, activity_id: int, target: str) -> dict:
             raise ActivityError(f"当前状态不能{action}")
         if target == "active":
             pause_all_active_locked(user_id, now)
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?",
             (target, now, activity_id, user_id),
         )
-        db.conn.commit()
-        return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
+    return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
 def pause_writing(user_id: str, activity_id: int) -> dict:
@@ -329,13 +330,13 @@ def _compile_story(detail: dict) -> str:
 
 def complete_writing(user_id: str, activity_id: int, *, create_artifact: bool = True) -> dict:
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("这个故事不存在")
         if detail["status"] in {"completed", "cancelled"}:
             raise ActivityError("这个故事已经收笔")
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET status = 'completed', updated_at = ?, completed_at = ? "
             "WHERE id = ? AND user_id = ?",
             (now, now, activity_id, user_id),
@@ -345,7 +346,7 @@ def complete_writing(user_id: str, activity_id: int, *, create_artifact: bool = 
             str(detail.get("subtype") or "story"), "co_story")
         if create_artifact:
             # 版本化：后续改标题/重写时 version+1，旧内容不静默消失。
-            db.conn.execute(
+            conn.execute(
                 "INSERT INTO artifacts "
                 "(user_id, artifact_type, source_type, source_id, title, content, version, created_at, updated_at) "
                 "VALUES (?, ?, 'activity', ?, ?, ?, 1, ?, ?) "
@@ -370,13 +371,13 @@ def complete_writing(user_id: str, activity_id: int, *, create_artifact: bool = 
             occurred_at=now,
             commit=False,
         )
-        db.conn.commit()
-        # P1-5：钩子（气质证据/初历）必须在事件真正提交之后登记
-        if event_id is not None:
-            from .relationship_events import register_event_hooks
+    # P1-5：钩子（气质证据/初历）必须在事件真正提交之后登记——事件随上面的事务
+    # 在块退出时落盘，所以登记放到块外。
+    if event_id is not None:
+        from .relationship_events import register_event_hooks
 
-            register_event_hooks(user_id, event_id, "story_finished", occurred_at=now)
-        return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
+        register_event_hooks(user_id, event_id, "story_finished", occurred_at=now)
+    return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
 def export_markdown(user_id: str, activity_id: int) -> str:
@@ -402,8 +403,8 @@ def cowriting_context(user_id: str, query: str) -> str:
     """
     if not query or not _WRITING_CUE_RE.search(query):
         return ""
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT id FROM activities WHERE user_id = ? AND kind = 'writing' "
             "AND status IN ('active', 'paused') ORDER BY updated_at DESC, id DESC LIMIT 1",
             (user_id,),

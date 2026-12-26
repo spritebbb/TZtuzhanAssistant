@@ -129,6 +129,11 @@ async def news_loop() -> None:
     """后台事件感循环：每 3600s 为 active persona 的 user 补当日摘要。
 
     异常全捕获，绝不因事件感故障拖垮服务（同 initiative_loop 的容错约定）。
+
+    Phase 1 Slice 1.4：**启动期不再由 app.py 拉起本循环**——生命周期已移交
+    ``plugins/world_feeds.py``（默认禁用的插件，启用后自己 ctx.schedule 每小时
+    tick，禁用/重载即取消）。保留本函数是为了让「想手动常驻跑一遍」的脚本仍有
+    入口，不要在 startup 里重新接回去。
     """
     logger.info("[事件感] 循环启动，轮询间隔 {}s", _LOOP_INTERVAL_SEC)
     while True:

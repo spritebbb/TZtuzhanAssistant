@@ -278,14 +278,15 @@ def test_schema_v45() -> None:
             "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
         ).fetchone()
         assert row is not None, f"{table} 应存在"
-    # reset 双清单
+    # reset 双清单：Phase 1 Slice 1.3a 起清单来自 reset_registry（九仓储 import 期
+    # 登记），不再手抄在 reset.py / userdb.py 的源码里——直接查注册表。
     import inspect
 
-    import backend.core.reset as reset_mod
-    import backend.core.userdb as ud
+    from backend.core import reset as reset_mod
+    from backend.foundation.reset_registry import reset_registry
 
-    src = inspect.getsource(reset_mod) + inspect.getsource(ud)
-    assert "voice_profiles" in src and "voice_manifests" in src
+    assert {"voice_profiles", "voice_manifests"} <= set(reset_mod._TABLES_NO_USER)
+    assert {"voice_profiles", "voice_manifests"} <= set(reset_registry.table_names())
     # 关系导出不含（运行资产）
     from backend.core import relationship_export
 

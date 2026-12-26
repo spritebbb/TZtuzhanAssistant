@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .userdb import db
 
 RULE_ID = "promise_aftermath"
@@ -38,23 +39,22 @@ def on_promise_completed(user_id: str, promise_id: int, *, now: datetime | None 
     """
     now = now or datetime.now()
     due = now + timedelta(minutes=FOLLOW_UP_DELAY_MIN)
-    with db._lock:
+    with gateway.transaction() as conn:
         # 该约定被用户明确取消过回望 → 不再建
-        cancelled = db.conn.execute(
+        cancelled = conn.execute(
             "SELECT 1 FROM event_chains WHERE user_id=? AND source_event_id=? "
             "AND rule_id=? AND status='cancelled'",
             (user_id, int(promise_id), RULE_ID),
         ).fetchone()
         if cancelled:
             return None
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT OR IGNORE INTO event_chains "
             "(user_id, source_event_id, rule_id, rule_version, node, status, due_at, "
             "attempt, created_at, updated_at) VALUES (?, ?, ?, ?, 'aftermath', 'waiting', ?, 0, ?, ?)",
             (user_id, int(promise_id), RULE_ID, RULE_VERSION,
              due.isoformat(timespec="seconds"), _now(), _now()),
         )
-        db.conn.commit()
         chain_id = int(cur.lastrowid) if cur.rowcount else None
     if chain_id is not None:
         from .pending_thoughts import _add
@@ -74,8 +74,8 @@ def on_promise_completed(user_id: str, promise_id: int, *, now: datetime | None 
 def due_chains(user_id: str, now: datetime | None = None) -> list[dict]:
     """到点的回望链（waiting 且 due_at 已到，未超尝试上限/过期）。"""
     now = now or datetime.now()
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT * FROM event_chains WHERE user_id=? AND rule_id=? "
             "AND status='waiting' AND attempt<? AND due_at<=? AND due_at>=?",
             (user_id, RULE_ID, MAX_ATTEMPT,
@@ -87,55 +87,51 @@ def due_chains(user_id: str, now: datetime | None = None) -> list[dict]:
 
 def mark_expressed(chain_id: int, thought_id: int | None = None) -> None:
     """回望已表达 → 链收束（done）。一次回望后整条链结束。"""
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE event_chains SET status='done', result_id=?, updated_at=?, "
             "attempt=attempt+1 WHERE id=?",
             (thought_id, _now(), chain_id),
         )
-        db.conn.commit()
 
 
 def mark_failed_retry(chain_id: int) -> None:
     """表达失败：记一次尝试，未超上限则保留待重试（不复制实例）。"""
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE event_chains SET attempt=attempt+1, updated_at=? "
             "WHERE id=? AND status='waiting'",
             (_now(), chain_id),
         )
-        db.conn.commit()
 
 
 def cancel_chain(user_id: str, source_event_id: int, *, by_user: bool = True) -> bool:
     """用户「算了/不想聊」可取消；取消永久（该来源不再建链）。"""
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE event_chains SET status='cancelled', updated_at=? "
             "WHERE user_id=? AND source_event_id=? AND rule_id=? AND status IN ('waiting','due')",
             (_now(), user_id, int(source_event_id), RULE_ID),
         )
-        db.conn.commit()
     return cur.rowcount > 0
 
 
 def expire_stale(now: datetime | None = None) -> int:
     """过期与上限用尽的链收尾（tick/批处理调用；幂等）。"""
     now = now or datetime.now()
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE event_chains SET status='expired', updated_at=? "
             "WHERE status='waiting' AND (attempt>=? OR due_at<?)",
             (_now(), MAX_ATTEMPT,
              (now - timedelta(days=EXPIRY_DAYS)).isoformat(timespec="seconds")),
         )
-        db.conn.commit()
     return int(cur.rowcount or 0)
 
 
 def chain_for_source(user_id: str, source_event_id: int) -> dict | None:
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT * FROM event_chains WHERE user_id=? AND source_event_id=? AND rule_id=?",
             (user_id, int(source_event_id), RULE_ID),
         ).fetchone()

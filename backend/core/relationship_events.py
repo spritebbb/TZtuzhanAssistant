@@ -13,6 +13,7 @@ import json
 import re
 from datetime import date, datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .log import logger
 from .userdb import db
 
@@ -108,16 +109,21 @@ def record(
     refresh_on_conflict 用于按年重复的日子：同一条 active 事件刷新发生时间与有效期。
     hooks：下游登记（气质证据/初历/锚点重评）开关。None（默认）= 跟随 commit——
     commit=True 的自带事务路径落库即登记；commit=False 的试探路径不登记。
-    随外层事务提交的生产者应传 commit=False, hooks=True，并在自己的
-    db.conn.commit() 之后调用 register_event_hooks（见函数文档）。
+    commit=True 走网关事务，由 with 块退出时提交；commit=False 只持网关锁、
+    不提交，写入并入调用方的外层事务、由调用方提交。随外层事务提交的生产者
+    应传 commit=False, hooks=True，并在自己的外层事务提交之后调用
+    register_event_hooks（见函数文档）。
     """
     if event_type not in EVENT_TYPES:
         raise RelationshipEventError(f"未注册的关系事件类型：{event_type}")
     now = _now()
     occurred = occurred_at or now
     payload_json = json.dumps(payload or {}, ensure_ascii=False)
-    with db._lock:
-        cur = db.conn.execute(
+    # commit=True：自己提交，走网关事务（退出即 commit）；
+    # commit=False：并入调用方外层事务、由调用方提交，只持网关锁不自己提交。
+    ctx = gateway.transaction() if commit else gateway.read()
+    with ctx as conn:
+        cur = conn.execute(
             "INSERT OR IGNORE INTO relationship_events "
             "(user_id, event_type, source_type, source_id, subject, object, payload_json, "
             "confidence, privacy, occurred_at, expires_at, created_at) "
@@ -128,7 +134,7 @@ def record(
         if cur.rowcount:
             event_id = int(cur.lastrowid)
         elif refresh_on_conflict:
-            row = db.conn.execute(
+            row = conn.execute(
                 "SELECT id FROM relationship_events WHERE user_id = ? AND event_type = ? "
                 "AND source_type = ? AND source_id = ? AND status = 'active'",
                 (user_id, event_type, source_type, int(source_id)),
@@ -136,7 +142,7 @@ def record(
             if row is None:
                 return None
             event_id = int(row["id"])
-            db.conn.execute(
+            conn.execute(
                 "UPDATE relationship_events SET occurred_at = ?, payload_json = ?, "
                 "expires_at = ? WHERE id = ?",
                 (occurred, payload_json, expires_at, event_id),
@@ -146,8 +152,6 @@ def record(
         from .aesthetic_preferences import create_relationship_object
 
         create_relationship_object(user_id, event_id, commit=False)
-        if commit:
-            db.conn.commit()
 
     # L03 气质证据 + G01 初历标记 + G01 锚点重评：事件落库成功后统一登记
     # （幂等；commit=False 且未显式 hooks=True 的试探路径不登记）。
@@ -181,8 +185,8 @@ def active_events(
         params.append(cutoff)
     sql += " ORDER BY occurred_at DESC, id DESC LIMIT ?"
     params.append(limit)
-    with db._lock:
-        rows = db.conn.execute(sql, params).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(sql, params).fetchall()
     events = []
     for row in rows:
         try:
@@ -208,38 +212,40 @@ def invalidate_for_source(
     user_id: str, source_type: str, source_id: int, *, commit: bool = True
 ) -> int:
     """来源记录被删除时作废其事件，返回作废条数。"""
-    with db._lock:
+    # commit=True：自己提交，走网关事务（退出即 commit）；
+    # commit=False：并入调用方外层事务、由调用方提交，只持网关锁不自己提交。
+    ctx = gateway.transaction() if commit else gateway.read()
+    with ctx as conn:
         for table, column in (
             ("memory_annotations", "source_event_id"),
             ("first_occurrences", "source_event_id"),
             ("relationship_style_evidence", "event_id"),
         ):
-            db.conn.execute(
+            conn.execute(
                 f"DELETE FROM {table} WHERE user_id = ? AND {column} IN "
                 "(SELECT id FROM relationship_events WHERE user_id = ? "
                 "AND source_type = ? AND source_id = ?)",
                 (user_id, user_id, source_type, int(source_id)),
             )
-        cur = db.conn.execute(
+        cur = conn.execute(
             "UPDATE relationship_events SET status = 'forgotten' "
             "WHERE user_id = ? AND source_type = ? AND source_id = ? AND status = 'active'",
             (user_id, source_type, int(source_id)),
         )
-        if commit:
-            db.conn.commit()
     return cur.rowcount
 
 
 def mark_corrected(user_id: str, event_id: int, *, commit: bool = True) -> bool:
     """纠正：事件确实发生过，但记录内容或状态需要修正。"""
-    with db._lock:
-        cur = db.conn.execute(
+    # commit=True：自己提交，走网关事务（退出即 commit）；
+    # commit=False：并入调用方外层事务、由调用方提交，只持网关锁不自己提交。
+    ctx = gateway.transaction() if commit else gateway.read()
+    with ctx as conn:
+        cur = conn.execute(
             "UPDATE relationship_events SET status = 'corrected' "
             "WHERE user_id = ? AND id = ? AND status = 'active'",
             (user_id, int(event_id)),
         )
-        if commit:
-            db.conn.commit()
     return bool(cur.rowcount)
 
 

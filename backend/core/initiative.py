@@ -21,6 +21,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import TypedDict
 
+from ..storage.db_gateway import gateway
 from . import initiative_delivery as _delivery
 # ⚠️ config / db 迁后门面已无生成层直接使用，但实现经 ini.config / ini.db 读取它们——
 # 这是兼容接口（保住 patch.object(initiative, "config"/"db") 与整体替换绑定的语义），
@@ -89,8 +90,8 @@ def _last_chat_ts(user_id: str) -> float | None:
 def _first_user_chat_ts(user_id: str) -> float | None:
     """返回用户首次发言时间；无用户消息或旧数据时间损坏时返回 None。"""
     try:
-        with db._lock:
-            row = db.conn.execute(
+        with gateway.read() as conn:
+            row = conn.execute(
                 "SELECT ts FROM messages WHERE user_id = ? AND role = 'user' "
                 "ORDER BY id ASC LIMIT 1",
                 (user_id,),
@@ -124,8 +125,8 @@ def _eligible_users() -> list[dict]:
 
     active_uid = active_user_id()
     try:
-        with db._lock:
-            rows = db.conn.execute(
+        with gateway.read() as conn:
+            rows = conn.execute(
                 "SELECT user_id FROM users WHERE user_id=?", (active_uid,)
             ).fetchall()
     except Exception:
@@ -195,6 +196,15 @@ poll_for = _runtime.poll_for
 
 
 # ---- 投递通道（可注入）----
+# Slice 1.5b-1（core 内零导入环）：6 个子模块过去都靠函数内 `from . import initiative`
+# 回头读本门面的当前属性（保住 patch.object(initiative, "xxx") 语义），那就是
+# 「门面 ↔ 实现」的 6 条 2-环。现在子模块改经 ``deferred.module("initiative")``
+# 按名取门面（见各模块的 ``_facade()``），静态图里没有回边、运行时语义不变。
+# ⚠️ 与之配套的一条硬约束：**共享的可变状态必须留在本门面**，不能搬进子模块——
+# `_deliver_hook`（tests/test_initiative_delivery_contract.py 直接 patch）、
+# `_SUBSCRIBERS`（SSE 订阅表，搬走会分裂成两张）、`_PROACTIVE_VARIANT_KEY`
+# （测试直接 .clear()）、`_prepare_attempted_today`、`_last_global_run`、
+# `_soft_focus_active` 都是「谁改谁生效」的单一真相，搬走就等于让补丁静默失效。
 _deliver_hook = None  # async (user_id, message) -> bool
 
 

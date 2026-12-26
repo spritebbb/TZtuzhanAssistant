@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
 from . import relationship_events
-from .userdb import db
 
 _MAX_TITLE = 60
 _MAX_BODY = 4000
@@ -56,11 +56,12 @@ def _clean(value: str, maximum: int, label: str, *, required: bool = False) -> s
 
 
 def _goal_locked(user_id: str, goal_id: int) -> dict | None:
-    row = db.conn.execute(
-        "SELECT id, title, status FROM activities "
-        "WHERE id = ? AND user_id = ? AND kind = 'goal'",
-        (int(goal_id), user_id),
-    ).fetchone()
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT id, title, status FROM activities "
+            "WHERE id = ? AND user_id = ? AND kind = 'goal'",
+            (int(goal_id), user_id),
+        ).fetchone()
     return dict(row) if row else None
 
 
@@ -72,12 +73,13 @@ def _condition_met_locked(user_id: str, row) -> tuple[bool, int | None]:
         goal = _goal_locked(user_id, int(row["goal_id"]))
         return goal is not None and goal["status"] == "completed", None
     if row["unlock_type"] == "event":
-        hit = db.conn.execute(
-            "SELECT id FROM relationship_events WHERE user_id = ? AND event_type = ? "
-            "AND status = 'active' AND occurred_at > ? "
-            "ORDER BY occurred_at ASC, id ASC LIMIT 1",
-            (user_id, row["event_type"], row["created_at"]),
-        ).fetchone()
+        with gateway.read() as conn:
+            hit = conn.execute(
+                "SELECT id FROM relationship_events WHERE user_id = ? AND event_type = ? "
+                "AND status = 'active' AND occurred_at > ? "
+                "ORDER BY occurred_at ASC, id ASC LIMIT 1",
+                (user_id, row["event_type"], row["created_at"]),
+            ).fetchone()
         return hit is not None, (int(hit["id"]) if hit else None)
     return False, None
 
@@ -90,11 +92,12 @@ def _settle_locked(user_id: str, row) -> bool:
     if not met:
         return False
     now = _now()
-    db.conn.execute(
-        "UPDATE future_letters SET unlocked_at = ?, unlocked_by_event_id = ?, updated_at = ? "
-        "WHERE id = ? AND user_id = ? AND unlocked_at IS NULL",
-        (now, event_id, now, int(row["id"]), user_id),
-    )
+    with gateway.transaction() as conn:
+        conn.execute(
+            "UPDATE future_letters SET unlocked_at = ?, unlocked_by_event_id = ?, updated_at = ? "
+            "WHERE id = ? AND user_id = ? AND unlocked_at IS NULL",
+            (now, event_id, now, int(row["id"]), user_id),
+        )
     return True
 
 
@@ -125,10 +128,12 @@ def _view_locked(row, *, include_body: bool) -> dict:
 
 
 def _letter_row_locked(user_id: str, letter_id: int):
-    return db.conn.execute(
-        "SELECT * FROM future_letters WHERE id = ? AND user_id = ?",
-        (int(letter_id), user_id),
-    ).fetchone()
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT * FROM future_letters WHERE id = ? AND user_id = ?",
+            (int(letter_id), user_id),
+        ).fetchone()
+    return row
 
 
 def _row_user(row) -> str:
@@ -148,7 +153,7 @@ def create_letter(
     """用户亲手写一封信。正文不做任何改写，原样保存。"""
     body = _clean(body, _MAX_BODY, "正文", required=True)
     title = _clean(title, _MAX_TITLE, "标题")
-    with db._lock:
+    with gateway.transaction() as conn:
         if unlock_type not in _UNLOCK_TYPES:
             raise FutureLetterError("解锁条件类型只能是 date / goal / event")
         if unlock_type == "date":
@@ -182,7 +187,7 @@ def create_letter(
             goal_id = None
             unlock_at = None
         now = _now()
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO future_letters "
             "(user_id, title, body, unlock_type, unlock_at, goal_id, event_type, "
             "status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'sealed', ?, ?)",
@@ -190,33 +195,29 @@ def create_letter(
         )
         letter_id = int(cur.lastrowid)
         row = _letter_row_locked(user_id, letter_id)
-        db.conn.commit()
         return _view_locked(row, include_body=False)
 
 
 def list_letters(user_id: str) -> list[dict]:
     """列出全部信件（含锁定态元数据）。锁定信绝不返回正文。"""
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.transaction() as conn:
+        rows = conn.execute(
             "SELECT * FROM future_letters WHERE user_id = ? "
             "ORDER BY created_at DESC, id DESC",
             (user_id,),
         ).fetchall()
         views = []
-        settled = False
         for row in rows:
             if row["status"] == "sealed":
-                settled = _settle_locked(user_id, row) or settled
+                _settle_locked(user_id, row)
             row = _letter_row_locked(user_id, int(row["id"])) or row
             views.append(_view_locked(row, include_body=False))
-        if settled:
-            db.conn.commit()
     return views
 
 
 def open_letter(user_id: str, letter_id: int) -> dict:
     """显式拆信：条件达成才能拆；幂等；拆开后正文可见并落 artifact 与事件。"""
-    with db._lock:
+    with gateway.transaction() as conn:
         row = _letter_row_locked(user_id, letter_id)
         if row is None:
             raise FutureLetterError("这封信不存在")
@@ -226,34 +227,32 @@ def open_letter(user_id: str, letter_id: int) -> dict:
             if fresh is None or not fresh["unlocked_at"]:
                 raise FutureLetterError("解锁条件还没满足，这封信还打不开")
             now = _now()
-            db.conn.execute(
+            conn.execute(
                 "UPDATE future_letters SET status = 'opened', opened_at = ?, updated_at = ? "
                 "WHERE id = ? AND user_id = ? AND status = 'sealed'",
                 (now, now, int(letter_id), user_id),
             )
             title = fresh["title"] or "一封写给未来的信"
-            db.conn.execute(
+            conn.execute(
                 "INSERT OR IGNORE INTO artifacts "
                 "(user_id, artifact_type, source_type, source_id, title, content, version, "
                 "created_at, updated_at) VALUES (?, 'future_letter', 'future_letter', ?, ?, ?, 1, ?, ?)",
                 (user_id, int(letter_id), title, fresh["body"], now, now),
             )
-            db.conn.commit()
         row = _letter_row_locked(user_id, letter_id)
         return _view_locked(row, include_body=True)
 
 
 def delete_letter(user_id: str, letter_id: int) -> bool:
     """真删除：信与拆信 artifact 一并清除，关联关系事件作废。"""
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "DELETE FROM future_letters WHERE id = ? AND user_id = ?",
             (int(letter_id), user_id),
         )
         if not cur.rowcount:
-            db.conn.commit()
             return False
-        db.conn.execute(
+        conn.execute(
             "DELETE FROM artifacts WHERE user_id = ? AND artifact_type = 'future_letter' "
             "AND source_type = 'future_letter' AND source_id = ?",
             (user_id, int(letter_id)),
@@ -261,14 +260,13 @@ def delete_letter(user_id: str, letter_id: int) -> bool:
         relationship_events.invalidate_for_source(
             user_id, "future_letter", int(letter_id), commit=False
         )
-        db.conn.commit()
         return True
 
 
 def letter_options(user_id: str) -> dict:
     """写信表单的候选：还在进行的共同目标 + 事件解锁白名单（带中文说明）。"""
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT id, title, status FROM activities WHERE user_id = ? AND kind = 'goal' "
             "AND status IN ('active', 'paused') ORDER BY updated_at DESC, id DESC LIMIT 50",
             (user_id,),

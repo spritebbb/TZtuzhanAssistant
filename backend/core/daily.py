@@ -17,11 +17,11 @@
 """
 from datetime import date
 
-from .daily_batch import run_daily_batch as _run_daily_batch_impl
 from .daily_extract import extract_promises as _extract_promises_impl
 from .daily_extract import extract_style_map as _extract_style_map_impl
 from .daily_extract import extract_terms as _extract_terms_impl
 from .daily_facts import extract_facts as _extract_facts_impl
+from .deferred import module as _deferred
 from .diary import maybe_write_research_report as _maybe_write_research_report_impl
 from .diary import write_daily_diary as _write_daily_diary_impl
 from .llm import chat
@@ -35,8 +35,15 @@ def _parse_json(resp: str) -> dict:
 
 
 async def run_daily_batch(user_id: str, day: date) -> None:
-    """昨日好感度判定 + 事实提炼。实现见 daily_batch。"""
-    return await _run_daily_batch_impl(
+    """昨日好感度判定 + 事实提炼。实现见 daily_batch。
+
+    Slice 1.5b-1：``daily_batch`` 反向依赖本门面（它经 ``daily.extract_facts``
+    一类转发函数取实现，以此保住 ``patch.object(daily, "extract_facts")`` 的语义），
+    所以这里不能用静态 import 取它——运行时按名取模块，patch 语义不变，静态依赖图
+    里也就没有 daily → daily_batch 这条边。
+    """
+    impl = _deferred("daily_batch").run_daily_batch
+    return await impl(
         user_id, day, chat_fn=chat, parse_fn=_parse_json
     )
 

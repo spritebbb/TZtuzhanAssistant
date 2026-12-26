@@ -29,11 +29,12 @@ def _index_vector(user_id: str, fact_id: int, content: str) -> None:
 
 
 def _fact_content(user_id: str, fact_id: int) -> str:
-    from .userdb import db
+    from ..storage.db_gateway import gateway
 
-    row = db.conn.execute(
-        "SELECT content FROM facts WHERE user_id = ? AND id = ?", (user_id, fact_id)
-    ).fetchone()
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT content FROM facts WHERE user_id = ? AND id = ?", (user_id, fact_id)
+        ).fetchone()
     return str(row["content"]) if row else ""
 
 

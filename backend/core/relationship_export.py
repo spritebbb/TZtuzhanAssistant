@@ -23,6 +23,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
 from .kv_registry import match_spec
 from .userdb import db
 
@@ -172,8 +173,8 @@ def _row_to_dict(row) -> dict:
 
 
 def _table_names() -> set[str]:
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'"
         ).fetchall()
     return {row["name"] for row in rows}
@@ -195,13 +196,13 @@ def export_bundle(user_id: str, categories: list[str] | None = None) -> dict:
 
     data: dict[str, list[dict]] = {}
     counts: dict[str, dict[str, int]] = {}
-    with db._lock:
+    with gateway.read() as conn:
         for category in selected:
             tables: dict[str, int] = {}
             for table in CATEGORIES[category]:
                 if table not in known:
                     continue
-                rows = db.conn.execute(
+                rows = conn.execute(
                     f"SELECT * FROM {table} WHERE user_id = ?", (user_id,)
                 ).fetchall()
                 data[table] = [_row_to_dict(row) for row in rows]
@@ -209,8 +210,8 @@ def export_bundle(user_id: str, categories: list[str] | None = None) -> dict:
             counts[category] = tables
 
     # kv_store：按登记表枚举，只带走标记 export=True 的持久关系状态。
-    with db._lock:
-        kv_rows = db.conn.execute(
+    with gateway.read() as conn:
+        kv_rows = conn.execute(
             "SELECT key, value FROM kv_store WHERE user_id = ?", (user_id,)
         ).fetchall()
     kv_export: dict[str, str] = {}
@@ -307,11 +308,12 @@ def _remap_snapshot_manifests(
         for item in manifest.get("items") or []:
             ref_table = _SNAPSHOT_MANIFEST_TABLE_BY_TYPE[str(item["type"])]
             item["id"] = id_maps[ref_table][int(item["id"])]
-        db.conn.execute(
-            "UPDATE relationship_snapshots SET source_manifest_json = ? "
-            "WHERE id = ? AND user_id = ?",
-            (json.dumps(manifest, ensure_ascii=False), new_snapshot_id, target_user_id),
-        )
+        with gateway.transaction() as conn:
+            conn.execute(
+                "UPDATE relationship_snapshots SET source_manifest_json = ? "
+                "WHERE id = ? AND user_id = ?",
+                (json.dumps(manifest, ensure_ascii=False), new_snapshot_id, target_user_id),
+            )
 
 
 def _column_label(table: str, ref_fn: Callable) -> str:
@@ -353,12 +355,12 @@ def preview_restore(bundle: dict, target_user_id: str) -> dict:
     errors.extend(_validate_references(data))
 
     occupied: dict[str, int] = {}
-    with db._lock:
+    with gateway.read() as conn:
         for table in data:
             if table not in known:
                 errors.append(f"当前应用没有 {table} 表（应用版本过旧？）")
                 continue
-            n = int(db.conn.execute(
+            n = int(conn.execute(
                 f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (target_user_id,)
             ).fetchone()[0])
             if n:
@@ -440,7 +442,7 @@ def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) 
     self_fixups: list[tuple[str, str, str, int, int]] = []  # (table, column, ref_table, referencing_old_id, old_ref_value)
     restored: dict[str, int] = {}
 
-    with db._lock:
+    with gateway.transaction() as conn:
         try:
             for table in _topo_order(list(data), data):
                 rows = data[table]
@@ -523,7 +525,7 @@ def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) 
                             values[column] = mapped
                     columns = list(values.keys())
                     placeholders = ",".join("?" for _ in columns)
-                    cur = db.conn.execute(
+                    cur = conn.execute(
                         f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders})",
                         [values[column] for column in columns],
                     )
@@ -543,14 +545,14 @@ def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) 
                 ref_new_id = id_maps.get(ref_table, {}).get(old_value)
                 if row_new_id is None or ref_new_id is None:
                     continue  # 预览已校验引用完整；防御性跳过
-                db.conn.execute(
+                conn.execute(
                     f"UPDATE {table} SET {column} = ? WHERE id = ? AND user_id = ?",
                     (ref_new_id, row_new_id, target_user_id),
                 )
             _remap_snapshot_manifests(data, id_maps, target_user_id)
             if "resource_grants" in data:
                 # L16：导入默认全部收紧为私有——授权撤销待用户重新分享。
-                db.conn.execute(
+                conn.execute(
                     "UPDATE resource_grants SET revoked_at=? WHERE user_id=? "
                     "AND revoked_at IS NULL",
                     (datetime.now().isoformat(timespec="seconds"), target_user_id),
@@ -561,20 +563,16 @@ def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) 
                     # 恢复侧同样只接受登记键——恶意备份不得借 kv 通道写任意
                     # 键（state:rest / proactive:done:* 等运行态状态机）。
                     continue
-                db.conn.execute(
+                conn.execute(
                     "INSERT INTO kv_store (user_id, key, value) VALUES (?, ?, ?) "
                     "ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
                     (target_user_id, key, value),
                 )
             if "users" not in data:
                 # 备份未包含 identity 类别时，补一行默认用户，避免关联查询悬空。
-                db.conn.execute(
+                conn.execute(
                     "INSERT OR IGNORE INTO users (user_id) VALUES (?)", (target_user_id,)
                 )
-            db.conn.commit()
-        except Exception:
-            db.conn.rollback()
-            raise
         finally:
             _rows_of = {}
 
@@ -608,8 +606,8 @@ def bundle_from_json(raw: str | bytes) -> dict:
 
 # 供测试断言登记表覆盖：跑真实流程后，kv 中不应出现未登记的键。
 def unregistered_kv_keys(user_id: str) -> list[str]:
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT key FROM kv_store WHERE user_id = ?", (user_id,)
         ).fetchall()
     return [str(row["key"]) for row in rows if match_spec(str(row["key"])) is None]

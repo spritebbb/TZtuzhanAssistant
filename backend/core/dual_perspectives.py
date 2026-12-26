@@ -18,6 +18,7 @@ from __future__ import annotations
 import html
 import re
 
+from ..storage.db_gateway import gateway
 from .llm import chat
 from .log import logger
 from .userdb import db
@@ -52,36 +53,38 @@ def _clean(value: str, maximum: int, label: str, *, required: bool = False) -> s
 
 
 def _anchor_row_locked(user_id: str, source_type: str, source_id: int):
-    if source_type == "event":
-        return db.conn.execute(
-            "SELECT id, event_type, object, occurred_at FROM relationship_events "
-            "WHERE id = ? AND user_id = ? AND status = 'active' AND privacy = 'normal'",
-            (source_id, user_id),
-        ).fetchone()
-    if source_type == "activity":
-        return db.conn.execute(
-            "SELECT id, title, status, created_at FROM activities "
-            "WHERE id = ? AND user_id = ?",
-            (source_id, user_id),
-        ).fetchone()
-    if source_type == "artifact":
-        # M8.6：虚构片段（source_type='fiction'）不是真实经历，不得作为锚点。
-        return db.conn.execute(
-            "SELECT id, title, substr(content, 1, 400) AS excerpt, created_at FROM artifacts "
-            "WHERE id = ? AND user_id = ? AND status = 'active' AND source_type != 'fiction'",
-            (source_id, user_id),
-        ).fetchone()
-    return None
+    with gateway.read() as conn:
+        if source_type == "event":
+            return conn.execute(
+                "SELECT id, event_type, object, occurred_at FROM relationship_events "
+                "WHERE id = ? AND user_id = ? AND status = 'active' AND privacy = 'normal'",
+                (source_id, user_id),
+            ).fetchone()
+        if source_type == "activity":
+            return conn.execute(
+                "SELECT id, title, status, created_at FROM activities "
+                "WHERE id = ? AND user_id = ?",
+                (source_id, user_id),
+            ).fetchone()
+        if source_type == "artifact":
+            # M8.6：虚构片段（source_type='fiction'）不是真实经历，不得作为锚点。
+            return conn.execute(
+                "SELECT id, title, substr(content, 1, 400) AS excerpt, created_at FROM artifacts "
+                "WHERE id = ? AND user_id = ? AND status = 'active' AND source_type != 'fiction'",
+                (source_id, user_id),
+            ).fetchone()
+        return None
 
 
 def _diary_row_locked(user_id: str, source_id: int):
     # diary 锚点用日期字符串作 id：source_id 存日期的序号不可靠，直接约定
     # source_id = 0、title 带日期？——不行，保持整型主键一致性：diary 锚点的
     # source_id 存 diary.id，前端从日记列表拿到 id。
-    return db.conn.execute(
-        "SELECT id, date, content FROM diary WHERE id = ? AND user_id = ?",
-        (source_id, user_id),
-    ).fetchone()
+    with gateway.read() as conn:
+        return conn.execute(
+            "SELECT id, date, content FROM diary WHERE id = ? AND user_id = ?",
+            (source_id, user_id),
+        ).fetchone()
 
 
 def resolve_anchor(user_id: str, source_type: str, source_id: int) -> tuple[str, str, str]:
@@ -143,18 +146,19 @@ def _row_view_locked(row) -> dict:
 
 
 def _get_locked(user_id: str, perspective_id: int):
-    row = db.conn.execute(
-        "SELECT * FROM dual_perspectives WHERE id = ? AND user_id = ?",
-        (int(perspective_id), user_id),
-    ).fetchone()
-    if row is None:
-        raise DualPerspectiveError("这一页不存在")
-    return row
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT * FROM dual_perspectives WHERE id = ? AND user_id = ?",
+            (int(perspective_id), user_id),
+        ).fetchone()
+        if row is None:
+            raise DualPerspectiveError("这一页不存在")
+        return row
 
 
 def list_perspectives(user_id: str) -> list[dict]:
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT * FROM dual_perspectives WHERE user_id = ? ORDER BY updated_at DESC, id DESC",
             (user_id,),
         ).fetchall()
@@ -163,25 +167,25 @@ def list_perspectives(user_id: str) -> list[dict]:
 
 def anchor_candidates(user_id: str) -> dict:
     """写信表单式的锚点候选：事件 / 日记 / 目标 / 共同产物，供前端下拉。"""
-    with db._lock:
-        event_rows = db.conn.execute(
+    with gateway.read() as conn:
+        event_rows = conn.execute(
             "SELECT id, event_type, object, occurred_at FROM relationship_events "
             "WHERE user_id = ? AND status = 'active' AND privacy = 'normal' "
             "ORDER BY occurred_at DESC, id DESC LIMIT 30",
             (user_id,),
         ).fetchall()
-        diary_rows = db.conn.execute(
+        diary_rows = conn.execute(
             "SELECT id, date, substr(content, 1, 60) AS excerpt FROM diary "
             "WHERE user_id = ? ORDER BY date DESC, id DESC LIMIT 30",
             (user_id,),
         ).fetchall()
-        goal_rows = db.conn.execute(
+        goal_rows = conn.execute(
             "SELECT id, title, status, created_at FROM activities "
             "WHERE user_id = ? AND kind = 'goal' "
             "ORDER BY updated_at DESC, id DESC LIMIT 50",
             (user_id,),
         ).fetchall()
-        artifact_rows = db.conn.execute(
+        artifact_rows = conn.execute(
             "SELECT id, title, created_at FROM artifacts "
             "WHERE user_id = ? AND status = 'active' AND source_type != 'fiction' "
             "ORDER BY updated_at DESC, id DESC LIMIT 50",
@@ -233,7 +237,7 @@ def create_perspective(
     if tuzhan_view_origin not in ("llm", "user"):
         raise DualPerspectiveError("视角来源标记不正确")
     source_date = source_label = ""
-    with db._lock:
+    with gateway.transaction() as conn:
         if source_type != "free":
             if source_id is None:
                 raise DualPerspectiveError("请选择要回忆的经历")
@@ -243,7 +247,7 @@ def create_perspective(
         now = _now()
         from .persona_profiles import persona_name_for_user_id
 
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO dual_perspectives "
             "(user_id, title, source_type, source_id, source_date, source_label, "
             "user_view, tuzhan_view, tuzhan_view_origin, created_at, updated_at) "
@@ -253,8 +257,7 @@ def create_perspective(
              _clean(tuzhan_view, _MAX_VIEW, f"{persona_name_for_user_id(user_id)}的解释"),
              tuzhan_view_origin, now, now),
         )
-        db.conn.commit()
-        row = db.conn.execute(
+        row = conn.execute(
             "SELECT * FROM dual_perspectives WHERE id = ? AND user_id = ?",
             (int(cur.lastrowid), user_id),
         ).fetchone()
@@ -268,32 +271,30 @@ def set_view(user_id: str, perspective_id: int, role: str, content: str, *, orig
         raise DualPerspectiveError("角色只能是 user / tuzhan")
     if role == "tuzhan" and origin not in ("llm", "user"):
         raise DualPerspectiveError("视角来源标记不正确")
-    with db._lock:
+    with gateway.transaction() as conn:
         _get_locked(user_id, perspective_id)
         now = _now()
         if role == "user":
-            db.conn.execute(
+            conn.execute(
                 "UPDATE dual_perspectives SET user_view = ?, updated_at = ? WHERE id = ? AND user_id = ?",
                 (content, now, int(perspective_id), user_id),
             )
         else:
-            db.conn.execute(
+            conn.execute(
                 "UPDATE dual_perspectives SET tuzhan_view = ?, tuzhan_view_origin = ?, updated_at = ? "
                 "WHERE id = ? AND user_id = ?",
                 (content, origin, now, int(perspective_id), user_id),
             )
-        db.conn.commit()
         row = _get_locked(user_id, perspective_id)
         return _row_view_locked(row)
 
 
 def delete_perspective(user_id: str, perspective_id: int) -> bool:
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "DELETE FROM dual_perspectives WHERE id = ? AND user_id = ?",
             (int(perspective_id), user_id),
         )
-        db.conn.commit()
     return bool(cur.rowcount)
 
 
@@ -322,7 +323,7 @@ _DRAFT_PROMPT = """你是「菟菚」。下面是一件你们共同经历过的�
 
 async def generate_tuzhan_draft(user_id: str, perspective_id: int) -> dict:
     """基于锚点真实记录生成菟菚视角草稿；只返回草稿文本，绝不写库。"""
-    with db._lock:
+    with gateway.read() as conn:
         row = _get_locked(user_id, perspective_id)
         title = str(row["title"])
         source_type = row["source_type"]

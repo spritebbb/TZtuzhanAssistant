@@ -19,8 +19,17 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .config import config
+from .features import flag
 from .log import logger
+from .persona_profiles import (
+    DEFAULT_PERSONA_ID,
+    persona_name_for_user_id,
+    profile_id_from_user_id,
+)
+from .situation import situation_context
+from .userdb import kv_get, kv_set
 
 _SAMPLE_HOURS_LONG_GAP = (21,)            # 离线 >48h：每天只取晚间一个采样点
 _SAMPLE_HOURS_SHORT_GAP = (10, 15, 21)    # 较短离线：一天三个采样点
@@ -39,15 +48,13 @@ def _aware(dt: datetime) -> datetime:
 
 def _last_activity(user_id: str) -> datetime:
     """离线窗口的起点：最近一条消息 / 上次回放 / 上次批处理，取最新。"""
-    from .userdb import db, kv_get
-
     # 全部归一为 aware 再比较：messages.ts 以 naive 本地时间落库（userdb），
     # last_recap 的 to 是 aware isoformat——此前 naive/aware 混进同一个 max()
     # 只要用户有任何消息就抛 TypeError，离线补算整体失效。
     moments = [_aware(datetime.now()) - timedelta(days=365)]
     try:
-        with db._lock:
-            row = db.conn.execute(
+        with gateway.read() as conn:
+            row = conn.execute(
                 "SELECT MAX(ts) FROM messages WHERE user_id = ?", (user_id,)
             ).fetchone()
         if row and row[0]:
@@ -162,18 +169,12 @@ async def _narrate(
     {"opening": str, "events": [str, ...]}；解析失败或纯文本响应时
     opening 取整段文本、events 返回 None（调用方保持机械行，fail-soft）。
     """
-    from .llm import chat
-
     situation_text = ""
     try:
-        from .situation import situation_context
-
         situation_text = situation_context(user_id)
     except Exception:
         pass
     try:
-        from .persona_profiles import persona_name_for_user_id
-
         persona_name = persona_name_for_user_id(user_id)
     except Exception:
         persona_name = "菟菚"
@@ -198,6 +199,10 @@ async def _narrate(
         "新人物、新物品**，不要提任何系统和数字预算；\n"
         "4. events 数组长度必须与日程记录条数一致，顺序一一对应。"
     )
+    # ⚠️ 保留函数内导入：tests/test_offline_recap.py 有 9 处
+    # patch("backend.core.llm.chat", ...)（含「不得调 LLM」断言），必须运行时按属性取。
+    from .llm import chat
+
     resp = await chat(
         [{"role": "user", "content": prompt}],
         task="batch_other",
@@ -208,12 +213,10 @@ async def _narrate(
     text = (resp or "").strip()
     if not text:
         return _DETERMINISTIC_OPENING, None
-    import json as _json
-
     start, end = text.find("{"), text.rfind("}")
     if start >= 0 and end > start:
         try:
-            data = _json.loads(text[start:end + 1])
+            data = json.loads(text[start:end + 1])
         except ValueError:
             data = None
         if isinstance(data, dict):
@@ -242,18 +245,12 @@ async def maybe_generate(user_id: str) -> dict | None:
     人格成立；其他人格没有各自的行程正典，直接跳过，不替她们编菟菚的一天。
     """
     try:
-        from .features import flag
-
         if not flag("offline_recap_enabled"):
             return None
     except Exception:
         return None
-    from .persona_profiles import DEFAULT_PERSONA_ID, profile_id_from_user_id
-
     if profile_id_from_user_id(user_id) != DEFAULT_PERSONA_ID:
         return None
-    from .userdb import kv_get, kv_set
-
     pending_raw = kv_get(user_id, _PENDING_KEY)
     if pending_raw:
         try:
@@ -277,8 +274,6 @@ async def maybe_generate(user_id: str) -> dict | None:
 
 def pending_view(user_id: str) -> dict:
     """GET 视图：pending 原样；无 pending 返回 {ok, pending: False}。"""
-    from .userdb import kv_get
-
     raw = kv_get(user_id, _PENDING_KEY)
     if raw:
         try:
@@ -292,8 +287,6 @@ def pending_view(user_id: str) -> dict:
 
 def ack(user_id: str, action: str) -> dict:
     """回放结束（delivered）或用户跳过（skip）。幂等：无 pending 也返回 ok。"""
-    from .userdb import kv_get, kv_set
-
     raw = kv_get(user_id, _PENDING_KEY)
     if not raw:
         return {"ok": True, "pending": False}

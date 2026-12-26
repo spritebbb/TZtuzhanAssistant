@@ -43,13 +43,23 @@ EXEMPT = {
     "kv_store",
     # 声纹档案：表只是元数据，本体是音频/模型文件资产——待独立切片随文件一起走
     "voice_profiles", "voice_manifests",
+    # 迁移台账（Phase 1 Slice 1.1）：由 migrations/runner.py 建表，不在基线 SQL 里，
+    # 记录「哪些迁移跑过」，属 schema 元数据而非用户关系数据。
+    "schema_migrations",
 }
 
 TS = "2026-09-29T10:00:00"
 
 
 def _schema_tables() -> set[str]:
-    src = (ROOT / "backend" / "core" / "userdb.py").read_text(encoding="utf-8")
+    """从 v51 基线迁移脚本读全部建表语句。
+
+    Phase 1 Slice 1.1 起建表脚本不再内联在 ``backend/core/userdb.py``，权威来源
+    是 ``backend/storage/migrations/v051_baseline.sql``（表 + 索引 + 触发器）。
+    """
+    src = (ROOT / "backend" / "storage" / "migrations" / "v051_baseline.sql").read_text(
+        encoding="utf-8"
+    )
     return set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", src))
 
 

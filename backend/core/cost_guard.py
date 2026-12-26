@@ -11,12 +11,17 @@
 - extreme：hard 之上，感知/批处理文本路由降级到廉价模型，回复质地更简短；
 - 叙事面永不出现数字、预算、百分比或系统词——只呈现为她的生活安排；
 - 本模块自身零 LLM 调用；月度聚合带 60s 缓存，热路径无额外 SQL。
+
+Phase 1 Slice 1.2：``usage_log`` 聚合走 ``ops_repo``、运行态标记走
+``user_state_repo``（L1），本模块不再直连连接。
 """
 from __future__ import annotations
 
 import time
 from datetime import date, datetime
 
+from ..repositories.ops_repo import ops_repo
+from ..repositories.user_state_repo import user_state_repo
 from .config import config
 from .log import logger
 
@@ -66,15 +71,8 @@ def month_spend(*, now: datetime | None = None, refresh: bool = False) -> float:
         and time.time() - _SPEND_CACHE[2] < _SPEND_TTL_SEC
     ):
         return _SPEND_CACHE[1]
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0) "
-            "FROM usage_log WHERE ts LIKE ?",
-            (month_key + "-%",),
-        ).fetchone()
-    spend = _cost_cny(int(row[0]), int(row[1]))
+    prompt_tokens, completion_tokens = ops_repo.month_token_totals(month_key + "-")
+    spend = _cost_cny(prompt_tokens, completion_tokens)
     _SPEND_CACHE = (month_key, spend, time.time())
     return spend
 
@@ -109,11 +107,11 @@ def check(module: str, *, user_id: str = "") -> bool:
 
 def note_batch_skipped(user_id: str, day: date) -> None:
     """daily 批处理被熔断跳过时的 journal 记录（可观测，不产半成品）。"""
-    from .userdb import kv_set
-
     try:
-        kv_set(user_id, _SKIP_KEY.format(day=day.isoformat()),
-               datetime.now().isoformat(timespec="seconds"))
+        user_state_repo.kv_set(
+            user_id, _SKIP_KEY.format(day=day.isoformat()),
+            datetime.now().isoformat(timespec="seconds"),
+        )
     except Exception:
         pass
 
@@ -143,17 +141,13 @@ def cost_lines(user_id: str) -> tuple[str, str]:
     today = date.today().isoformat()
     already = False
     try:
-        from .userdb import kv_get
-
-        already = kv_get(user_id, _HINT_KEY) == today
+        already = user_state_repo.kv_get(user_id, _HINT_KEY) == today
     except Exception:
         already = False
     if not already:
         hint = _SOFT_HINT if current == "soft" else _HARD_HINT
         try:
-            from .userdb import kv_set
-
-            kv_set(user_id, _HINT_KEY, today)
+            user_state_repo.kv_set(user_id, _HINT_KEY, today)
         except Exception:
             pass
     if current == "extreme":

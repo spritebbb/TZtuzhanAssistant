@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .log import logger
 from .relationship_events import active_events
 from .userdb import db
@@ -52,8 +53,8 @@ _BUSY_MIN_MESSAGES = 3
 
 
 def _user_message_count_since(user_id: str, since: str) -> int:
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT COUNT(*) FROM messages WHERE user_id = ? AND role = 'user' AND ts >= ?",
             (user_id, since),
         ).fetchone()
@@ -116,8 +117,8 @@ def current_season(user_id: str, state=None, today: date | None = None) -> dict:
                 "reason": f"{_CREATE_WINDOW_DAYS} 天内一起读完了《{filename}》",
                 "line": _SEASON_LINES["create"],
             }
-        with db._lock:
-            reading = db.conn.execute(
+        with gateway.read() as conn:
+            reading = conn.execute(
                 "SELECT id FROM activities WHERE user_id = ? AND kind = 'reading' "
                 "AND status = 'active' LIMIT 1",
                 (user_id,),

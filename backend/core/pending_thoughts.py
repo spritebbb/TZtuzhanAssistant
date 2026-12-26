@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .log import logger
 from .userdb import db
 
@@ -52,20 +53,23 @@ def _add(
     priority: int = 5,
     commit: bool = True,
 ) -> int | None:
-    """幂等写入：同一来源一生只挂一次心事。返回新挂上的 id，已存在返回 None。"""
+    """幂等写入：同一来源一生只挂一次心事。返回新挂上的 id，已存在返回 None。
+
+    commit 参数保留给既有调用方：事务边界统一由网关按嵌套深度决定——调用方
+    外面套着 gateway.transaction() 时本写入并入外层事务，不单独提前落盘。
+    """
     if kind not in _THOUGHT_KINDS:
         raise ValueError(f"未注册的心事类型：{kind}")
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "INSERT OR IGNORE INTO pending_thoughts "
             "(user_id, kind, source_type, source_id, content, earliest_at, expires_at, "
             "priority, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (user_id, kind, source_type, int(source_id), content,
              earliest_at or _now(), _expire_at(), int(priority), _now()),
         )
-        if commit:
-            db.conn.commit()
-    return int(cur.lastrowid) if cur.rowcount else None
+        new_id = int(cur.lastrowid) if cur.rowcount else None
+    return new_id
 
 
 def sync_pending_thoughts(user_id: str) -> int:
@@ -86,28 +90,28 @@ def sync_pending_thoughts(user_id: str) -> int:
         fading = expiring_soon_candidates(user_id, within_days=_FADING_WINDOW_DAYS)[:2]
     except Exception:
         fading = []  # 候选查询失败不影响其余心事同步
-    with db._lock:
-        paused = db.conn.execute(
+    with gateway.read() as conn:
+        paused = conn.execute(
             "SELECT a.id, a.updated_at, d.filename FROM activities a "
             "JOIN kb_documents d ON d.id = a.document_id AND d.user_id = a.user_id "
             "WHERE a.user_id = ? AND a.kind = 'reading' AND a.status = 'paused' "
             "AND a.updated_at <= ?",
             (user_id, (datetime.now() - timedelta(days=_PAUSED_READING_DAYS)).isoformat(timespec="seconds")),
         ).fetchall()
-        corrected = db.conn.execute(
+        corrected = conn.execute(
             "SELECT source_id, payload_json, occurred_at FROM relationship_events "
             "WHERE user_id = ? AND event_type = 'memory_corrected' AND status = 'active' "
             "AND occurred_at >= ?",
             (user_id, (datetime.now() - timedelta(hours=24)).isoformat(timespec="seconds")),
         ).fetchall()
-        due_goals = db.conn.execute(
+        due_goals = conn.execute(
             "SELECT a.id, a.title, g.next_step, g.reminder_at FROM activities a "
             "JOIN activity_goals g ON g.activity_id = a.id AND g.user_id = a.user_id "
             "WHERE a.user_id = ? AND a.kind = 'goal' AND a.status IN ('active', 'paused') "
             "AND g.support_mode = 'reminder' AND g.reminder_at IS NOT NULL AND g.reminder_at <= ?",
             (user_id, now),
         ).fetchall()
-        revisitable = db.conn.execute(
+        revisitable = conn.execute(
             f"SELECT id, artifact_type, title, created_at FROM artifacts "
             "WHERE user_id = ? AND status = 'active' "
             f"AND artifact_type IN ({','.join('?' * len(_REVISIT_TYPES))}) "
@@ -116,55 +120,56 @@ def sync_pending_thoughts(user_id: str) -> int:
              (datetime.now() - timedelta(days=_REVISIT_AFTER_DAYS)).isoformat(timespec="seconds"),
              (datetime.now() - timedelta(days=_REVISIT_MAX_AGE_DAYS)).isoformat(timespec="seconds")),
         ).fetchall()
-    for row in paused:
-        earliest = (
-            datetime.fromisoformat(row["updated_at"]) + timedelta(days=_PAUSED_READING_DAYS)
-        ).isoformat(timespec="seconds")
-        if _add(
-            user_id, "resume_reading", "activity", int(row["id"]),
-            f"你们有一本读到一半搁下的《{row['filename']}》，她有点想知道后来读到哪儿了",
-            earliest_at=earliest, priority=4, commit=False,
-        ):
-            added += 1
-    for row in corrected:
-        earliest = (
-            datetime.fromisoformat(row["occurred_at"]) + timedelta(hours=_CONFIRM_MEMORY_HOURS)
-        ).isoformat(timespec="seconds")
-        if _add(
-            user_id, "confirm_memory", "fact", int(row["source_id"]),
-            "她刚改过一条记你的事，想找个自然的时机确认这次记对了没",
-            earliest_at=earliest, priority=3, commit=False,
-        ):
-            added += 1
-    for row in due_goals:
-        if _add(
-            user_id, "goal_checkin", "activity", int(row["id"]),
-            f"对方请你在合适时轻轻问一次共同目标「{row['title']}」；下一小步是「{row['next_step']}」",
-            earliest_at=row["reminder_at"], priority=5, commit=False,
-        ):
-            added += 1
-    for item in fading:
-        if _add(
-            user_id, "memory_fading", "fact", int(item["fact_id"]),
-            f"有一条关于你的事快到保留期限了（{item['retention']}），"
-            "她想趁还记得的时候再聊一次",
-            earliest_at=now, priority=6, commit=False,
-        ):
-            added += 1
-    for row in revisitable:
-        # 回访锚首次完成（created_at）：到 3 天即到点，文案像「自己想起来的」，
-        # 不是提醒事项。唯一键兜底一生只回访一次（expressed/dismissed 也不再挂）。
-        line = _REVISIT_LINES.get(str(row["artifact_type"]),
-                                  "前几天你们一起留下的《{title}》，她后来又想起它")
-        if _add(
-            user_id, "artifact_revisit", "artifact", int(row["id"]),
-            line.format(title=row["title"]),
-            earliest_at=now, priority=5, commit=False,
-        ):
-            added += 1
+    # 整段写入在同一事务里：全部挂完之后最外层退出时一次提交（网关按嵌套深度
+    # 提交，_add 不会提前把半截内容落盘）。
+    with gateway.transaction():
+        for row in paused:
+            earliest = (
+                datetime.fromisoformat(row["updated_at"]) + timedelta(days=_PAUSED_READING_DAYS)
+            ).isoformat(timespec="seconds")
+            if _add(
+                user_id, "resume_reading", "activity", int(row["id"]),
+                f"你们有一本读到一半搁下的《{row['filename']}》，她有点想知道后来读到哪儿了",
+                earliest_at=earliest, priority=4, commit=False,
+            ):
+                added += 1
+        for row in corrected:
+            earliest = (
+                datetime.fromisoformat(row["occurred_at"]) + timedelta(hours=_CONFIRM_MEMORY_HOURS)
+            ).isoformat(timespec="seconds")
+            if _add(
+                user_id, "confirm_memory", "fact", int(row["source_id"]),
+                "她刚改过一条记你的事，想找个自然的时机确认这次记对了没",
+                earliest_at=earliest, priority=3, commit=False,
+            ):
+                added += 1
+        for row in due_goals:
+            if _add(
+                user_id, "goal_checkin", "activity", int(row["id"]),
+                f"对方请你在合适时轻轻问一次共同目标「{row['title']}」；下一小步是「{row['next_step']}」",
+                earliest_at=row["reminder_at"], priority=5, commit=False,
+            ):
+                added += 1
+        for item in fading:
+            if _add(
+                user_id, "memory_fading", "fact", int(item["fact_id"]),
+                f"有一条关于你的事快到保留期限了（{item['retention']}），"
+                "她想趁还记得的时候再聊一次",
+                earliest_at=now, priority=6, commit=False,
+            ):
+                added += 1
+        for row in revisitable:
+            # 回访锚首次完成（created_at）：到 3 天即到点，文案像「自己想起来的」，
+            # 不是提醒事项。唯一键兜底一生只回访一次（expressed/dismissed 也不再挂）。
+            line = _REVISIT_LINES.get(str(row["artifact_type"]),
+                                      "前几天你们一起留下的《{title}》，她后来又想起它")
+            if _add(
+                user_id, "artifact_revisit", "artifact", int(row["id"]),
+                line.format(title=row["title"]),
+                earliest_at=now, priority=5, commit=False,
+            ):
+                added += 1
     if added:
-        with db._lock:  # 锁外 commit 会把他人持锁事务的半截内容提前落盘
-            db.conn.commit()
         logger.info("[心事] 挂上 {} 条未完成心事：{}", added, user_id)
     return added
 
@@ -172,8 +177,8 @@ def sync_pending_thoughts(user_id: str) -> int:
 def due_thoughts(user_id: str, limit: int = 3) -> list[dict]:
     """到点、未过期、还有尝试余地的 pending 心事，按优先级排序。"""
     now = _now()
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT * FROM pending_thoughts WHERE user_id = ? AND status = 'pending' "
             "AND earliest_at <= ? AND (expires_at IS NULL OR expires_at > ?) "
             "AND attempts < max_attempts "
@@ -199,36 +204,32 @@ def next_thought_for_stage(user_id: str, stage: str) -> dict | None:
 
 
 def record_attempt(thought_id: int, *, commit: bool = True) -> None:
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE pending_thoughts SET attempts = attempts + 1, last_attempt_at = ? "
             "WHERE id = ?",
             (_now(), int(thought_id)),
         )
-        if commit:
-            db.conn.commit()
 
 
 def mark_expressed(thought_id: int, *, commit: bool = True) -> None:
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE pending_thoughts SET status = 'expressed' WHERE id = ?",
             (int(thought_id),),
         )
-        if commit:
-            db.conn.commit()
 
 
 def dismiss_thought(user_id: str, thought_id: int) -> bool:
     """用户主权：不想让她惦记这件事，直接放下。"""
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE pending_thoughts SET status = 'dismissed' "
             "WHERE user_id = ? AND id = ? AND status = 'pending'",
             (user_id, int(thought_id)),
         )
-        db.conn.commit()
-    return bool(cur.rowcount)
+        dismissed = bool(cur.rowcount)
+    return dismissed
 
 
 # ---- F03 心事语境门控（注入到用户发起的一轮，不占后台主动额度） ----
@@ -252,8 +253,8 @@ def _source_alive(user_id: str, thought: dict) -> bool:
     if source_type == "event_chain":
         # P2-04 回望链按状态判定：waiting/due 才活着。done=回望已表达（语境
         # 路径别再重复）；cancelled=用户明确「算了」；expired=过期收尾。
-        with db._lock:
-            row = db.conn.execute(
+        with gateway.read() as conn:
+            row = conn.execute(
                 "SELECT 1 FROM event_chains WHERE user_id = ? AND id = ? "
                 "AND status IN ('waiting', 'due')",
                 (user_id, int(source_id)),
@@ -262,8 +263,8 @@ def _source_alive(user_id: str, thought: dict) -> bool:
     if source_type == "artifact":
         # 38项#29 产物回访：产物删除或非 active（归档/失效）即作废，
         # 不留「惦记一个已经没了的产物」的幽灵心事。
-        with db._lock:
-            row = db.conn.execute(
+        with gateway.read() as conn:
+            row = conn.execute(
                 "SELECT 1 FROM artifacts WHERE user_id = ? AND id = ? "
                 "AND status = 'active'",
                 (user_id, int(source_id)),
@@ -272,8 +273,8 @@ def _source_alive(user_id: str, thought: dict) -> bool:
     table = {"activity": "activities", "fact": "facts", "open_question": "open_questions"}.get(source_type)
     if table is None:
         return False
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             f"SELECT 1 FROM {table} WHERE user_id = ? AND id = ?",
             (user_id, int(source_id)),
         ).fetchone()
@@ -336,14 +337,14 @@ def record_receipt(user_id: str, thought_id: int, turn_id: int, *,
     """写一条注入回执（唯一 user/thought/turn；重复调用幂等）。"""
     if status not in {"selected", "committed"}:
         raise ValueError(f"未知回执状态：{status}")
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "INSERT OR IGNORE INTO thought_context_receipts "
             "(user_id, thought_id, turn_id, status, created_at) VALUES (?, ?, ?, ?, ?)",
             (user_id, int(thought_id), int(turn_id), status, _now()),
         )
-        db.conn.commit()
-    return bool(cur.rowcount)
+        written = bool(cur.rowcount)
+    return written
 
 
 def commit_receipt(user_id: str, thought_id: int, turn_id: int) -> bool:
@@ -352,19 +353,19 @@ def commit_receipt(user_id: str, thought_id: int, turn_id: int) -> bool:
     首版保守：模型无法可靠声明「用了哪条」，生产路径不调用它；保留接口给
     未来能给出确定性信号的表达层，测试覆盖。
     """
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE thought_context_receipts SET status = 'committed' "
             "WHERE user_id = ? AND thought_id = ? AND turn_id = ? AND status = 'selected'",
             (user_id, int(thought_id), int(turn_id)),
         )
-        db.conn.commit()
-    return bool(cur.rowcount)
+        committed = bool(cur.rowcount)
+    return committed
 
 
 def receipts_for_turn(user_id: str, turn_id: int) -> list[dict]:
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT * FROM thought_context_receipts WHERE user_id = ? AND turn_id = ? "
             "ORDER BY thought_id",
             (user_id, int(turn_id)),
@@ -374,13 +375,13 @@ def receipts_for_turn(user_id: str, turn_id: int) -> list[dict]:
 
 def stats(user_id: str) -> dict:
     """可观测性：心事池的状态分布（M5 退出标准：可观测）。"""
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT status, COUNT(*) AS n FROM pending_thoughts WHERE user_id = ? "
             "GROUP BY status",
             (user_id,),
         ).fetchall()
-        total = db.conn.execute(
+        total = conn.execute(
             "SELECT COUNT(*) FROM pending_thoughts WHERE user_id = ?", (user_id,)
         ).fetchone()[0]
     counts = {row["status"]: int(row["n"]) for row in rows}
@@ -398,14 +399,14 @@ def forget_thoughts_for_source(
     """来源消失 → 心事作废（不留幽灵惦记）。
 
     commit=False：作废语句并入外层更大删除事务（如 delete_document 级联），
-    由调用方统一提交——自带 commit 会把外层事务的半截内容提前落盘，外层
-    后续步骤失败即产出「产物已删、活动文档还在」的半删状态（DF-9）。
+    由调用方统一提交——事务边界交给网关：调用方外面套着
+    gateway.transaction() 时本写入只是嵌套层，不提前把外层事务的半截内容
+    落盘；否则外层后续步骤失败就会产出「产物已删、活动文档还在」的半删
+    状态（DF-9）。
     """
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE pending_thoughts SET status = 'dismissed' "
             "WHERE user_id = ? AND source_type = ? AND source_id = ? AND status = 'pending'",
             (user_id, source_type, int(source_id)),
         )
-        if commit:
-            db.conn.commit()

@@ -5,6 +5,7 @@ import json
 import re
 from datetime import date, datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .userdb import db
 
 NARRATIVE_VERSION = 1
@@ -36,20 +37,19 @@ def _bucket(gap_hours: float) -> str:
 
 def _expire_due(user_id: str, now: datetime) -> None:
     stamp = now.isoformat(timespec="seconds")
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE reunion_arcs SET state='closed',updated_at=? WHERE user_id=? "
             "AND state IN ('pending','offered') AND NOT EXISTS ("
             "SELECT 1 FROM character_life_events e "
             "WHERE e.id=reunion_arcs.source_snapshot_id AND e.user_id=reunion_arcs.user_id)",
             (stamp, user_id),
         )
-        db.conn.execute(
+        conn.execute(
             "UPDATE reunion_arcs SET state='expired', updated_at=? "
             "WHERE user_id=? AND state IN ('pending','offered') AND expires_at<=?",
             (stamp, user_id, stamp),
         )
-        db.conn.commit()
 
 
 def prepare_reunion(
@@ -63,14 +63,14 @@ def prepare_reunion(
     now = now or _now()
     _expire_due(user_id, now)
     cutoff = (now - timedelta(days=RATE_LIMIT_DAYS)).isoformat(timespec="seconds")
-    with db._lock:
-        recent = db.conn.execute(
+    with gateway.transaction() as conn:
+        recent = conn.execute(
             "SELECT 1 FROM reunion_arcs WHERE user_id=? AND created_at>=? LIMIT 1",
             (user_id, cutoff),
         ).fetchone()
         if recent is not None:
             return None
-        source = db.conn.execute(
+        source = conn.execute(
             "SELECT id,payload_json FROM character_life_events WHERE user_id=? "
             "AND namespace='character_fiction' AND occurred_at>=? AND occurred_at<=? "
             "AND computed_at<=? ORDER BY occurred_at DESC,id DESC LIMIT 1",
@@ -91,25 +91,24 @@ def prepare_reunion(
             return None
         stamp = now.isoformat(timespec="seconds")
         expires = (now + timedelta(days=ARC_TTL_DAYS)).isoformat(timespec="seconds")
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT OR IGNORE INTO reunion_arcs "
             "(user_id,absence_bucket,source_snapshot_id,state,narrative_version,"
             "created_at,updated_at,expires_at) VALUES (?,?,?,'pending',?,?,?,?)",
             (user_id, _bucket(gap_hours), int(source["id"]), NARRATIVE_VERSION,
              stamp, stamp, expires),
         )
-        db.conn.commit()
         if not cur.rowcount:
             return None
-        return _as_dict(db.conn.execute(
+        return _as_dict(conn.execute(
             "SELECT * FROM reunion_arcs WHERE id=?", (int(cur.lastrowid),)
         ).fetchone())
 
 
 def prompt_hint(user_id: str, arc_id: int) -> str:
     """从弧引用的结构化生活事件生成受约束提示，不读取用户离线经历。"""
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT r.state,e.payload_json FROM reunion_arcs r "
             "JOIN character_life_events e ON e.id=r.source_snapshot_id AND e.user_id=r.user_id "
             "WHERE r.id=? AND r.user_id=?",
@@ -135,38 +134,41 @@ def mark_offered(user_id: str, arc_id: int, text: str, *, now: datetime | None =
     """问候实际投递后，原子写入真实消息并将 pending 推进到 offered。"""
     now = now or _now()
     stamp = now.isoformat(timespec="seconds")
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.transaction() as conn:
+        row = conn.execute(
             "SELECT state,source_snapshot_id FROM reunion_arcs WHERE id=? AND user_id=?",
             (int(arc_id), user_id),
         ).fetchone()
         if row is None or row["state"] != "pending":
             return None
-        source = db.conn.execute(
+        source = conn.execute(
             "SELECT 1 FROM character_life_events WHERE id=? AND user_id=?",
             (int(row["source_snapshot_id"]), user_id),
         ).fetchone()
         if source is None:
-            db.conn.execute(
+            conn.execute(
                 "UPDATE reunion_arcs SET state='closed',updated_at=? WHERE id=?",
                 (stamp, int(arc_id)),
             )
-            db.conn.commit()
             return None
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO messages(user_id,role,content,ts) VALUES (?,'assistant',?,?)",
             (user_id, str(text)[:1000], stamp),
         )
         message_id = int(cur.lastrowid)
-        changed = db.conn.execute(
+        changed = conn.execute(
             "UPDATE reunion_arcs SET state='offered',offered_message_id=?,updated_at=? "
             "WHERE id=? AND user_id=? AND state='pending'",
             (message_id, stamp, int(arc_id), user_id),
         )
         if changed.rowcount != 1:
-            db.conn.rollback()
+            # 弧在同一事务内被改动（正常路径不可达）：本条问候消息必须整段作废，
+            # 保持原 rollback→return None 语义，不让消息孤零零落库。这里用显式
+            # DELETE 撤销本事务内的 INSERT（网关按深度计数提交，手写 rollback
+            # 会连带打穿调用方的外层事务）。
+            conn.execute("DELETE FROM messages WHERE id=? AND user_id=?",
+                         (message_id, user_id))
             return None
-        db.conn.commit()
         return message_id
 
 
@@ -174,8 +176,8 @@ def observe_user_turn(user_id: str, message_id: int, text: str, *, now: datetime
     """第一条后续用户消息决定 responded 或 closed；永不阻塞正常对话。"""
     now = now or _now()
     _expire_due(user_id, now)
-    with db._lock:
-        arc = db.conn.execute(
+    with gateway.transaction() as conn:
+        arc = conn.execute(
             "SELECT r.* FROM reunion_arcs r JOIN character_life_events e "
             "ON e.id=r.source_snapshot_id AND e.user_id=r.user_id "
             "WHERE r.user_id=? AND r.state='offered' AND r.expires_at>? "
@@ -185,12 +187,11 @@ def observe_user_turn(user_id: str, message_id: int, text: str, *, now: datetime
         if arc is None:
             return None
         state = "closed" if _NEW_TOPIC_RE.search((text or "").strip()) else "responded"
-        db.conn.execute(
+        conn.execute(
             "UPDATE reunion_arcs SET state=?,response_message_id=?,updated_at=? "
             "WHERE id=? AND state='offered'",
             (state, int(message_id), now.isoformat(timespec="seconds"), int(arc["id"])),
         )
-        db.conn.commit()
         return state
 
 
@@ -198,33 +199,31 @@ def close_after_daily(user_id: str, day: date, *, now: datetime | None = None) -
     """日记成功消费当天真实回应后收束弧，不额外触发研究生成。"""
     now = now or _now()
     stamp = now.isoformat(timespec="seconds")
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE reunion_arcs SET state='closed',updated_at=? "
             "WHERE user_id=? AND state='responded' AND response_message_id IN "
             "(SELECT id FROM messages WHERE user_id=? AND date(ts)=?)",
             (stamp, user_id, user_id, day.isoformat()),
         )
-        db.conn.commit()
         return int(cur.rowcount)
 
 
 def close_arc(user_id: str, arc_id: int, *, now: datetime | None = None) -> bool:
     """生成过时、投递失败或来源失效时安静关闭候选。"""
     now = now or _now()
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE reunion_arcs SET state='closed',updated_at=? "
             "WHERE id=? AND user_id=? AND state IN ('pending','offered')",
             (now.isoformat(timespec="seconds"), int(arc_id), user_id),
         )
-        db.conn.commit()
         return cur.rowcount == 1
 
 
 def get_arc(user_id: str, arc_id: int) -> dict | None:
-    with db._lock:
-        return _as_dict(db.conn.execute(
+    with gateway.read() as conn:
+        return _as_dict(conn.execute(
             "SELECT * FROM reunion_arcs WHERE id=? AND user_id=?",
             (int(arc_id), user_id),
         ).fetchone())

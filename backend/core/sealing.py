@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 
+from ..storage.db_gateway import gateway
 from .llm import chat
 from .log import logger
 from .relationship_export import BundleError, export_bundle
@@ -138,8 +139,8 @@ async def seal(
             logger.warning("[封存] {} 的告别信生成失败，使用确定性告别文：{}", user_id, exc)
 
     persona = ""
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT user_id FROM users WHERE user_id = ?", (user_id,)
         ).fetchone()
         persona = str(user_id) if row is not None else ""

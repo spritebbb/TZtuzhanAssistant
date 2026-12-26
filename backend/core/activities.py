@@ -10,6 +10,7 @@ import html
 import re
 from datetime import datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .llm import chat
 from .log import logger
 from .userdb import db
@@ -44,35 +45,38 @@ def pause_all_active_locked(user_id: str, now: str) -> None:
     """暂停该用户所有进行中的活动（同时只活跃一场）。
 
     focus 类型的行带计时：暂停前必须把 ends_at 结算成 remaining_seconds，
-    否则恢复时会按旧 ends_at 少算剩余时间。调用方需持有 db._lock。
+    否则恢复时会按旧 ends_at 少算剩余时间。调用方需持有网关锁
+    （gateway.read()/transaction() 是同一把）。
     """
-    rows = db.conn.execute(
-        "SELECT id, kind, ends_at FROM activities WHERE user_id = ? AND status = 'active'",
-        (user_id,),
-    ).fetchall()
-    for row in rows:
-        if row["kind"] == "focus" and row["ends_at"]:
-            remaining = max(
-                0, int((_parse_ts(row["ends_at"]) - _parse_ts(now)).total_seconds())
-            )
-            db.conn.execute(
-                "UPDATE activities SET status = 'paused', remaining_seconds = ?, "
-                "ends_at = NULL, updated_at = ? WHERE id = ?",
-                (remaining, now, row["id"]),
-            )
-        else:
-            db.conn.execute(
-                "UPDATE activities SET status = 'paused', updated_at = ? WHERE id = ?",
-                (now, row["id"]),
-            )
+    with gateway.transaction() as conn:
+        rows = conn.execute(
+            "SELECT id, kind, ends_at FROM activities WHERE user_id = ? AND status = 'active'",
+            (user_id,),
+        ).fetchall()
+        for row in rows:
+            if row["kind"] == "focus" and row["ends_at"]:
+                remaining = max(
+                    0, int((_parse_ts(row["ends_at"]) - _parse_ts(now)).total_seconds())
+                )
+                conn.execute(
+                    "UPDATE activities SET status = 'paused', remaining_seconds = ?, "
+                    "ends_at = NULL, updated_at = ? WHERE id = ?",
+                    (remaining, now, row["id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE activities SET status = 'paused', updated_at = ? WHERE id = ?",
+                    (now, row["id"]),
+                )
 
 
 def _viewpoints_locked(user_id: str, activity_id: int) -> list[dict]:
-    rows = db.conn.execute(
-        "SELECT role, position, content, ts FROM activity_viewpoints "
-        "WHERE user_id = ? AND activity_id = ? ORDER BY position, id",
-        (user_id, activity_id),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT role, position, content, ts FROM activity_viewpoints "
+            "WHERE user_id = ? AND activity_id = ? ORDER BY position, id",
+            (user_id, activity_id),
+        ).fetchall()
     return [
         {"role": row["role"], "position": int(row["position"]),
          "content": row["content"], "ts": row["ts"]}
@@ -81,63 +85,65 @@ def _viewpoints_locked(user_id: str, activity_id: int) -> list[dict]:
 
 
 def _finished_summary_locked(user_id: str, activity_id: int) -> str:
-    row = db.conn.execute(
-        "SELECT content FROM artifacts "
-        "WHERE user_id = ? AND artifact_type = 'book_summary' "
-        "AND source_type = 'activity' AND source_id = ? AND status = 'active'",
-        (user_id, activity_id),
-    ).fetchone()
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT content FROM artifacts "
+            "WHERE user_id = ? AND artifact_type = 'book_summary' "
+            "AND source_type = 'activity' AND source_id = ? AND status = 'active'",
+            (user_id, activity_id),
+        ).fetchone()
     return str(row["content"]) if row else ""
 
 
 def _detail_locked(user_id: str, activity_id: int) -> dict | None:
-    row = db.conn.execute(
-        "SELECT a.id, a.kind, a.document_id, a.title, a.status, a.position, "
-        "a.created_at, a.updated_at, a.completed_at, d.filename, d.format, d.chunk_count "
-        "FROM activities a JOIN kb_documents d ON d.id = a.document_id AND d.user_id = a.user_id "
-        "WHERE a.user_id = ? AND a.id = ?",
-        (user_id, activity_id),
-    ).fetchone()
-    if row is None:
-        return None
-    total = max(1, int(row["chunk_count"]))
-    position = max(0, min(int(row["position"]), total - 1))
-    chunk = db.conn.execute(
-        "SELECT text FROM kb_chunks WHERE user_id = ? AND doc_id = ? AND seq = ?",
-        (user_id, row["document_id"], position),
-    ).fetchone()
-    note = db.conn.execute(
-        "SELECT content FROM activity_notes "
-        "WHERE user_id = ? AND activity_id = ? AND position = ?",
-        (user_id, activity_id, position),
-    ).fetchone()
-    note_count = int(db.conn.execute(
-        "SELECT COUNT(*) FROM activity_notes WHERE user_id = ? AND activity_id = ?",
-        (user_id, activity_id),
-    ).fetchone()[0])
-    result = dict(row)
-    result.update({
-        "position": position,
-        "total": total,
-        "progress": round((position + 1) / total * 100),
-        "excerpt": str(chunk["text"]) if chunk else "",
-        "note": str(note["content"]) if note else "",
-        "note_count": note_count,
-        "viewpoints": _viewpoints_locked(user_id, activity_id),
-        "summary": _finished_summary_locked(user_id, activity_id),
-    })
-    return result
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT a.id, a.kind, a.document_id, a.title, a.status, a.position, "
+            "a.created_at, a.updated_at, a.completed_at, d.filename, d.format, d.chunk_count "
+            "FROM activities a JOIN kb_documents d ON d.id = a.document_id AND d.user_id = a.user_id "
+            "WHERE a.user_id = ? AND a.id = ?",
+            (user_id, activity_id),
+        ).fetchone()
+        if row is None:
+            return None
+        total = max(1, int(row["chunk_count"]))
+        position = max(0, min(int(row["position"]), total - 1))
+        chunk = conn.execute(
+            "SELECT text FROM kb_chunks WHERE user_id = ? AND doc_id = ? AND seq = ?",
+            (user_id, row["document_id"], position),
+        ).fetchone()
+        note = conn.execute(
+            "SELECT content FROM activity_notes "
+            "WHERE user_id = ? AND activity_id = ? AND position = ?",
+            (user_id, activity_id, position),
+        ).fetchone()
+        note_count = int(conn.execute(
+            "SELECT COUNT(*) FROM activity_notes WHERE user_id = ? AND activity_id = ?",
+            (user_id, activity_id),
+        ).fetchone()[0])
+        result = dict(row)
+        result.update({
+            "position": position,
+            "total": total,
+            "progress": round((position + 1) / total * 100),
+            "excerpt": str(chunk["text"]) if chunk else "",
+            "note": str(note["content"]) if note else "",
+            "note_count": note_count,
+            "viewpoints": _viewpoints_locked(user_id, activity_id),
+            "summary": _finished_summary_locked(user_id, activity_id),
+        })
+        return result
 
 
 def get_activity(user_id: str, activity_id: int) -> dict | None:
-    with db._lock:
+    with gateway.read():
         return _detail_locked(user_id, activity_id)
 
 
 def list_reading_activities(user_id: str, limit: int = 20) -> list[dict]:
     limit = max(1, min(50, int(limit)))
-    with db._lock:
-        ids = [row["id"] for row in db.conn.execute(
+    with gateway.read() as conn:
+        ids = [row["id"] for row in conn.execute(
             "SELECT id FROM activities WHERE user_id = ? AND kind = 'reading' "
             "ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, "
             "updated_at DESC, id DESC LIMIT ?",
@@ -150,36 +156,37 @@ def list_reading_activities(user_id: str, limit: int = 20) -> list[dict]:
 def start_reading(user_id: str, document_id: int) -> dict:
     """开始新共读，或恢复同文档未完成的进度；同时只活跃一场。"""
     now = _now()
-    with db._lock:
-        doc = db.conn.execute(
+    with gateway.read() as conn:
+        doc = conn.execute(
             "SELECT id, filename FROM kb_documents WHERE user_id = ? AND id = ?",
             (user_id, document_id),
         ).fetchone()
         if doc is None:
             raise ActivityError("这份文档已不在书架上")
-        existing = db.conn.execute(
+        existing = conn.execute(
             "SELECT id FROM activities WHERE user_id = ? AND kind = 'reading' "
             "AND document_id = ? AND status IN ('active', 'paused') "
             "ORDER BY id DESC LIMIT 1",
             (user_id, document_id),
         ).fetchone()
+
+    with gateway.transaction() as conn:
         pause_all_active_locked(user_id, now)
         if existing:
             activity_id = int(existing["id"])
-            db.conn.execute(
+            conn.execute(
                 "UPDATE activities SET status = 'active', updated_at = ?, completed_at = NULL "
                 "WHERE user_id = ? AND id = ?",
                 (now, user_id, activity_id),
             )
         else:
-            cur = db.conn.execute(
+            cur = conn.execute(
                 "INSERT INTO activities "
                 "(user_id, kind, document_id, title, status, position, created_at, updated_at) "
                 "VALUES (?, 'reading', ?, ?, 'active', 0, ?, ?)",
                 (user_id, document_id, f"共读《{doc['filename']}》", now, now),
             )
             activity_id = int(cur.lastrowid)
-        db.conn.commit()
         detail = _detail_locked(user_id, activity_id)
     if detail is None:
         raise ActivityError("共读创建失败")
@@ -195,8 +202,8 @@ def start_reading(user_id: str, document_id: int) -> dict:
 
 def resume_activity(user_id: str, activity_id: int) -> dict:
     now = _now()
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT status FROM activities WHERE user_id = ? AND id = ? AND kind = 'reading'",
             (user_id, activity_id),
         ).fetchone()
@@ -206,13 +213,14 @@ def resume_activity(user_id: str, activity_id: int) -> dict:
             raise ActivityError("已完成的共读请从书架重新开始")
         if row["status"] == "cancelled":
             raise ActivityError("已放下的共读请从书架重新开始")
+
+    with gateway.transaction() as conn:
         pause_all_active_locked(user_id, now)
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET status = 'active', updated_at = ? "
             "WHERE user_id = ? AND id = ?",
             (now, user_id, activity_id),
         )
-        db.conn.commit()
         detail = _detail_locked(user_id, activity_id)
     if detail is None:
         raise ActivityError("共读记录不存在")
@@ -222,8 +230,8 @@ def resume_activity(user_id: str, activity_id: int) -> dict:
 def pause_activity(user_id: str, activity_id: int) -> dict:
     """手动暂停一场正在进行的共读，保留当前位置与全部书签。"""
     now = _now()
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT status FROM activities WHERE user_id = ? AND id = ? AND kind = 'reading'",
             (user_id, activity_id),
         ).fetchone()
@@ -231,12 +239,13 @@ def pause_activity(user_id: str, activity_id: int) -> dict:
             raise ActivityError("共读记录不存在")
         if row["status"] != "active":
             raise ActivityError("只有正在进行的共读可以暂停")
-        db.conn.execute(
+
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE activities SET status = 'paused', updated_at = ? "
             "WHERE user_id = ? AND id = ?",
             (now, user_id, activity_id),
         )
-        db.conn.commit()
         detail = _detail_locked(user_id, activity_id)
     if detail is None:
         raise ActivityError("共读记录不存在")
@@ -246,18 +255,19 @@ def pause_activity(user_id: str, activity_id: int) -> dict:
 def cancel_activity(user_id: str, activity_id: int) -> dict:
     """放下一场未完成共读；保留记录，但不生成完成事件或共同书摘。"""
     now = _now()
-    with db._lock:
+    with gateway.read():
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("共读记录不存在")
         if detail["status"] not in {"active", "paused"}:
             raise ActivityError("这场共读已经结束了")
-        db.conn.execute(
+
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE activities SET status = 'cancelled', updated_at = ?, completed_at = ? "
             "WHERE user_id = ? AND id = ?",
             (now, now, user_id, activity_id),
         )
-        db.conn.commit()
         result = _detail_locked(user_id, activity_id)
     if result is None:
         raise ActivityError("共读记录不存在")
@@ -265,7 +275,7 @@ def cancel_activity(user_id: str, activity_id: int) -> dict:
 
 
 def set_position(user_id: str, activity_id: int, position: int) -> dict:
-    with db._lock:
+    with gateway.read():
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("共读记录不存在")
@@ -273,11 +283,12 @@ def set_position(user_id: str, activity_id: int, position: int) -> dict:
             raise ActivityError("这场共读已经结束")
         if position < 0 or position >= detail["total"]:
             raise ActivityError("阅读位置超出文档范围")
-        db.conn.execute(
+
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE activities SET position = ?, updated_at = ? WHERE user_id = ? AND id = ?",
             (position, _now(), user_id, activity_id),
         )
-        db.conn.commit()
         result = _detail_locked(user_id, activity_id)
     if result is None:
         raise ActivityError("共读记录不存在")
@@ -288,29 +299,28 @@ def save_note(user_id: str, activity_id: int, content: str) -> dict:
     content = content.strip()
     if len(content) > _MAX_NOTE_LENGTH:
         raise ActivityError(f"书签最多 {_MAX_NOTE_LENGTH} 字")
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("共读记录不存在")
         if detail["status"] not in {"active", "paused"}:
             raise ActivityError("这场共读已经结束")
         if content:
-            db.conn.execute(
+            conn.execute(
                 "INSERT INTO activity_notes (user_id, activity_id, position, content, ts) "
                 "VALUES (?, ?, ?, ?, ?) ON CONFLICT(activity_id, position) DO UPDATE SET "
                 "content = excluded.content, ts = excluded.ts, user_id = excluded.user_id",
                 (user_id, activity_id, detail["position"], content, _now()),
             )
         else:
-            db.conn.execute(
+            conn.execute(
                 "DELETE FROM activity_notes WHERE user_id = ? AND activity_id = ? AND position = ?",
                 (user_id, activity_id, detail["position"]),
             )
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET updated_at = ? WHERE user_id = ? AND id = ?",
             (_now(), user_id, activity_id),
         )
-        db.conn.commit()
         result = _detail_locked(user_id, activity_id)
     if result is None:
         raise ActivityError("共读记录不存在")
@@ -329,56 +339,59 @@ def save_viewpoint(user_id: str, activity_id: int, role: str, content: str) -> d
     if len(content) > _MAX_NOTE_LENGTH:
         raise ActivityError(f"观点最多 {_MAX_NOTE_LENGTH} 字")
     now = _now()
-    with db._lock:
-        kind_row = db.conn.execute(
+    with gateway.read() as conn:
+        kind_row = conn.execute(
             "SELECT kind FROM activities WHERE user_id = ? AND id = ?",
             (user_id, activity_id),
         ).fetchone()
         if kind_row is None:
             raise ActivityError("活动记录不存在")
         kind = str(kind_row["kind"])
-        if kind != "reading":
-            status_row = db.conn.execute(
+
+    if kind != "reading":
+        with gateway.transaction() as conn:
+            status_row = conn.execute(
                 "SELECT status FROM activities WHERE user_id = ? AND id = ?",
                 (user_id, activity_id),
             ).fetchone()
-            if str(status_row["status"]) == "cancelled":
+            if status_row is not None and str(status_row["status"]) == "cancelled":
                 raise ActivityError("已放下的活动不能再修改观点")
             if content:
-                db.conn.execute(
+                conn.execute(
                     "INSERT INTO activity_viewpoints (user_id, activity_id, role, position, content, ts) "
                     "VALUES (?, ?, ?, -1, ?, ?) ON CONFLICT(activity_id, role, position) DO UPDATE SET "
                     "content = excluded.content, ts = excluded.ts, user_id = excluded.user_id",
                     (user_id, activity_id, role, content, now),
                 )
             else:
-                db.conn.execute(
+                conn.execute(
                     "DELETE FROM activity_viewpoints "
                     "WHERE user_id = ? AND activity_id = ? AND role = ? AND position = -1",
                     (user_id, activity_id, role),
                 )
-            db.conn.execute(
+            conn.execute(
                 "UPDATE activities SET updated_at = ? WHERE user_id = ? AND id = ?",
                 (now, user_id, activity_id),
             )
-            db.conn.commit()
-            return get_viewpoints(user_id, activity_id)
+        return get_viewpoints(user_id, activity_id)
 
+    with gateway.read():
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("共读记录不存在")
         if detail["status"] == "cancelled":
             raise ActivityError("已放下的共读不能再修改观点")
-        position = detail["position"] if detail["status"] != "completed" else -1
+    position = detail["position"] if detail["status"] != "completed" else -1
+    with gateway.transaction() as conn:
         if content:
-            db.conn.execute(
+            conn.execute(
                 "INSERT INTO activity_viewpoints (user_id, activity_id, role, position, content, ts) "
                 "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(activity_id, role, position) DO UPDATE SET "
                 "content = excluded.content, ts = excluded.ts, user_id = excluded.user_id",
                 (user_id, activity_id, role, position, content, now),
             )
         else:
-            db.conn.execute(
+            conn.execute(
                 "DELETE FROM activity_viewpoints "
                 "WHERE user_id = ? AND activity_id = ? AND role = ? AND position = ?",
                 (user_id, activity_id, role, position),
@@ -386,11 +399,10 @@ def save_viewpoint(user_id: str, activity_id: int, role: str, content: str) -> d
         if detail["status"] == "completed":
             # 已读完的书：观点变化意味着共同书摘更新，版本化留痕。
             _upsert_book_summary_locked(user_id, activity_id, detail, now)
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET updated_at = ? WHERE user_id = ? AND id = ?",
             (now, user_id, activity_id),
         )
-        db.conn.commit()
         result = _detail_locked(user_id, activity_id)
     if result is None:
         raise ActivityError("共读记录不存在")
@@ -399,8 +411,8 @@ def save_viewpoint(user_id: str, activity_id: int, role: str, content: str) -> d
 
 def get_viewpoints(user_id: str, activity_id: int) -> dict:
     """任意活动壳类型的双方感想（M8-B 泛化读取；reading 也可用）。"""
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT id, kind, title, status FROM activities WHERE user_id = ? AND id = ?",
             (user_id, activity_id),
         ).fetchone()
@@ -434,72 +446,73 @@ _VIEWPOINT_DRAFT_PROMPT = """你是「菟菚」。下面是你们一件共同活
 
 
 def _draft_material_locked(user_id: str, activity_id: int, kind: str, title: str) -> str:
-    if kind == "goal":
-        goal = db.conn.execute(
-            "SELECT motivation, next_step, support_mode FROM activity_goals WHERE activity_id = ?",
-            (activity_id,),
-        ).fetchone()
-        progress = db.conn.execute(
-            "SELECT content FROM goal_progress WHERE user_id = ? AND activity_id = ? "
-            "ORDER BY id DESC LIMIT 5",
-            (user_id, activity_id),
-        ).fetchall()
-        parts = [f"共同目标「{title}」。"]
-        if goal is not None:
-            if str(goal["motivation"] or "").strip():
-                parts.append(f"初衷：{str(goal['motivation'])[:200]}")
-            if str(goal["next_step"] or "").strip():
-                parts.append(f"下一步：{str(goal['next_step'])[:120]}")
-        if progress:
-            parts.append("最近进展：" + "；".join(str(r["content"])[:80] for r in progress))
-        return "\n".join(parts)
-    if kind == "list":
-        items = db.conn.execute(
-            "SELECT title, note FROM list_items WHERE user_id = ? AND activity_id = ? "
-            "ORDER BY id LIMIT 20",
-            (user_id, activity_id),
-        ).fetchall()
-        listing = db.conn.execute(
-            "SELECT list_kind FROM activity_lists WHERE activity_id = ?",
-            (activity_id,),
-        ).fetchone()
-        list_kind = str(listing["list_kind"]) if listing else "song"
-        lines = [f"我们的共同{'书单' if list_kind == 'book' else '歌单'}「{title}」，里面有："]
-        lines.extend(f"- {str(r['title'])[:60]}" for r in items)
-        return "\n".join(lines)
-    if kind == "writing":
-        turns = db.conn.execute(
-            "SELECT COUNT(*) AS n, SUM(author = 'user') AS mine FROM writing_turns "
-            "WHERE user_id = ? AND activity_id = ?",
-            (user_id, activity_id),
-        ).fetchone()
-        total_turns = int(turns["n"]) if turns else 0
-        my_turns = int(turns["mine"]) if turns and turns["mine"] is not None else 0
-        return (
-            f"我们一起轮流续写的故事「{title}」，一共写了{total_turns}段"
-            f"（其中你写了{my_turns}段）。故事正文是只有显式收藏才保留的虚构内容，"
-            "这里只有标题与轮数。"
-        )
-    if kind == "focus":
-        row = db.conn.execute(
-            "SELECT planned_minutes, status, created_at, completed_at FROM activities "
-            "WHERE user_id = ? AND id = ?",
-            (user_id, activity_id),
-        ).fetchone()
-        if row is None:
-            return f"一次专注陪伴「{title}」。"
-        return (
-            f"一次专注陪伴「{title}」：计划 {row['planned_minutes']} 分钟，"
-            f"状态 {row['status']}" + (f"，完成于 {str(row['completed_at'])[:16]}" if row["completed_at"] else "") + "。"
-        )
-    # reading 及其他：用活动标题兜底
-    return f"共同活动「{title}」。"
+    with gateway.read() as conn:
+        if kind == "goal":
+            goal = conn.execute(
+                "SELECT motivation, next_step, support_mode FROM activity_goals WHERE activity_id = ?",
+                (activity_id,),
+            ).fetchone()
+            progress = conn.execute(
+                "SELECT content FROM goal_progress WHERE user_id = ? AND activity_id = ? "
+                "ORDER BY id DESC LIMIT 5",
+                (user_id, activity_id),
+            ).fetchall()
+            parts = [f"共同目标「{title}」。"]
+            if goal is not None:
+                if str(goal["motivation"] or "").strip():
+                    parts.append(f"初衷：{str(goal['motivation'])[:200]}")
+                if str(goal["next_step"] or "").strip():
+                    parts.append(f"下一步：{str(goal['next_step'])[:120]}")
+            if progress:
+                parts.append("最近进展：" + "；".join(str(r["content"])[:80] for r in progress))
+            return "\n".join(parts)
+        if kind == "list":
+            items = conn.execute(
+                "SELECT title, note FROM list_items WHERE user_id = ? AND activity_id = ? "
+                "ORDER BY id LIMIT 20",
+                (user_id, activity_id),
+            ).fetchall()
+            listing = conn.execute(
+                "SELECT list_kind FROM activity_lists WHERE activity_id = ?",
+                (activity_id,),
+            ).fetchone()
+            list_kind = str(listing["list_kind"]) if listing else "song"
+            lines = [f"我们的共同{'书单' if list_kind == 'book' else '歌单'}「{title}」，里面有："]
+            lines.extend(f"- {str(r['title'])[:60]}" for r in items)
+            return "\n".join(lines)
+        if kind == "writing":
+            turns = conn.execute(
+                "SELECT COUNT(*) AS n, SUM(author = 'user') AS mine FROM writing_turns "
+                "WHERE user_id = ? AND activity_id = ?",
+                (user_id, activity_id),
+            ).fetchone()
+            total_turns = int(turns["n"]) if turns else 0
+            my_turns = int(turns["mine"]) if turns and turns["mine"] is not None else 0
+            return (
+                f"我们一起轮流续写的故事「{title}」，一共写了{total_turns}段"
+                f"（其中你写了{my_turns}段）。故事正文是只有显式收藏才保留的虚构内容，"
+                "这里只有标题与轮数。"
+            )
+        if kind == "focus":
+            row = conn.execute(
+                "SELECT planned_minutes, status, created_at, completed_at FROM activities "
+                "WHERE user_id = ? AND id = ?",
+                (user_id, activity_id),
+            ).fetchone()
+            if row is None:
+                return f"一次专注陪伴「{title}」。"
+            return (
+                f"一次专注陪伴「{title}」：计划 {row['planned_minutes']} 分钟，"
+                f"状态 {row['status']}" + (f"，完成于 {str(row['completed_at'])[:16]}" if row["completed_at"] else "") + "。"
+            )
+        # reading 及其他：用活动标题兜底
+        return f"共同活动「{title}」。"
 
 
 async def viewpoint_draft(user_id: str, activity_id: int) -> dict:
     """为任意活动生成菟菚感想草稿；只返回草稿文本，绝不落库。"""
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT id, kind, title FROM activities WHERE user_id = ? AND id = ?",
             (user_id, activity_id),
         ).fetchone()
@@ -546,8 +559,8 @@ async def viewpoint_draft(user_id: str, activity_id: int) -> dict:
 
 def _compile_book_summary(user_id: str, activity_id: int, filename: str) -> str:
     """确定性地汇总真实留下的书签与双方观点，不做模型式润色。"""
-    with db._lock:
-        notes = db.conn.execute(
+    with gateway.read() as conn:
+        notes = conn.execute(
             "SELECT position, content FROM activity_notes "
             "WHERE user_id = ? AND activity_id = ? ORDER BY position",
             (user_id, activity_id),
@@ -580,15 +593,16 @@ def _upsert_book_summary_locked(
     except Exception as exc:
         logger.warning("[共读] 阅读地图汇总失败（保留原书摘）：{}", exc)
     title = f"《{detail['filename']}》共同书摘"
-    db.conn.execute(
-        "INSERT INTO artifacts "
-        "(user_id, artifact_type, source_type, source_id, title, content, version, created_at, updated_at) "
-        "VALUES (?, 'book_summary', 'activity', ?, ?, ?, 1, ?, ?) "
-        "ON CONFLICT(user_id, artifact_type, source_id) DO UPDATE SET "
-        "content = excluded.content, title = excluded.title, "
-        "version = artifacts.version + 1, updated_at = excluded.updated_at",
-        (user_id, activity_id, title, summary, now, now),
-    )
+    with gateway.transaction() as conn:
+        conn.execute(
+            "INSERT INTO artifacts "
+            "(user_id, artifact_type, source_type, source_id, title, content, version, created_at, updated_at) "
+            "VALUES (?, 'book_summary', 'activity', ?, ?, ?, 1, ?, ?) "
+            "ON CONFLICT(user_id, artifact_type, source_id) DO UPDATE SET "
+            "content = excluded.content, title = excluded.title, "
+            "version = artifacts.version + 1, updated_at = excluded.updated_at",
+            (user_id, activity_id, title, summary, now, now),
+        )
 
 
 def _record_reading_finished_locked(
@@ -618,13 +632,15 @@ def _record_reading_finished_locked(
 
 def complete_activity(user_id: str, activity_id: int) -> dict:
     now = _now()
-    with db._lock:
+    with gateway.read():
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("共读记录不存在")
         if detail["status"] == "cancelled":
             raise ActivityError("已放下的共读不能直接完成，请从书架重新开始")
-        db.conn.execute(
+
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE activities SET status = 'completed', updated_at = ?, completed_at = ? "
             "WHERE user_id = ? AND id = ?",
             (now, now, user_id, activity_id),
@@ -632,12 +648,12 @@ def complete_activity(user_id: str, activity_id: int) -> dict:
         detail["status"] = "completed"
         _upsert_book_summary_locked(user_id, activity_id, detail, now)
         event_id = _record_reading_finished_locked(user_id, activity_id, detail, now)
-        db.conn.commit()
-        # P1-5：钩子（气质证据/初历）必须在事件真正提交之后登记
-        if event_id is not None:
-            from .relationship_events import register_event_hooks
+    # P1-5：钩子（气质证据/初历）必须在事件真正提交之后登记
+    if event_id is not None:
+        from .relationship_events import register_event_hooks
 
-            register_event_hooks(user_id, event_id, "reading_finished", occurred_at=now)
+        register_event_hooks(user_id, event_id, "reading_finished", occurred_at=now)
+    with gateway.read():
         result = _detail_locked(user_id, activity_id)
     if result is None:
         raise ActivityError("共读记录不存在")
@@ -646,11 +662,11 @@ def complete_activity(user_id: str, activity_id: int) -> dict:
 
 def export_markdown(user_id: str, activity_id: int) -> str:
     """导出一场共读的可携带 Markdown 记录，不生成新的关系事实。"""
-    with db._lock:
+    with gateway.read() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("共读记录不存在")
-        notes = db.conn.execute(
+        notes = conn.execute(
             "SELECT position, content FROM activity_notes "
             "WHERE user_id = ? AND activity_id = ? ORDER BY position, id",
             (user_id, activity_id),
@@ -794,16 +810,17 @@ def forget_activity_data(user_id: str, activity_id: int) -> None:
     """
     from .relationship_events import invalidate_for_source
 
-    db.conn.execute(
-        "DELETE FROM activity_viewpoints WHERE user_id = ? AND activity_id = ?",
-        (user_id, activity_id),
-    )
-    db.conn.execute(
-        "DELETE FROM artifacts WHERE user_id = ? AND artifact_type = 'book_summary' "
-        "AND source_type = 'activity' AND source_id = ?",
-        (user_id, activity_id),
-    )
-    invalidate_for_source(user_id, "activity", activity_id, commit=False)
+    with gateway.transaction() as conn:
+        conn.execute(
+            "DELETE FROM activity_viewpoints WHERE user_id = ? AND activity_id = ?",
+            (user_id, activity_id),
+        )
+        conn.execute(
+            "DELETE FROM artifacts WHERE user_id = ? AND artifact_type = 'book_summary' "
+            "AND source_type = 'activity' AND source_id = ?",
+            (user_id, activity_id),
+        )
+        invalidate_for_source(user_id, "activity", activity_id, commit=False)
     try:
         from .pending_thoughts import forget_thoughts_for_source
 
@@ -818,15 +835,16 @@ def _finished_reading_context_locked(user_id: str) -> str:
     cutoff = (datetime.now() - timedelta(days=_FINISHED_RECALL_DAYS)).isoformat(
         timespec="seconds"
     )
-    row = db.conn.execute(
-        "SELECT a.id FROM relationship_events e "
-        "JOIN activities a ON a.id = e.source_id AND a.user_id = e.user_id "
-        "WHERE e.user_id = ? AND e.event_type = 'reading_finished' "
-        "AND e.status = 'active' AND a.kind = 'reading' AND a.status = 'completed' "
-        "AND e.occurred_at >= ? "
-        "ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1",
-        (user_id, cutoff),
-    ).fetchone()
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT a.id FROM relationship_events e "
+            "JOIN activities a ON a.id = e.source_id AND a.user_id = e.user_id "
+            "WHERE e.user_id = ? AND e.event_type = 'reading_finished' "
+            "AND e.status = 'active' AND a.kind = 'reading' AND a.status = 'completed' "
+            "AND e.occurred_at >= ? "
+            "ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1",
+            (user_id, cutoff),
+        ).fetchone()
     if row is None:
         return ""
     activity_id = int(row["id"])
@@ -845,8 +863,8 @@ def _finished_reading_context_locked(user_id: str) -> str:
 def list_artifacts(user_id: str, limit: int = 50) -> list[dict]:
     """共同空间：全部有效 artifact（M6）。每件都能追溯到真实来源。"""
     limit = max(1, min(100, int(limit)))
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT id, artifact_type, source_type, source_id, title, content, "
             "version, created_at, updated_at FROM artifacts "
             "WHERE user_id = ? AND status = 'active' "
@@ -873,8 +891,8 @@ def active_reading_context(user_id: str, query: str) -> str:
     """仅在当前话题显然与阅读有关时返回共读背景，避免每轮堆 prompt。"""
     if not query or not _READING_CUE_RE.search(query):
         return ""
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT id FROM activities WHERE user_id = ? AND kind = 'reading' AND status = 'active' "
             "ORDER BY updated_at DESC, id DESC LIMIT 1",
             (user_id,),

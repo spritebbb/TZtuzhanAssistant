@@ -16,11 +16,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta
+import hashlib
 import json
 import re
 from typing import Any
 
+from .config import config
+from .emotion_state import attitude_summary
+from .emotion_state import load_emotions as _load_emotions
 from .log import logger
+from .mood import today_weather
+from .persona_profiles import persona_name_for_user_id
+from .userdb import db, kv_del, kv_get, kv_set
 
 # ---- 情绪状态（情绪值 → 名称 + 说话特征）----
 EMOTION_LEVELS = (
@@ -90,8 +97,6 @@ class AgentState:
     @property
     def attitude_axes(self) -> dict[str, float]:
         """P3-01 只读派生态度；不新增持久状态或第二套情绪权威。"""
-        from .emotion_state import attitude_summary
-
         emotions = {
             str(item.get("emotion", "")): float(item.get("intensity", 0) or 0)
             for item in self.discrete_emotions
@@ -130,8 +135,6 @@ _REST_BONUS_FADE_HOURS = 6
 
 def _load_json_state(user_id: str, key: str) -> dict:
     try:
-        from .userdb import kv_get
-
         raw = kv_get(user_id, key)
         data = json.loads(raw) if raw else {}
         return data if isinstance(data, dict) else {}
@@ -141,8 +144,6 @@ def _load_json_state(user_id: str, key: str) -> dict:
 
 def _save_json_state(user_id: str, key: str, value: dict) -> None:
     try:
-        from .userdb import kv_set
-
         kv_set(user_id, key, json.dumps(value, ensure_ascii=False))
     except Exception:
         logger.exception("[state] 交互状态写入失败: {}", key)
@@ -173,8 +174,6 @@ def _rest_snapshot(user_id: str, base_energy: int, now: datetime) -> tuple[int, 
         return max(base_energy, retained), False, ends.isoformat(timespec="seconds")
 
     try:
-        from .userdb import kv_del
-
         kv_del(user_id, _REST_KEY)
     except Exception:
         pass
@@ -191,8 +190,6 @@ def begin_rest(user_id: str, *, minutes: int = _REST_DEFAULT_MINUTES, now: datet
     except Exception:
         pass
     try:
-        from .userdb import db
-
         _, mood_updated = db.get_mood(user_id)
     except Exception:
         mood_updated = None
@@ -274,8 +271,6 @@ def repair_tension(user_id: str, text: str) -> dict:
     })
     _save_json_state(user_id, _TENSION_KEY, data)
     try:
-        from .userdb import db
-
         mood, _ = db.get_mood(user_id)
         db.set_mood(user_id, min(100, mood + max(3, amount // 6)))
     except Exception:
@@ -287,8 +282,6 @@ def handle_state_interaction(user_id: str, text: str) -> dict:
     """同步处理会影响当轮行为帧的显式交互意图。"""
     result = {"rest_started": False, "repair": "", "tension": 0}
     try:
-        from .persona_profiles import persona_name_for_user_id
-
         persona_name = persona_name_for_user_id(user_id)
     except Exception:
         persona_name = "菟菚"
@@ -308,9 +301,6 @@ def _memory_key(user_id: str) -> str:
 def _load_emotion_memory(user_id: str) -> list[dict]:
     """从 kv_store 读情绪记忆（失败返回空，不影响主流程）。"""
     try:
-        from .userdb import kv_get
-        import json
-
         raw = kv_get(user_id, _memory_key(user_id))
         if not raw:
             return []
@@ -323,9 +313,6 @@ def _load_emotion_memory(user_id: str) -> list[dict]:
 def _save_emotion_memory(user_id: str, memory: list[dict]) -> None:
     """情绪记忆写回 kv_store（失败静默）。"""
     try:
-        from .userdb import kv_set
-        import json
-
         kv_set(user_id, _memory_key(user_id), json.dumps(memory, ensure_ascii=False))
     except Exception:
         logger.exception("[state] 情绪记忆写入失败")
@@ -359,8 +346,6 @@ def load_state(user_id: str, *, create_if_missing: bool = True) -> AgentState:
     ``create_if_missing=False`` 用于临时对话等只读路径，避免一次读取隐式创建
     users/mood_log 记录。不存在的用户按初始状态构造，但不落盘。
     """
-    from .userdb import db
-
     user = db.ensure_user(user_id) if create_if_missing else db.get_user(user_id)
     affection = int(user["affection"] or 0) if user is not None else 0
     # P2-01 两维（NULL=未迁移，按旧 affection 回退）；阶段按双门槛 min 计算
@@ -388,11 +373,7 @@ def load_state(user_id: str, *, create_if_missing: bool = True) -> AgentState:
     # P1-03 离散情绪投影（只读，失败静默回退空——不影响旧路径）
     discrete: list[dict] = []
     try:
-        from dataclasses import asdict as _asdict
-
-        from .emotion_state import load_emotions as _load_emotions
-
-        discrete = [_asdict(i) for i in _load_emotions(user_id)]
+        discrete = [asdict(i) for i in _load_emotions(user_id)]
     except Exception:
         discrete = []
 
@@ -479,9 +460,6 @@ def _weather_energy_offset(user_id: str) -> int:
     复用 mood 的天气获取（有日缓存），不重复发请求。
     """
     try:
-        from .config import config
-        from .mood import today_weather
-
         city = config.mood_city
         if not city:
             return 0
@@ -518,8 +496,6 @@ def apply_impulse(
     同时按强度把「事件级记忆（带原文）」写入长期（让她能精确记得这件事）。
     返回演化后的状态快照。
     """
-    from .userdb import db
-
     db.ensure_user(user_id)
 
     # 情绪：读取当前值（带漂移），叠加 delta 后写回
@@ -541,14 +517,9 @@ def apply_impulse(
         # mood delta 不在此限：每轮±15 是她对这句话当下的反应，语义上成立。
         # 键为固定名 + 值内带日期自轮转（kv 行本身按 user 隔离，键名不拼
         # user_id/日期——按天拼键会每天泄漏一个永不清理的新行）。
-        import hashlib
-        import json as _json
-
-        from .userdb import kv_get, kv_set
-
         today = datetime.now().strftime("%Y%m%d")
         try:
-            bucket = _json.loads(kv_get(user_id, "state:emo_hit_seen") or "{}")
+            bucket = json.loads(kv_get(user_id, "state:emo_hit_seen") or "{}")
             if str(bucket.get("date")) != today:
                 bucket = {}
             fingerprints = {str(x) for x in bucket.get("fps", [])}
@@ -566,7 +537,7 @@ def apply_impulse(
             return load_state(user_id)
         fingerprints.add(fp)
         try:
-            kv_set(user_id, "state:emo_hit_seen", _json.dumps(
+            kv_set(user_id, "state:emo_hit_seen", json.dumps(
                 {"date": today, "fps": sorted(fingerprints)[-80:]},
                 ensure_ascii=False))
         except Exception:
@@ -675,9 +646,6 @@ def _archive_key(user_id: str) -> str:
 def _load_archive(user_id: str) -> list[dict]:
     """读长期情绪档案（失败返回空）。"""
     try:
-        from .userdb import kv_get
-        import json
-
         raw = kv_get(user_id, _archive_key(user_id))
         if not raw:
             return []
@@ -690,9 +658,6 @@ def _load_archive(user_id: str) -> list[dict]:
 def _save_archive(user_id: str, archive: list[dict]) -> None:
     """长期情绪档案写回 kv_store（失败静默）。"""
     try:
-        from .userdb import kv_set
-        import json
-
         kv_set(user_id, _archive_key(user_id), json.dumps(archive, ensure_ascii=False))
     except Exception:
         logger.exception("[state] 长期情绪档案写入失败")
@@ -803,9 +768,6 @@ def _event_key(user_id: str) -> str:
 def _load_event_memory(user_id: str) -> list[dict]:
     """读事件级长期记忆（失败返回空）。"""
     try:
-        from .userdb import kv_get
-        import json
-
         raw = kv_get(user_id, _event_key(user_id))
         if not raw:
             return []
@@ -818,9 +780,6 @@ def _load_event_memory(user_id: str) -> list[dict]:
 def _save_event_memory(user_id: str, memory: list[dict]) -> None:
     """事件级记忆写回 kv_store（失败静默）。"""
     try:
-        from .userdb import kv_set
-        import json
-
         kv_set(user_id, _event_key(user_id), json.dumps(memory, ensure_ascii=False))
     except Exception:
         logger.exception("[state] 事件级记忆写入失败")

@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .log import logger
 
 STATUSES: tuple[str, ...] = ("candidate", "approved", "retired")
@@ -87,15 +88,14 @@ def note_usage(user_id: str, term_id: int, turn_id: int | None, *,
     from .userdb import db
 
     moment = _now(now)
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "INSERT OR IGNORE INTO humor_usage "
             "(user_id, term_id, source_turn_id, reaction, last_used_at, status, created_at) "
             "VALUES (?, ?, ?, 'unknown', ?, ?, ?)",
             (user_id, int(term_id), None if turn_id is None else int(turn_id),
              _iso(moment), _status_of(user_id, int(term_id)), _iso(moment)),
         )
-        db.conn.commit()
     return bool(cur.rowcount)
 
 
@@ -107,22 +107,21 @@ def record_feedback(user_id: str, term_id: int, turn_id: int | None, reaction: s
     from .userdb import db
 
     moment = _now(now)
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE humor_usage SET reaction=?, last_used_at=COALESCE(last_used_at, ?) "
             "WHERE user_id=? AND term_id=? AND source_turn_id IS ?",
             (reaction, _iso(moment), user_id, int(term_id),
              None if turn_id is None else int(turn_id)),
         )
         if not cur.rowcount:
-            db.conn.execute(
+            conn.execute(
                 "INSERT INTO humor_usage "
                 "(user_id, term_id, source_turn_id, reaction, last_used_at, status, created_at) "
                 "VALUES (?, ?, ?, ?, ?, 'candidate', ?)",
                 (user_id, int(term_id), None if turn_id is None else int(turn_id),
                  reaction, _iso(moment), _iso(moment)),
             )
-        db.conn.commit()
     # 先落反馈再算状态：门槛把本次反馈一并计入
     blocked_until = None
     if reaction == "negative":
@@ -133,12 +132,11 @@ def record_feedback(user_id: str, term_id: int, turn_id: int | None, reaction: s
                   >= APPROVE_POSITIVES else "candidate")
     else:
         status = _status_of(user_id, int(term_id))
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE humor_usage SET status=?, blocked_until=? WHERE user_id=? AND term_id=?",
             (status, blocked_until, user_id, int(term_id)),
         )
-        db.conn.commit()
     logger.info("[幽默记忆] 梗 #{} 反馈 {} → {}", term_id, reaction, status)
     return {"term_id": int(term_id), "reaction": reaction, "status": status}
 
@@ -147,8 +145,8 @@ def _positive_count(user_id: str, term_id: int, *, now: datetime) -> int:
     from .userdb import db
 
     cutoff = (now - timedelta(days=APPROVE_WINDOW_DAYS)).isoformat(timespec="seconds")
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT COUNT(*) AS n FROM humor_usage WHERE user_id=? AND term_id=? "
             "AND reaction='positive' AND created_at >= ?",
             (user_id, int(term_id), cutoff),
@@ -160,8 +158,8 @@ def _status_of(user_id: str, term_id: int) -> str:
     """该梗当前状态（取最近一行）。"""
     from .userdb import db
 
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT status FROM humor_usage WHERE user_id=? AND term_id=? "
             "ORDER BY id DESC LIMIT 1",
             (user_id, int(term_id)),
@@ -173,8 +171,8 @@ def status_map(user_id: str) -> dict[int, str]:
     """term_id → 最新状态（供注入层过滤 retired）。"""
     from .userdb import db
 
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT term_id, status, MAX(id) AS last_id FROM humor_usage "
             "WHERE user_id=? GROUP BY term_id",
             (user_id,),
@@ -187,13 +185,12 @@ def retire_term(user_id: str, term_id: int, *, now: datetime | None = None) -> i
     from .userdb import db
 
     moment = _now(now)
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE humor_usage SET status='retired', blocked_until=? "
             "WHERE user_id=? AND term_id=?",
             (_iso(moment + timedelta(days=NEGATIVE_BLOCK_DAYS)), user_id, int(term_id)),
         )
-        db.conn.commit()
     return int(cur.rowcount)
 
 
@@ -204,9 +201,9 @@ def _recent_term_ids(user_id: str, *, within_turns: int = REPEAT_COOLDOWN_TURNS,
     """最近若干轮已经用过的梗（避免连着重复）。"""
     from .userdb import db
 
-    with db._lock:
+    with gateway.read() as conn:
         # 只算「实际使用」行（reaction 仍为 unknown）；反馈行不代表一次使用。
-        rows = db.conn.execute(
+        rows = conn.execute(
             "SELECT term_id FROM humor_usage WHERE user_id=? AND source_turn_id IS NOT NULL "
             "AND reaction='unknown' ORDER BY source_turn_id DESC LIMIT ?",
             (user_id, max(1, int(within_turns))),
@@ -280,8 +277,8 @@ def select_humor(user_id: str, *, stage: str = "熟悉", serious: bool = False,
 def _term_still_exists(user_id: str, term_id: int) -> bool:
     from .userdb import db
 
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT 1 FROM user_terms WHERE user_id=? AND id=?",
             (user_id, int(term_id)),
         ).fetchone()

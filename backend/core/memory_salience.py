@@ -30,6 +30,12 @@
   吃首次加成。
 
 三张表全部进入 LC-1 记忆类别导出与 reset 清单。
+
+Phase 1 Slice 1.2：SQL 全部搬进 ``backend/repositories``（L1），本模块只剩
+评分/分层/生命周期策略。这项搬迁同时切断了 ``userdb ↔ memory_salience`` 的
+导入环——``policy_expired_ids`` 的 SQL 实体在 ``memory_repo``，userdb 直接
+调它，不再 import 本模块。跨域的少量存在性/锚点查询（relationship_events、
+messages）走 ``gateway.read()`` 与 ``conversation_repo``，不在此重造连接。
 """
 from __future__ import annotations
 
@@ -38,6 +44,11 @@ import re
 import unicodedata
 from datetime import datetime, timedelta
 
+from ..repositories.conversation_repo import conversation_repo
+from ..repositories.memory_repo import memory_repo
+from ..repositories.memory_repo import short_retention_days as _repo_retention_days
+from ..storage.db_gateway import gateway
+from .features import memory_expiry_gate
 from .log import logger
 
 SCORE_VERSION = 1
@@ -57,6 +68,9 @@ _LONG_TIER_TTL_DAYS = 30      # long tier 的 policy 复核周期
 _SHADOW_REVIEW_DAYS = 14      # 首次 shadow 逻辑回放窗口
 
 _WEIGHTS = {"explicit": 40, "anchor": 20, "days": 10, "first": 10}
+
+# ``_require_source`` 只允许查这几张表（表名会拼进 SQL，必须封闭）
+_SOURCE_TABLES = frozenset({"facts", "relationship_events"})
 
 
 class SalienceError(ValueError):
@@ -94,57 +108,40 @@ def _normalize_topic_key(topic: str) -> str:
 
 # ---- policy 读写（shadow：只记录，不改 facts） ----
 
-def _require_source(conn, user_id: str, table: str, source_id: int) -> None:
-    if conn.execute(
-        f"SELECT 1 FROM {table} WHERE user_id=? AND id=?",
-        (user_id, int(source_id)),
-    ).fetchone() is None:
+def _require_source(user_id: str, table: str, source_id: int) -> None:
+    """来源必须存在且属于当前人格；表名来自封闭集合。"""
+    if table not in _SOURCE_TABLES:
+        raise SalienceError(f"不支持校验的来源表：{table}")
+    with gateway.read() as conn:
+        row = conn.execute(
+            f"SELECT 1 FROM {table} WHERE user_id = ? AND id = ?",
+            (user_id, int(source_id)),
+        ).fetchone()
+    if row is None:
         raise SalienceError("来源不存在或不属于当前人格")
+
 
 def upsert_policy(user_id: str, fact_id: int, *, score: int, tier: str,
                   explicit: bool = False, anchor: bool = False,
                   distinct_days: int = 0, first_event: bool = False,
                   legacy: bool = False) -> dict:
     """一条事实一条 policy；重复调用更新评分与 tier（保留首次 first_seen 语义）。"""
-    from .userdb import db
-
     now = datetime.now()
     review_at = (now + timedelta(days=_LONG_TIER_TTL_DAYS if tier == "long"
                                  else _SHADOW_REVIEW_DAYS)).isoformat(timespec="seconds")
-    with db._lock:
-        _require_source(db.conn, user_id, "facts", fact_id)
-        db.conn.execute(
-            "INSERT INTO memory_policy (user_id, fact_id, tier, score, score_version, "
-            "explicit_importance, relationship_anchor, distinct_days, first_event, "
-            "legacy, review_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(user_id, fact_id) DO UPDATE SET tier=excluded.tier, "
-            "score=excluded.score, score_version=excluded.score_version, "
-            "explicit_importance=excluded.explicit_importance, "
-            "relationship_anchor=excluded.relationship_anchor, "
-            "distinct_days=excluded.distinct_days, first_event=excluded.first_event, "
-            "legacy=excluded.legacy, review_at=excluded.review_at, updated_at=excluded.updated_at",
-            (user_id, int(fact_id), tier, int(score), SCORE_VERSION,
-             1 if explicit else 0, 1 if anchor else 0,
-             int(distinct_days), 1 if first_event else 0,
-             1 if legacy else 0, review_at, now.isoformat(timespec="seconds")),
+    with gateway.transaction():
+        _require_source(user_id, "facts", fact_id)
+        return memory_repo.upsert_policy(
+            user_id, fact_id,
+            tier=tier, score=score, score_version=SCORE_VERSION,
+            explicit_importance=explicit, relationship_anchor=anchor,
+            distinct_days=distinct_days, first_event=first_event, legacy=legacy,
+            review_at=review_at, updated_at=now.isoformat(timespec="seconds"),
         )
-        db.conn.commit()
-        row = db.conn.execute(
-            "SELECT * FROM memory_policy WHERE user_id=? AND fact_id=?",
-            (user_id, int(fact_id)),
-        ).fetchone()
-    return dict(row) if row is not None else {}
 
 
 def get_policy(user_id: str, fact_id: int) -> dict | None:
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT * FROM memory_policy WHERE user_id=? AND fact_id=?",
-            (user_id, int(fact_id)),
-        ).fetchone()
-    return dict(row) if row is not None else None
+    return memory_repo.get_policy(user_id, int(fact_id))
 
 
 def observe_fact(user_id: str, fact_id: int, message_ids: list[int], *,
@@ -155,29 +152,20 @@ def observe_fact(user_id: str, fact_id: int, message_ids: list[int], *,
     shadow，但不从整段 transcript 推测重复天数。重复调用不延后观察起点。
     """
     from .features import flag
-    from .userdb import db
 
     if not flag("memory_salience_enabled"):
         return None
     moment = now or datetime.now()
-    with db._lock:
-        fact = db.conn.execute(
-            "SELECT * FROM facts WHERE user_id=? AND id=? AND status='active'",
-            (user_id, int(fact_id)),
-        ).fetchone()
+    with gateway.transaction():
+        fact = memory_repo.get_fact(user_id, int(fact_id), active_only=True)
         if fact is None or fact["surface_policy"] == "never_surface":
             return None
         current = get_policy(user_id, fact_id)
         if current and fact_id in policy_expired_ids(user_id, now=moment):
             return None  # 到期后的旧事实不能通过迟到的评分重新获得召回资格
         requested = {int(i) for i in message_ids if isinstance(i, int) and not isinstance(i, bool)}
-        rows = []
-        if requested:
-            placeholders = ",".join("?" for _ in requested)
-            rows = db.conn.execute(
-                f"SELECT id, content, ts FROM messages WHERE user_id=? AND role='user' "
-                f"AND id IN ({placeholders})", (user_id, *sorted(requested)),
-            ).fetchall()
+        rows = (conversation_repo.messages_by_ids(user_id, sorted(requested), role="user")
+                if requested else [])
         rows = [r for r in rows if not _NO_MEMORY_RE.search(r["content"])]
         explicit = any(_IMPORTANCE_RE.search(r["content"]) for r in rows)
         if current is None and not new_fact and not explicit:
@@ -187,11 +175,7 @@ def observe_fact(user_id: str, fact_id: int, message_ids: list[int], *,
         days: set[str] = set()
         valid_ids: list[int] = []
         if ids:
-            placeholders = ",".join("?" for _ in ids)
-            evidence = db.conn.execute(
-                f"SELECT id, ts, content FROM messages WHERE user_id=? AND role='user' "
-                f"AND id IN ({placeholders})", (user_id, *sorted(ids)),
-            ).fetchall()
+            evidence = conversation_repo.messages_by_ids(user_id, sorted(ids), role="user")
             for row in evidence:
                 if _NO_MEMORY_RE.search(row["content"]):
                     continue
@@ -209,12 +193,11 @@ def observe_fact(user_id: str, fact_id: int, message_ids: list[int], *,
                       distinct_days=len(days), pinned=bool(fact["pinned"]))
         # 原始正文只留 messages；policy 只保存经校验的引用和计数。
         review_at = (datetime.fromisoformat(first_observed) + timedelta(days=14)).isoformat(timespec="seconds")
-        db.conn.execute(
-            "UPDATE memory_policy SET source_message_ids=?, first_observed_at=?, review_at=? "
-            "WHERE user_id=? AND fact_id=?",
-            (json.dumps(sorted(valid_ids)), first_observed, review_at, user_id, fact_id),
+        memory_repo.update_policy_observation(
+            user_id, fact_id,
+            source_message_ids=json.dumps(sorted(valid_ids)),
+            first_observed_at=first_observed, review_at=review_at,
         )
-        db.conn.commit()
         return get_policy(user_id, fact_id)
 
 
@@ -247,66 +230,38 @@ def record_user_teaching_annotation(user_id: str, fact_id: int, *,
     注释只表达「这条记忆被用户认真对待过」，不改写事实文本，不升
     confidence；同一事实只保留最近一条 user_teaching（确认动作不堆积）。
     """
-    from .userdb import db
-
-    with db._lock:
-        exists = db.conn.execute(
-            "SELECT 1 FROM facts WHERE user_id=? AND id=?",
-            (user_id, int(fact_id)),
-        ).fetchone()
-        if exists is None:
+    with gateway.transaction():
+        if not memory_repo.fact_exists(user_id, int(fact_id)):
             return None
-        db.conn.execute(
-            "DELETE FROM memory_annotations WHERE user_id=? AND fact_id=? "
-            "AND role='assistant' AND origin='user_teaching'",
-            (user_id, int(fact_id)),
+        return memory_repo.replace_teaching_annotation(
+            user_id, fact_id,
+            viewpoint="这条记忆用户亲手确认过",
+            source_event_id=event_id,
+            created_at=datetime.now().isoformat(timespec="seconds"),  # P3-11：本地时间
         )
-        cur = db.conn.execute(
-            "INSERT INTO memory_annotations "
-            "(user_id, fact_id, role, emotion, viewpoint, origin, confidence, source_event_id, created_at) "
-            "VALUES (?, ?, 'assistant', '', '这条记忆用户亲手确认过', 'user_teaching', 1.0, ?, ?)",
-            (user_id, int(fact_id), event_id,
-             datetime.now().isoformat(timespec="seconds")),  # P3-11：本地时间
-        )
-        db.conn.commit()
-    return int(cur.lastrowid)
 
 
 def add_annotation(user_id: str, fact_id: int, *, emotion: str = "",
                    viewpoint: str = "", origin: str = "observed",
                    confidence: float = 0.7,
                    source_event_id: int | None = None) -> int:
-    from .userdb import db
-
     if origin not in {"observed", "user_teaching", "inference"}:
         raise SalienceError(f"origin 非法: {origin}")
     confidence = max(0.0, min(1.0, float(confidence)))
-    with db._lock:
-        _require_source(db.conn, user_id, "facts", fact_id)
+    with gateway.transaction():
+        _require_source(user_id, "facts", fact_id)
         if source_event_id is not None:
-            _require_source(db.conn, user_id, "relationship_events", source_event_id)
-        cur = db.conn.execute(
-            "INSERT INTO memory_annotations "
-            "(user_id, fact_id, role, emotion, viewpoint, origin, confidence, source_event_id, created_at) "
-            "VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?)",
-            (user_id, int(fact_id), emotion, viewpoint, origin,
-             confidence, source_event_id,
-             datetime.now().isoformat(timespec="seconds")),  # P3-11
+            _require_source(user_id, "relationship_events", source_event_id)
+        return memory_repo.add_annotation(
+            user_id, fact_id,
+            emotion=emotion, viewpoint=viewpoint, origin=origin,
+            confidence=confidence, source_event_id=source_event_id,
+            created_at=datetime.now().isoformat(timespec="seconds"),  # P3-11
         )
-        db.conn.commit()
-    return int(cur.lastrowid)
 
 
 def annotations_for(user_id: str, fact_id: int) -> list[dict]:
-    from .userdb import db
-
-    with db._lock:
-        rows = db.conn.execute(
-            "SELECT * FROM memory_annotations WHERE user_id=? AND fact_id=? "
-            "ORDER BY id DESC LIMIT 5",
-            (user_id, int(fact_id)),
-        ).fetchall()
-    return [dict(r) for r in rows]
+    return memory_repo.annotations_for(user_id, int(fact_id))
 
 
 # ---- 初历（first occurrence） ----
@@ -318,36 +273,23 @@ def mark_first_occurrence(user_id: str, event_type: str, topic_key: str,
     源删除后标记随之消失（forget_for_source），此前的旧历史不会重新吃
     首次加成——只有未来的新事件可以重新建立首条记录。
     """
-    from .userdb import db
-
     key = _normalize_topic_key(topic_key)
     if not key:
         return False
-    with db._lock:
+    with gateway.transaction():
         if source_event_id is not None:
-            _require_source(db.conn, user_id, "relationship_events", source_event_id)
-        cur = db.conn.execute(
-            "INSERT OR IGNORE INTO first_occurrences "
-            "(user_id, event_type, topic_key, source_event_id, created_at) VALUES (?, ?, ?, ?, ?)",
-            (user_id, event_type, key, source_event_id,
-             datetime.now().isoformat(timespec="seconds")),  # P3-11
+            _require_source(user_id, "relationship_events", source_event_id)
+        return memory_repo.mark_first_occurrence(
+            user_id, event_type, key, source_event_id,
+            datetime.now().isoformat(timespec="seconds"),  # P3-11
         )
-        db.conn.commit()
-    return cur.rowcount == 1
 
 
 def is_first_occurrence(user_id: str, event_type: str, topic_key: str) -> bool:
-    from .userdb import db
-
     key = _normalize_topic_key(topic_key)
     if not key:
         return False
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT 1 FROM first_occurrences WHERE user_id=? AND event_type=? AND topic_key=?",
-            (user_id, event_type, key),
-        ).fetchone()
-    return row is None
+    return memory_repo.is_first_occurrence(user_id, event_type, key)
 
 
 def forget_for_source(user_id: str, *, fact_id: int | None = None,
@@ -356,29 +298,16 @@ def forget_for_source(user_id: str, *, fact_id: int | None = None,
 
     即时重算语义：derive/评分每次现算，删除后下一次评估不再引用已删源。
     """
-    from .userdb import db
-
     removed = {"policy": 0, "annotations": 0, "first_occurrences": 0}
-    with db._lock:
+    with gateway.transaction():
         if fact_id is not None:
-            for table in ("memory_policy", "memory_annotations"):
-                cur = db.conn.execute(
-                    f"DELETE FROM {table} WHERE user_id=? AND fact_id=?",
-                    (user_id, int(fact_id)),
-                )
-                removed["policy" if table == "memory_policy" else "annotations"] += cur.rowcount
+            counts = memory_repo.forget_fact(user_id, int(fact_id))
+            removed["policy"] += counts["policy"]
+            removed["annotations"] += counts["annotations"]
         if source_event_id is not None:
-            cur = db.conn.execute(
-                "DELETE FROM memory_annotations WHERE user_id=? AND source_event_id=?",
-                (user_id, int(source_event_id)),
-            )
-            removed["annotations"] += cur.rowcount
-            cur = db.conn.execute(
-                "DELETE FROM first_occurrences WHERE user_id=? AND source_event_id=?",
-                (user_id, int(source_event_id)),
-            )
-            removed["first_occurrences"] = cur.rowcount
-        db.conn.commit()
+            counts = memory_repo.forget_source_event(user_id, int(source_event_id))
+            removed["annotations"] += counts["annotations"]
+            removed["first_occurrences"] = counts["first_occurrences"]
     if any(removed.values()):
         logger.info("[记忆显著度] 源删除级联 user={} removed={}", user_id, removed)
     return removed
@@ -394,43 +323,35 @@ def fact_anchored_to_event(user_id: str, fact_id: int, *,
     特殊日子/记忆纠正）；观察起点之后新落库的事实才需判定，旧事实不因此
     迟到升层。跨人格由事件查询天然隔离。
     """
-    from .userdb import db
-
     moment = now or datetime.now()
-    with db._lock:
-        fact = db.conn.execute(
-            "SELECT source_message_ids, ts FROM facts "
-            "WHERE user_id=? AND id=?",
-            (user_id, int(fact_id)),
-        ).fetchone()
-        if fact is None:
-            return False
-        # 事实落库时间即观察锚（facts 无 created_at 列，ts 即创建时刻）。
+    fact = memory_repo.fact_anchor_row(user_id, int(fact_id))
+    if fact is None:
+        return False
+    # 事实落库时间即观察锚（facts 无 created_at 列，ts 即创建时刻）。
+    try:
+        base = datetime.fromisoformat(str(fact["ts"]))
+    except (TypeError, ValueError):
+        base = None
+    if base is None:
         try:
-            base = datetime.fromisoformat(str(fact["ts"]))
-        except (TypeError, ValueError):
-            base = None
-        if base is None:
-            try:
-                ids = json.loads(fact["source_message_ids"] or "[]")
-            except json.JSONDecodeError:
-                ids = []
-            if ids:
-                row = db.conn.execute(
-                    "SELECT ts FROM messages WHERE user_id=? AND id=?",
-                    (user_id, int(ids[0])),
-                ).fetchone()
-                if row is not None:
-                    try:
-                        base = datetime.fromisoformat(str(row["ts"]))
-                    except (TypeError, ValueError):
-                        base = None
-        if base is None:
-            return False
-        window_start = (base - timedelta(hours=_ANCHOR_WINDOW_HOURS)).isoformat(timespec="seconds")
-        window_end = (base + timedelta(hours=_ANCHOR_WINDOW_HOURS)).isoformat(timespec="seconds")
-        hit = db.conn.execute(
-            "SELECT 1 FROM relationship_events WHERE user_id=? AND status='active' "
+            ids = json.loads(fact["source_message_ids"] or "[]")
+        except json.JSONDecodeError:
+            ids = []
+        if ids:
+            source_ts = conversation_repo.message_ts(user_id, int(ids[0]))
+            if source_ts is not None:
+                try:
+                    base = datetime.fromisoformat(str(source_ts))
+                except (TypeError, ValueError):
+                    base = None
+    if base is None:
+        return False
+    window_start = (base - timedelta(hours=_ANCHOR_WINDOW_HOURS)).isoformat(timespec="seconds")
+    window_end = (base + timedelta(hours=_ANCHOR_WINDOW_HOURS)).isoformat(timespec="seconds")
+    # relationship_events 归事件域，本模块只做只读存在性判定（不接管它的写入）。
+    with gateway.read() as conn:
+        hit = conn.execute(
+            "SELECT 1 FROM relationship_events WHERE user_id = ? AND status = 'active' "
             "AND (expires_at IS NULL OR expires_at > ?) "
             "AND occurred_at BETWEEN ? AND ? LIMIT 1",
             (user_id, moment.isoformat(timespec="seconds"), window_start, window_end),
@@ -447,25 +368,16 @@ def reevaluate_fact_from_sources(user_id: str, fact_id: int, *,
     该约束由 observe_fact 承担，本函数只消费已有 policy 的事实。
     """
     from .features import flag
-    from .userdb import db
 
     if not flag("memory_salience_enabled"):
         return None
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT 1 FROM memory_policy WHERE user_id=? AND fact_id=?",
-            (user_id, int(fact_id)),
-        ).fetchone()
-        if row is None:
-            return None
-        ids = db.conn.execute(
-            "SELECT source_message_ids FROM memory_policy WHERE user_id=? AND fact_id=?",
-            (user_id, int(fact_id)),
-        ).fetchone()
-    message_ids = []
-    if ids is not None:
+    if not memory_repo.policy_exists(user_id, int(fact_id)):
+        return None
+    raw_ids = memory_repo.policy_source_message_ids(user_id, int(fact_id))
+    message_ids: list[int] = []
+    if raw_ids is not None:
         try:
-            message_ids = [int(i) for i in json.loads(ids["source_message_ids"] or "[]")]
+            message_ids = [int(i) for i in json.loads(raw_ids or "[]")]
         except (json.JSONDecodeError, TypeError, ValueError):
             message_ids = []
     policy = observe_fact(user_id, fact_id, message_ids, now=now)
@@ -478,20 +390,9 @@ def reevaluate_fact_from_sources(user_id: str, fact_id: int, *,
             anchor=True,
             distinct_days=int(policy["distinct_days"]),
             first_event=bool(policy["first_event"]),
-            pinned=bool(policy and _fact_pinned(user_id, fact_id)),
+            pinned=bool(policy and memory_repo.fact_pinned(user_id, fact_id)),
         )
     return policy
-
-
-def _fact_pinned(user_id: str, fact_id: int) -> bool:
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT pinned FROM facts WHERE user_id=? AND id=?",
-            (user_id, int(fact_id)),
-        ).fetchone()
-    return bool(row and row["pinned"])
 
 
 def reevaluate_recent_facts_after_event(user_id: str, *,
@@ -503,8 +404,6 @@ def reevaluate_recent_facts_after_event(user_id: str, *,
     observe_fact 已在提炼链路建立 policy；这里把「与真实关系事件同时段
     产生」的锚点信号补进评分。返回重评条数；任何失败不外溢。
     """
-    from .userdb import db
-
     moment = now or datetime.now()
     try:
         event_dt = datetime.fromisoformat(str(occurred_at))
@@ -512,19 +411,11 @@ def reevaluate_recent_facts_after_event(user_id: str, *,
         return 0
     window_start = (event_dt - timedelta(hours=_ANCHOR_WINDOW_HOURS)).isoformat(timespec="seconds")
     window_end = (event_dt + timedelta(hours=_ANCHOR_WINDOW_HOURS)).isoformat(timespec="seconds")
-    with db._lock:
-        rows = db.conn.execute(
-            "SELECT p.fact_id FROM memory_policy p JOIN facts f "
-            "ON f.user_id=p.user_id AND f.id=p.fact_id "
-            "WHERE p.user_id=? AND f.status='active' AND f.pinned=0 "
-            "AND p.relationship_anchor=0 "
-            "AND f.ts BETWEEN ? AND ?",
-            (user_id, window_start, window_end),
-        ).fetchall()
+    fact_ids = memory_repo.policy_fact_ids_in_window(user_id, window_start, window_end)
     count = 0
-    for row in rows:
+    for fact_id in fact_ids:
         try:
-            policy = reevaluate_fact_from_sources(user_id, int(row["fact_id"]), now=moment)
+            policy = reevaluate_fact_from_sources(user_id, int(fact_id), now=moment)
             if policy is not None:
                 count += 1
         except Exception:
@@ -540,11 +431,10 @@ def note_event_for_first_occurrence(user_id: str, event_id: int,
     做与 promise_hash 同款规范化后唯一；同一 (event_type, topic) 后续
     事件不再吃首次加成。源删除时标记随事件级联消失。
     """
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT object FROM relationship_events WHERE user_id=? AND id=?",
+    # relationship_events 归事件域：这里只读一列主题，写入仍在事件域模块。
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT object FROM relationship_events WHERE user_id = ? AND id = ?",
             (user_id, int(event_id)),
         ).fetchone()
     if row is None:
@@ -568,28 +458,11 @@ def lifecycle_for_facts(user_id: str, fact_ids: list[int], *,
     是否被用户亲手确认过。不返回 score 或权重等算法内部值；非 active 与
     never_surface 事实直接跳过（二次授权：后端返回时再查一次权威状态）。
     """
-    from .userdb import db
-
     clean = sorted({int(i) for i in fact_ids if int(i) > 0})
     if not clean:
         return {}
-    placeholders = ",".join("?" for _ in clean)
-    with db._lock:
-        rows = db.conn.execute(
-            f"SELECT f.id, f.content, f.pinned, f.expires_at, f.status, f.surface_policy, "
-            f"f.confidence, f.verified_at, p.tier, p.legacy, p.first_observed_at "
-            f"FROM facts f LEFT JOIN memory_policy p "
-            f"ON p.user_id=f.user_id AND p.fact_id=f.id "
-            f"WHERE f.user_id=? AND f.id IN ({placeholders})",
-            (user_id, *clean),
-        ).fetchall()
-        teaching = db.conn.execute(
-            f"SELECT DISTINCT fact_id FROM memory_annotations "
-            f"WHERE user_id=? AND role='assistant' AND origin='user_teaching' "
-            f"AND fact_id IN ({placeholders})",
-            (user_id, *clean),
-        ).fetchall()
-    taught_ids = {int(r["fact_id"]) for r in teaching}
+    rows = memory_repo.facts_with_policy(user_id, clean)
+    taught_ids = memory_repo.teaching_fact_ids(user_id, clean)
     result: dict[int, dict] = {}
     for row in rows:
         if row["status"] != "active" or row["surface_policy"] == "never_surface":
@@ -656,23 +529,13 @@ def expiring_soon_candidates(user_id: str, *, within_days: int = 3,
     主动仲裁），本函数只做确定性查询。到期后绝不靠墓碑复原原文。
     """
     from .features import flag
-    from .userdb import db
 
     if not flag("memory_lifecycle_enabled") or not flag("memory_salience_enabled"):
         return []
     moment = now or datetime.now()
     now_iso = moment.isoformat(timespec="seconds")
     horizon = (moment + timedelta(days=within_days)).isoformat(timespec="seconds")
-    with db._lock:
-        rows = db.conn.execute(
-            "SELECT f.id, f.content, f.pinned, f.expires_at, f.status, f.surface_policy, "
-            "f.confidence, f.verified_at, p.tier, p.legacy, p.first_observed_at "
-            "FROM facts f LEFT JOIN memory_policy p "
-            "ON p.user_id=f.user_id AND p.fact_id=f.id "
-            "WHERE f.user_id=? AND f.status='active' AND f.pinned=0 "
-            "AND f.surface_policy != 'never_surface'",
-            (user_id,),
-        ).fetchall()
+    rows = memory_repo.facts_with_policy(user_id, eligible_only=True)
     candidates: list[dict] = []
     for row in rows:
         expires = row["expires_at"]
@@ -695,23 +558,16 @@ def expiring_soon_candidates(user_id: str, *, within_days: int = 3,
 # ---- 观察期查询（shadow 评估用） ----
 
 def tier_distribution(user_id: str) -> dict:
-    from .userdb import db
-
-    with db._lock:
-        rows = db.conn.execute(
-            "SELECT tier, COUNT(*) AS n FROM memory_policy WHERE user_id=? GROUP BY tier",
-            (user_id,),
-        ).fetchall()
-    return {str(r["tier"]): int(r["n"]) for r in rows}
+    return memory_repo.tier_distribution(user_id)
 
 
 def short_retention_days(content: str) -> int:
-    """确定性的类别候选：临时事件一天、当前状态七天、其余短期三十天。"""
-    if re.search(r"今天|今晚|此刻|临时", content):
-        return 1
-    if re.search(r"最近|当前|这周|正在|这几天", content):
-        return 7
-    return 30
+    """确定性类别候选：临时事件一天、当前状态七天、其余短期三十天。
+
+    实体在 ``memory_repo``（``policy_expired_ids`` 也用同一份），这里委托，
+    保证展示层与真删判定不会各算一套。
+    """
+    return _repo_retention_days(content)
 
 
 def policy_expired_ids(user_id: str, *, now: datetime | None = None,
@@ -720,32 +576,11 @@ def policy_expired_ids(user_id: str, *, now: datetime | None = None,
 
     无观察起点的旧 policy、legacy、long 和 pinned 不受此自动期限影响。
     关闭生命周期开关即保持 shadow；不复制或改写事实正文与原始期限。
-    """
-    from .features import flag
-    from .userdb import db
 
-    if not flag("memory_lifecycle_enabled") or not flag("memory_salience_enabled"):
+    SQL 实体在 ``memory_repo.policy_expired_ids``（userdb 也直接调它，从而
+    不再需要 import 本模块）。``database`` 参数为旧签名保留：连接所有权已
+    收归 ``DatabaseGateway``，读写恒定走全局网关。
+    """
+    if not memory_expiry_gate():
         return set()
-    database = database or db
-    moment = now or datetime.now()
-    expired: set[int] = set()
-    with database._lock:
-        rows = database.conn.execute(
-            "SELECT f.id, f.content, p.first_observed_at FROM facts f "
-            "JOIN memory_policy p ON p.user_id=f.user_id AND p.fact_id=f.id "
-            "WHERE f.user_id=? AND f.status='active' AND f.pinned=0 "
-            "AND f.expires_at IS NULL "
-            "AND p.tier='short' AND p.legacy=0 AND p.first_observed_at IS NOT NULL",
-            (user_id,),
-        ).fetchall()
-    for row in rows:
-        try:
-            start = datetime.fromisoformat(row["first_observed_at"])
-            if start.tzinfo is not None:
-                start = start.astimezone().replace(tzinfo=None)
-            local_now = moment.astimezone().replace(tzinfo=None) if moment.tzinfo else moment
-            if start + timedelta(days=short_retention_days(row["content"])) <= local_now:
-                expired.add(int(row["id"]))
-        except (ValueError, TypeError):
-            continue  # 无法解释旧时间时保守保留，绝不批量删除
-    return expired
+    return memory_repo.policy_expired_ids(user_id, now=now)

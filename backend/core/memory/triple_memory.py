@@ -11,6 +11,7 @@ import re
 from collections import Counter
 from datetime import datetime
 
+from ...storage.db_gateway import gateway
 from ..log import logger
 from ..userdb import db
 
@@ -103,34 +104,33 @@ def save_triples(user_id: str, triples: list[list[str]], source_msg: str = "") -
     now = datetime.now().isoformat(timespec="seconds")
     count = 0
     inserted_ids: list[int] = []
-    with db._lock:
+    with gateway.transaction() as conn:
         for t in triples:
             if len(t) < 5:
                 continue
             sub, st, pred, obj, ot = t[:5]
-            dup = db.conn.execute(
+            dup = conn.execute(
                 "SELECT id FROM triples WHERE user_id=? AND subject=? AND predicate=? AND object=?",
                 (user_id, sub, pred, obj),
             ).fetchone()
             if dup:
                 continue
-            cur = db.conn.execute(
+            cur = conn.execute(
                 "INSERT INTO triples (user_id, subject, subject_type, predicate, object, object_type, source_msg, created_at) VALUES (?,?,?,?,?,?,?,?)",
                 (user_id, sub, st, pred, obj, ot, source_msg[:200], now),
             )
             inserted_ids.append(cur.lastrowid)
             count += 1
-        db.conn.commit()
     # 异步建向量索引（triples kind）
     if inserted_ids:
         import asyncio
-        from . import vector_store as vec
+        import backend.core.memory.vector_store as vec
         from .engine import _spawn
 
         def _idx():
             for rid in inserted_ids:
-                with db._lock:
-                    row = db.conn.execute(
+                with gateway.read() as conn:
+                    row = conn.execute(
                         "SELECT subject, predicate, object FROM triples WHERE id=?", (rid,)
                     ).fetchone()
                 if row:
@@ -144,8 +144,8 @@ def save_triples(user_id: str, triples: list[list[str]], source_msg: str = "") -
 
 def query_triples(user_id: str, query: str, top_k: int = _RETRIEVE_TOP_K) -> list[tuple[str, str, str, str, str]]:
     """检索与 query 相关的五元组。向量语义优先，TF-IDF 兜底。"""
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT id, subject, subject_type, predicate, object, object_type FROM triples WHERE user_id=?",
             (user_id,),
         ).fetchall()
@@ -156,7 +156,7 @@ def query_triples(user_id: str, query: str, top_k: int = _RETRIEVE_TOP_K) -> lis
     scored_ids: list[int] = []
     # ① Chroma 向量语义召回
     try:
-        from . import vector_store as vec
+        import backend.core.memory.vector_store as vec
 
         hits = vec.search(user_id, query, top_k, "triples")
         for h in hits:

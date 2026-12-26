@@ -21,6 +21,7 @@ import json
 import math
 from datetime import datetime, timedelta
 
+from .deferred import module as _deferred_module
 from .log import logger
 
 STYLES: tuple[str, ...] = ("companion", "playful", "confidant", "growth", "romantic")
@@ -78,11 +79,13 @@ def record_evidence(user_id: str, event_id: int, event_type: str, *,
     if any(s == "romantic" for s in styles):
         order = _STAGE_ORDER.get(stage or "", 0)
         if stage is None:
-            # 未显式给阶段时读当前阶段
+            # 未显式给阶段时读当前阶段。
+            # Slice 1.5b-1：affection 单向依赖本模块（事件入账后登记气质证据），本模块
+            # 静态 import 回去就成环：affection → fact_decay → fact_lifecycle →
+            # relationship_events → relationship_style → affection。运行时按名取属性，
+            # 与原来的函数内 import 等价（patch.object(affection, "display") 照样跟随）。
             try:
-                from .affection import display
-
-                stage = str(display(user_id).get("stage") or "初识")
+                stage = str(_deferred_module("affection").display(user_id).get("stage") or "初识")
             except Exception:
                 stage = "初识"
             order = _STAGE_ORDER.get(stage, 0)

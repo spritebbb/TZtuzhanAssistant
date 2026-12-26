@@ -26,6 +26,7 @@ import uuid
 from collections import OrderedDict
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
 from .external_content import wrap_untrusted
 from .log import logger
 from .persona import build_system_prompt
@@ -431,8 +432,8 @@ async def save_session(
     now = datetime.now().isoformat(timespec="seconds")
     sid = (session_id or uuid.uuid4().hex[:12])[:32]
     turns_json = json.dumps(turns, ensure_ascii=False)
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "INSERT INTO tavern_sessions (id, user_id, card_name, summary, turns_json, played_at, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET "
@@ -440,7 +441,6 @@ async def save_session(
             "WHERE tavern_sessions.user_id=excluded.user_id",
             (sid, user_id, card_name, summary, turns_json, now, now),  # P3-47：跨命名空间不复用他人局
         )
-        db.conn.commit()
 
     # 长期记忆 + 向量索引（recall 在普通聊天检索的就是这条）；失败不回滚落库
     memory_text = f"我们一起玩了酒馆故事《{card_name or '无名'}》：{summary}"
@@ -476,8 +476,8 @@ def _normalise_transcript_full(transcript: list[dict] | None) -> list[dict]:
 
 def list_sessions(user_id: str, limit: int = 10) -> list[dict]:
     limit = max(1, min(int(limit), 50))
-    with db_lock():
-        rows = db_conn().execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT id, card_name, summary, played_at FROM tavern_sessions "
             "WHERE user_id = ? ORDER BY played_at DESC LIMIT ?",
             (user_id, limit),
@@ -489,15 +489,15 @@ def list_sessions(user_id: str, limit: int = 10) -> list[dict]:
 
 
 def db_lock():
+    """兼容旧引用：返回网关的那把可重入锁（gateway.read()/transaction() 同一把）。"""
     from .userdb import db
 
     return db._lock
 
 
 def db_conn():
-    from .userdb import db
-
-    return db.conn
+    """兼容旧引用：返回网关当前连接（需要持锁时请改用 gateway.read()/transaction()）。"""
+    return gateway.conn
 
 
 def tavern_context(user_id: str, query: str) -> str:

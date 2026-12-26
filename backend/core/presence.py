@@ -5,8 +5,8 @@ from datetime import datetime
 
 from . import schedule
 from .affection import bond_level_dimensions, dimensions_of, dimensions_stage
-from .focus import focus_in_progress
 from .persona_profiles import active_id, active_profile
+from .presence_base import base_presence, focus_in_progress
 from .state import load_state
 
 
@@ -18,21 +18,19 @@ def _energy_band(value: int) -> str:
     return "high"
 
 
+# 「基础在场值」的定义已下沉到 ``presence_base.py``（Slice 1.5b-1）：
+# ``sleep_gate`` 判「现在是否在休息」要读它，而本模块又要 import ``sleep_gate``
+# 做唤醒覆盖——两边互相 import 就是导入环。这里保留 ``_presence`` 这个名字
+# （旧调用点/旧测试按它找），实现交给 presence_base 的唯一一份。
+#
+# Slice 1.5b-2：``focus_in_progress`` 也由本模块再导出（取自 presence_base，边不变），
+# 并在**每次调用**时把它作为 ``focus_check`` 传下去——传的是「本模块当前属性」，
+# 所以 ``patch.object(presence, "focus_in_progress", ...)`` 能照样命中
+# （用例一直是这么打的；名字缺失时 patch 会直接 AttributeError）。
 def _presence(user_id: str, activity: dict, state, *, now: datetime) -> str:
-    if focus_in_progress(user_id):
-        return "focus"
-    if state.resting or activity.get("activity") == "sleeping":
-        return "rest"
-    try:
-        from .life_templates import active_outing
-
-        if active_outing(user_id, now=now) is not None:
-            return "announced_offline"
-    except Exception:
-        pass
-    if activity.get("location_id") == "P-00":
-        return "mobile"
-    return schedule.current_presence(user_id)
+    return base_presence(
+        user_id, activity, state, now=now, focus_check=focus_in_progress
+    )
 
 
 def _with_wake_override(user_id: str, value: str, *, now: datetime) -> str:

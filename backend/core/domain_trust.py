@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
+from .hooks import affection_dimensions, register_affection_changed_hook
 from .log import logger
 
 DOMAINS: tuple[str, ...] = ("emotional", "task", "privacy", "promise", "humor")
@@ -49,10 +51,11 @@ def _now() -> str:
 
 
 def _global_trust(user_id: str) -> int:
+    # Slice 1.5b-1：二维读数由 affection 在导入期经 register_affection_dimensions_hook
+    # 注入，本模块零 import affection（否则与「入账后回调本模块」构成导入环）。
+    # 没有实现方时与旧行为一致：读不到就按 0 播种。
     try:
-        from .affection import dimensions_of
-
-        return int(dimensions_of(user_id)[0])
+        return int(affection_dimensions(user_id)[0])
     except Exception:
         return 0
 
@@ -61,20 +64,19 @@ def _ensure_snapshot(user_id: str, domain: str) -> int:
     """首次领域值 = 当前全局 trust（不是 0）。"""
     from .userdb import db
 
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.transaction() as conn:
+        row = conn.execute(
             "SELECT value FROM domain_trust_snapshot WHERE user_id=? AND domain=?",
             (user_id, domain),
         ).fetchone()
         if row is not None:
             return int(row["value"])
         value = max(0, min(100, _global_trust(user_id)))
-        db.conn.execute(
+        conn.execute(
             "INSERT OR IGNORE INTO domain_trust_snapshot "
             "(user_id, domain, value, version, updated_at) VALUES (?, ?, ?, 0, ?)",
             (user_id, domain, value, _now()),
         )
-        db.conn.commit()
     return value
 
 
@@ -82,8 +84,8 @@ def _daily_total(user_id: str, domain: str) -> int:
     from .userdb import db
 
     day = datetime.now().date().isoformat()
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT COALESCE(SUM(delta), 0) AS total FROM domain_trust_events "
             "WHERE user_id=? AND domain=? AND reverted_at IS NULL AND occurred_at >= ?",
             (user_id, domain, f"{day}T00:00:00"),
@@ -99,8 +101,8 @@ def apply_domain_event(user_id: str, event_id: int, rule_id: str) -> dict | None
     domain, delta = rule
     from .userdb import db
 
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "INSERT OR IGNORE INTO domain_trust_events "
             "(user_id, event_id, domain, delta, rule_version, occurred_at) "
             "VALUES (?, ?, ?, 0, ?, ?)",
@@ -117,18 +119,17 @@ def apply_domain_event(user_id: str, event_id: int, rule_id: str) -> dict | None
             applied = max(0, min(delta, room))
         else:
             applied = min(0, max(delta, -_DAILY_CAP - used))
-        db.conn.execute(
+        conn.execute(
             "UPDATE domain_trust_events SET delta=? WHERE id=?",
             (applied, int(cur.lastrowid)),
         )
         current = _ensure_snapshot(user_id, domain)
         value = max(0, min(100, current + applied))
-        db.conn.execute(
+        conn.execute(
             "UPDATE domain_trust_snapshot SET value=?, version=version+1, updated_at=? "
             "WHERE user_id=? AND domain=?",
             (value, _now(), user_id, domain),
         )
-        db.conn.commit()
     logger.info("[领域信任] {} {} {} → {}", user_id, domain, applied, value)
     return {"domain": domain, "delta": applied, "value": value, "idempotent": False}
 
@@ -142,12 +143,12 @@ def get_snapshot(user_id: str) -> dict:
     """
     from .userdb import db
 
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT domain, value FROM domain_trust_snapshot WHERE user_id=?",
             (user_id,),
         ).fetchall()
-        source_rows = db.conn.execute(
+        source_rows = conn.execute(
             "SELECT domain, event_id, delta, occurred_at FROM domain_trust_events "
             "WHERE user_id=? AND reverted_at IS NULL ORDER BY id DESC",
             (user_id,),
@@ -180,13 +181,12 @@ def reset_domain(user_id: str, domain: str) -> bool:
     from .userdb import db
 
     value = max(0, min(100, _global_trust(user_id)))
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "UPDATE domain_trust_snapshot SET value=?, version=version+1, updated_at=? "
             "WHERE user_id=? AND domain=?",
             (value, _now(), user_id, domain),
         )
-        db.conn.commit()
     return True
 
 
@@ -202,3 +202,14 @@ def behavior_hint(user_id: str) -> dict[str, float]:
     if snapshot.get("task", 100) < 40:
         hint["initiative"] = -0.05
     return hint
+
+
+# Slice 1.5b-1：登记给 affection 的「事件入账完成」回调。
+# affection 只 fire，不认识本模块；本模块也只经 hooks 读全局 trust，不认识 affection。
+# ⚠️ 登记薄转发函数而不是 apply_domain_event 本身：后者会在登记那一刻把引用钉死，
+# patch("backend.core.domain_trust.apply_domain_event") 就不再跟随。
+def _affection_changed_entry(user_id: str, event_id: int, rule_id: str) -> None:
+    apply_domain_event(user_id, int(event_id), rule_id)
+
+
+register_affection_changed_hook(_affection_changed_entry)

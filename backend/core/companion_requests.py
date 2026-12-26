@@ -21,6 +21,7 @@ import json
 import re
 from datetime import datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .log import logger
 
 KINDS: tuple[str, ...] = ("song_choice", "book_choice")
@@ -72,8 +73,8 @@ def _recent_request_exists(user_id: str, *, now: datetime) -> bool:
     from .userdb import db
 
     cutoff = (now - timedelta(days=WEEKLY_LIMIT_DAYS)).isoformat(timespec="seconds")
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT 1 FROM companion_requests WHERE user_id=? AND created_at >= ? LIMIT 1",
             (user_id, cutoff),
         ).fetchone()
@@ -84,8 +85,8 @@ def _latest_life_event(user_id: str) -> int | None:
     """生活源锚：她最近的虚构日常事件（没有就不开口，不凭空要东西）。"""
     from .userdb import db
 
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT id FROM character_life_events WHERE user_id=? "
             "ORDER BY occurred_at DESC, id DESC LIMIT 1",
             (user_id,),
@@ -111,20 +112,19 @@ def maybe_create_candidate(user_id: str, *, now: datetime | None = None) -> int 
     from .userdb import db
 
     kind = KINDS[0] if int(trust + intimacy) % 2 == 0 else KINDS[1]
-    with db._lock:
-        exists = db.conn.execute(
+    with gateway.transaction() as conn:
+        exists = conn.execute(
             "SELECT 1 FROM companion_requests WHERE user_id=? AND life_event_id=? LIMIT 1",
             (user_id, life_event_id),
         ).fetchone()
         if exists is not None:
             return None
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO companion_requests "
             "(user_id, life_event_id, kind, status, created_at, updated_at) "
             "VALUES (?, ?, ?, 'candidate', ?, ?)",
             (user_id, life_event_id, kind, _iso(moment), _iso(moment)),
         )
-        db.conn.commit()
     logger.info("[求助] 挂上候选 #{}（{}）", cur.lastrowid, kind)
     return int(cur.lastrowid)
 
@@ -135,8 +135,8 @@ def pending_candidate(user_id: str, *, now: datetime | None = None) -> dict | No
 
     moment = _now(now)
     expire_stale(user_id, now=moment)
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT * FROM companion_requests WHERE user_id=? AND status='candidate' "
             "ORDER BY id LIMIT 1",
             (user_id,),
@@ -150,8 +150,8 @@ def active_offer(user_id: str, *, now: datetime | None = None) -> dict | None:
 
     moment = _now(now)
     expire_stale(user_id, now=moment)
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT * FROM companion_requests WHERE user_id=? AND status='offered' "
             "AND expires_at > ? ORDER BY id DESC LIMIT 1",
             (user_id, _iso(moment)),
@@ -164,14 +164,13 @@ def mark_offered(user_id: str, request_id: int, *, now: datetime | None = None) 
     from .userdb import db
 
     moment = _now(now)
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE companion_requests SET status='offered', offered_at=?, expires_at=?, "
             "updated_at=? WHERE user_id=? AND id=? AND status='candidate'",
             (_iso(moment), _iso(moment + timedelta(hours=OFFER_TTL_HOURS)),
              _iso(moment), user_id, int(request_id)),
         )
-        db.conn.commit()
     return bool(cur.rowcount)
 
 
@@ -180,20 +179,19 @@ def expire_stale(user_id: str, *, now: datetime | None = None) -> int:
     from .userdb import db
 
     moment = _now(now)
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE companion_requests SET status='expired', updated_at=? "
             "WHERE user_id=? AND status='offered' AND expires_at <= ?",
             (_iso(moment), user_id, _iso(moment)),
         )
-        db.conn.execute(
+        conn.execute(
             "UPDATE companion_requests SET status='dismissed', updated_at=? "
             "WHERE user_id=? AND status IN ('candidate','offered') AND life_event_id IS NOT NULL "
             "AND NOT EXISTS (SELECT 1 FROM character_life_events e "
             "                WHERE e.id = companion_requests.life_event_id AND e.user_id = ?)",
             (_iso(moment), user_id, user_id),
         )
-        db.conn.commit()
     return int(cur.rowcount)
 
 
@@ -201,13 +199,12 @@ def dismiss_for_source(user_id: str, life_event_id: int) -> int:
     """生活源被删除：未完成的请求直接失效（已接受的产物保留）。"""
     from .userdb import db
 
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE companion_requests SET status='dismissed', updated_at=? "
             "WHERE user_id=? AND life_event_id=? AND status IN ('candidate','offered')",
             (_iso(_now()), user_id, int(life_event_id)),
         )
-        db.conn.commit()
     return int(cur.rowcount)
 
 
@@ -237,22 +234,21 @@ def _write_artifact(user_id: str, request: dict, reply_text: str) -> dict | None
         f"你替她挑的{label}：{choice}" if choice else f"你答应帮她挑一个{label}。"
     )
     now = _iso(_now())
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.transaction() as conn:
+        row = conn.execute(
             "SELECT COALESCE(MAX(source_id), 0) AS max_id FROM artifacts "
             "WHERE user_id = ? AND source_type = 'fiction'",
             (user_id,),
         ).fetchone()
         source_id = int(row["max_id"]) + 1
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO artifacts (user_id, artifact_type, source_type, source_id, "
             "title, content, version, created_at, updated_at, status) "
             "VALUES (?, ?, 'fiction', ?, ?, ?, 1, ?, ?, 'active')",
             (user_id, _ARTIFACT_TYPE.get(kind, "companion_choice"), source_id,
              title, content, now, now),
         )
-        db.conn.commit()
-        row = db.conn.execute(
+        row = conn.execute(
             "SELECT id, artifact_type, title, content, created_at FROM artifacts WHERE id=?",
             (int(cur.lastrowid),),
         ).fetchone()
@@ -268,8 +264,8 @@ def respond(user_id: str, request_id: int, action: str, *,
     if action not in {"accept", "decline"}:
         raise CompanionRequestError(f"未知动作：{action}")
     moment = _now(now)
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.transaction() as conn:
+        row = conn.execute(
             "SELECT * FROM companion_requests WHERE user_id=? AND id=?",
             (user_id, int(request_id)),
         ).fetchone()
@@ -281,12 +277,11 @@ def respond(user_id: str, request_id: int, action: str, *,
         if current["status"] not in {"candidate", "offered"}:
             raise CompanionRequestError(f"状态不可回应：{current['status']}")
         status = "accepted" if action == "accept" else "declined"
-        db.conn.execute(
+        conn.execute(
             "UPDATE companion_requests SET status=?, response_message_id=?, updated_at=? "
             "WHERE user_id=? AND id=?",
             (status, message_id, _iso(moment), user_id, int(request_id)),
         )
-        db.conn.commit()
     artifact = None
     if status == "accepted":
         try:
@@ -313,8 +308,8 @@ def respond_to_reply(user_id: str, text: str, *, message_id: int | None = None,
 def list_requests(user_id: str, *, limit: int = 20) -> list[dict]:
     from .userdb import db
 
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT * FROM companion_requests WHERE user_id=? ORDER BY id DESC LIMIT ?",
             (user_id, max(1, min(100, int(limit)))),
         ).fetchall()

@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from . import relationship_events
 from .userdb import db
 
@@ -83,11 +84,12 @@ def _now() -> str:
 
 def _start_date_locked(user_id: str) -> str | None:
     """最早一条持久化 user 消息的本地日期；没有则 None。"""
-    row = db.conn.execute(
-        "SELECT date(ts) AS d FROM messages WHERE user_id = ? AND role = 'user' "
-        "ORDER BY ts ASC, id ASC LIMIT 1",
-        (user_id,),
-    ).fetchone()
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT date(ts) AS d FROM messages WHERE user_id = ? AND role = 'user' "
+            "ORDER BY ts ASC, id ASC LIMIT 1",
+            (user_id,),
+        ).fetchone()
     return str(row["d"]) if row is not None and row["d"] else None
 
 
@@ -119,14 +121,15 @@ def _split_cap(rows: list, key: str) -> tuple[list, dict]:
 
 
 def _section_events_locked(user_id: str, cutoff_date: str):
-    rows = db.conn.execute(
-        "SELECT id, event_type, object, occurred_at, COUNT(*) OVER() AS total_count "
-        "FROM relationship_events "
-        "WHERE user_id = ? AND status = 'active' AND privacy = 'normal' "
-        "AND date(occurred_at) <= ? AND (expires_at IS NULL OR date(expires_at) > ?) "
-        "ORDER BY occurred_at ASC, id ASC LIMIT ?",
-        (user_id, cutoff_date, cutoff_date, _CAPS["relationship_events"]),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT id, event_type, object, occurred_at, COUNT(*) OVER() AS total_count "
+            "FROM relationship_events "
+            "WHERE user_id = ? AND status = 'active' AND privacy = 'normal' "
+            "AND date(occurred_at) <= ? AND (expires_at IS NULL OR date(expires_at) > ?) "
+            "ORDER BY occurred_at ASC, id ASC LIMIT ?",
+            (user_id, cutoff_date, cutoff_date, _CAPS["relationship_events"]),
+        ).fetchall()
     included, meta = _split_cap(list(rows), "relationship_events")
     lines: list[str] = []
     items: list[dict] = []
@@ -141,14 +144,15 @@ def _section_events_locked(user_id: str, cutoff_date: str):
 
 def _section_artifacts_locked(user_id: str, cutoff_date: str):
     # M8.6：虚构片段（source_type='fiction'）不是真实共同经历，不进纪念页。
-    rows = db.conn.execute(
-        "SELECT id, title, created_at, COUNT(*) OVER() AS total_count FROM artifacts "
-        "WHERE user_id = ? AND status = 'active' AND artifact_type != 'relationship_snapshot' "
-        "AND source_type != 'fiction' "
-        "AND date(created_at) <= ? "
-        "ORDER BY created_at ASC, id ASC LIMIT ?",
-        (user_id, cutoff_date, _CAPS["artifacts"]),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT id, title, created_at, COUNT(*) OVER() AS total_count FROM artifacts "
+            "WHERE user_id = ? AND status = 'active' AND artifact_type != 'relationship_snapshot' "
+            "AND source_type != 'fiction' "
+            "AND date(created_at) <= ? "
+            "ORDER BY created_at ASC, id ASC LIMIT ?",
+            (user_id, cutoff_date, _CAPS["artifacts"]),
+        ).fetchall()
     included, meta = _split_cap(list(rows), "artifacts")
     lines: list[str] = []
     items: list[dict] = []
@@ -160,12 +164,13 @@ def _section_artifacts_locked(user_id: str, cutoff_date: str):
 
 
 def _section_diary_locked(user_id: str, cutoff_date: str):
-    rows = db.conn.execute(
-        "SELECT id, date, content, COUNT(*) OVER() AS total_count FROM diary "
-        "WHERE user_id = ? AND date <= ? "
-        "ORDER BY date ASC, id ASC LIMIT ?",
-        (user_id, cutoff_date, _CAPS["diary"]),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT id, date, content, COUNT(*) OVER() AS total_count FROM diary "
+            "WHERE user_id = ? AND date <= ? "
+            "ORDER BY date ASC, id ASC LIMIT ?",
+            (user_id, cutoff_date, _CAPS["diary"]),
+        ).fetchall()
     included, meta = _split_cap(list(rows), "diary")
     lines: list[str] = []
     items: list[dict] = []
@@ -179,14 +184,15 @@ def _section_diary_locked(user_id: str, cutoff_date: str):
 
 
 def _section_terms_locked(user_id: str, cutoff_date: str):
-    rows = db.conn.execute(
-        "SELECT id, term, meaning, count, first_seen, COUNT(*) OVER() AS total_count "
-        "FROM user_terms "
-        "WHERE user_id = ? AND count >= 2 "
-        "AND date(first_seen) <= ? AND date(last_seen) <= ? "
-        "ORDER BY first_seen ASC, id ASC LIMIT ?",
-        (user_id, cutoff_date, cutoff_date, _CAPS["user_terms"]),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT id, term, meaning, count, first_seen, COUNT(*) OVER() AS total_count "
+            "FROM user_terms "
+            "WHERE user_id = ? AND count >= 2 "
+            "AND date(first_seen) <= ? AND date(last_seen) <= ? "
+            "ORDER BY first_seen ASC, id ASC LIMIT ?",
+            (user_id, cutoff_date, cutoff_date, _CAPS["user_terms"]),
+        ).fetchall()
     included, meta = _split_cap(list(rows), "user_terms")
     lines: list[str] = []
     items: list[dict] = []
@@ -203,13 +209,14 @@ def _section_terms_locked(user_id: str, cutoff_date: str):
 
 
 def _section_viewpoints_locked(user_id: str, cutoff_date: str):
-    rows = db.conn.execute(
-        "SELECT id, role, content, ts, COUNT(*) OVER() AS total_count "
-        "FROM activity_viewpoints "
-        "WHERE user_id = ? AND date(ts) <= ? "
-        "ORDER BY ts ASC, id ASC LIMIT ?",
-        (user_id, cutoff_date, _CAPS["activity_viewpoints"]),
-    ).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(
+            "SELECT id, role, content, ts, COUNT(*) OVER() AS total_count "
+            "FROM activity_viewpoints "
+            "WHERE user_id = ? AND date(ts) <= ? "
+            "ORDER BY ts ASC, id ASC LIMIT ?",
+            (user_id, cutoff_date, _CAPS["activity_viewpoints"]),
+        ).fetchall()
     included, meta = _split_cap(list(rows), "activity_viewpoints")
     lines: list[str] = []
     items: list[dict] = []
@@ -288,9 +295,9 @@ def _view_locked(row, *, include_content: bool) -> dict:
 
 def snapshot_state(user_id: str) -> dict:
     """只读：既有快照（含内容）+ 当前可创建的里程碑；绝不在这里创建任何东西。"""
-    with db._lock:
+    with gateway.read() as conn:
         start = _start_date_locked(user_id)
-        rows = db.conn.execute(
+        rows = conn.execute(
             "SELECT * FROM relationship_snapshots WHERE user_id = ? "
             "ORDER BY snapshot_days ASC",
             (user_id,),
@@ -327,8 +334,8 @@ def create_snapshot(user_id: str, snapshot_days: int) -> dict:
         raise RelationshipSnapshotError("天数不正确") from exc
     if days not in MILESTONE_DAYS:
         raise RelationshipSnapshotError("纪念页只有 30 / 100 / 365 天三种")
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.transaction() as conn:
+        row = conn.execute(
             "SELECT * FROM relationship_snapshots WHERE user_id = ? AND snapshot_days = ?",
             (user_id, days),
         ).fetchone()
@@ -343,7 +350,7 @@ def create_snapshot(user_id: str, snapshot_days: int) -> dict:
         cutoff = cutoff_for(start, days)
         markdown, manifest = _assemble_locked(user_id, days, start, cutoff)
         now = _now()
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO relationship_snapshots "
             "(user_id, snapshot_days, start_date, cutoff_date, generated_at, "
             "source_manifest_json, rendered_markdown, created_at, updated_at) "
@@ -353,15 +360,14 @@ def create_snapshot(user_id: str, snapshot_days: int) -> dict:
         )
         snapshot_id = int(cur.lastrowid)
         # 幂等 upsert 对应 artifact；UNIQUE(user_id, artifact_type, source_id) 兜底。
-        db.conn.execute(
+        conn.execute(
             "INSERT OR IGNORE INTO artifacts "
             "(user_id, artifact_type, source_type, source_id, title, content, version, "
             "created_at, updated_at) "
             "VALUES (?, 'relationship_snapshot', 'relationship_snapshot', ?, ?, ?, 1, ?, ?)",
             (user_id, snapshot_id, f"我们的第 {days} 天", markdown, now, now),
         )
-        db.conn.commit()
-        row = db.conn.execute(
+        row = conn.execute(
             "SELECT * FROM relationship_snapshots WHERE id = ? AND user_id = ?",
             (snapshot_id, user_id),
         ).fetchone()
@@ -374,20 +380,19 @@ def delete_snapshot(user_id: str, snapshot_days: int) -> bool:
         days = int(snapshot_days)
     except (TypeError, ValueError):
         return False
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.transaction() as conn:
+        row = conn.execute(
             "SELECT id FROM relationship_snapshots WHERE user_id = ? AND snapshot_days = ?",
             (user_id, days),
         ).fetchone()
         if row is None:
-            db.conn.commit()
             return False
         snapshot_id = int(row["id"])
-        db.conn.execute(
+        conn.execute(
             "DELETE FROM relationship_snapshots WHERE id = ? AND user_id = ?",
             (snapshot_id, user_id),
         )
-        db.conn.execute(
+        conn.execute(
             "DELETE FROM artifacts WHERE user_id = ? AND artifact_type = 'relationship_snapshot' "
             "AND source_type = 'relationship_snapshot' AND source_id = ?",
             (user_id, snapshot_id),
@@ -395,5 +400,4 @@ def delete_snapshot(user_id: str, snapshot_days: int) -> bool:
         relationship_events.invalidate_for_source(
             user_id, "relationship_snapshot", snapshot_id, commit=False
         )
-        db.conn.commit()
         return True

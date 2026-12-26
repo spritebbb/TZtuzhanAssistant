@@ -6,8 +6,9 @@
 ⚠️ 三处易错的原有行为，搬移时原样保留，不要「顺手修正」：
 1. _link_diary_sources 的时间区间是 >= 当日T00:00:00 且 < 当日T23:59:59，
    不是常见的次日零点半开区间。改成次日零点会改变当天最后两秒的归属。
-2. _link_diary_sources 直接使用 userdb.db 的 _lock 与 conn——必须继续用同一个
-   db 单例，不能新建连接或复制锁，否则来源查询与写入不在同一同步域。
+2. _link_diary_sources 的读取走 gateway.read()——它和 userdb.db 是同一把网关
+   RLock、同一条连接，必须继续经这个单例网关取库，不能新建连接或复制锁，否则
+   来源查询与写入不在同一同步域。
 3. write_daily_diary 里 _fallback_diary 被调用两次：一次用于内容为空时兜底，
    一次用于给 protect_visible_text 提供 fallback 文本；两者用途不同。
 
@@ -17,6 +18,7 @@ patch("backend.core.daily._parse_json") 的语义。
 """
 from datetime import date
 
+from ..storage.db_gateway import gateway
 from .llm import chat as _default_chat
 from .llm_json import parse_llm_json
 from .log import logger
@@ -118,13 +120,13 @@ def _link_diary_sources(user_id: str, diary_id: int, day: date) -> int:
     from .narrative_sources import link_source
 
     day_iso = day.isoformat()
-    with db._lock:
-        events = db.conn.execute(
+    with gateway.read() as conn:
+        events = conn.execute(
             "SELECT id, occurred_at FROM relationship_events WHERE user_id=? "
             "AND status='active' AND occurred_at >= ? AND occurred_at < ?",
             (user_id, f"{day_iso}T00:00:00", f"{day_iso}T23:59:59"),
         ).fetchall()
-        activities = db.conn.execute(
+        activities = conn.execute(
             "SELECT id, updated_at FROM activities WHERE user_id=? AND status='completed' "
             "AND completed_at IS NOT NULL AND completed_at >= ? AND completed_at < ?",
             (user_id, f"{day_iso}T00:00:00", f"{day_iso}T23:59:59"),

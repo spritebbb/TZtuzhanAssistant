@@ -169,16 +169,18 @@ def run(argv: list[str] | None = None) -> int:
     user_id = scoped_user_id(DEFAULT_USER_ID, persona_id)
 
     # 应用内启动补跑运行在线程池中，但仍与 API 共用全局连接。该连接不允许
-    # 两个线程交叉开启事务，因此从读取待办周期到完成认领都持有同一把可重入锁。
+    # 两个线程交叉开启事务，因此从读取待办周期到完成认领都持有同一把可重入锁
+    # （db.read() 转发给网关的 read()，持的就是网关那把 RLock；块内的写由
+    # _claim/_finish 自行提交）。
     # 独立计划任务进程之间仍由 job_runs 的租约和 SQLite 写锁协调。
-    with db._lock:
+    with db.read() as conn:
         # 窗口：--once 只处理当前小时；默认补跑缺失周期（限窗限次）
         current_hour = _utc_hour_floor(now)
         if args.once:
             periods = [_iso(current_hour)]
         else:
             window_start = current_hour - timedelta(hours=max(1, args.max_hours))
-            periods = _pending_periods(db.conn, scope_key, window_start,
+            periods = _pending_periods(conn, scope_key, window_start,
                                        min(current_hour, until), limit=args.max_hours)
             if until > current_hour:
                 periods.append(_iso(current_hour))
@@ -211,7 +213,7 @@ def run(argv: list[str] | None = None) -> int:
 
         for period in periods:
             period_dt = datetime.fromisoformat(period)
-            if not _claim(db.conn, scope_key, period, owner, now):
+            if not _claim(conn, scope_key, period, owner, now):
                 summary["skipped"] += 1
                 continue
             summary["attempted"] += 1
@@ -219,12 +221,12 @@ def run(argv: list[str] | None = None) -> int:
             try:
                 result = advance_schedule(user_id, min(period_dt + timedelta(hours=1), until))
                 summary["events"] += int(result.get("events", 0))
-                row = db.conn.execute(
+                row = conn.execute(
                     "SELECT attempt FROM job_runs WHERE scope_key=? AND job_key=? AND period_start=?",
                     (scope_key, JOB_KEY, period),
                 ).fetchone()
                 attempt = int(row["attempt"]) if row else 1
-                if _finish(db.conn, scope_key, period, owner, True, now, attempt):
+                if _finish(conn, scope_key, period, owner, True, now, attempt):
                     summary["succeeded"] += 1
                     _observe("job_finished", period, outcome="success")
                 else:
@@ -232,13 +234,13 @@ def run(argv: list[str] | None = None) -> int:
                     _observe("job_finished", period, outcome="failure", error_code="permission")
             except Exception:
                 # advance_schedule 失败时不得让未提交事务泄漏给失败状态更新。
-                db.conn.rollback()
-                row = db.conn.execute(
+                conn.rollback()
+                row = conn.execute(
                     "SELECT attempt FROM job_runs WHERE scope_key=? AND job_key=? AND period_start=?",
                     (scope_key, JOB_KEY, period),
                 ).fetchone()
                 attempt = int(row["attempt"]) if row else 1
-                _finish(db.conn, scope_key, period, owner, False, now, attempt)
+                _finish(conn, scope_key, period, owner, False, now, attempt)
                 _observe("job_finished", period, outcome="failure", error_code="pipeline_exception")
                 summary["failed"] += 1
 

@@ -184,29 +184,18 @@ def _test_auto_silent() -> None:
 
 def _test_table_registry_coverage() -> None:
     """新表五件套：双 reset 清单与关系包类别必须覆盖酒馆剧情表。"""
-    import inspect
-
     from backend.core import reset as reset_module
     from backend.core.relationship_export import CATEGORIES
 
     assert "tavern_sessions" in reset_module._TABLES, "reset 权威清单必须覆盖酒馆剧情表"
     assert "tavern_sessions" in CATEGORIES["life"], "关系包导出必须带走酒馆剧情"
-    # reset.py 的 _TABLES 与 userdb.reset() 的降级清空清单是两份、必须同步。
-    # db.reset 被 _locked 装饰器包裹（无 functools.wraps），getsource 取到的是
-    # wrapper，因此按闭包定位原始函数再断言。
-    cells = getattr(db.reset, "__closure__", None) or ()
-    raw_reset = next(
-        (
-            cell.cell_contents
-            for cell in cells
-            if callable(getattr(cell, "cell_contents", None))
-            and getattr(getattr(cell, "cell_contents", None), "__name__", "") == "reset"
-        ),
-        None,
-    )
-    assert raw_reset is not None, "无法定位 UserDB.reset 原始函数（装饰器结构变化？）"
-    assert "tavern_sessions" in inspect.getsource(raw_reset), (
-        "userdb.reset 降级清空清单必须覆盖酒馆剧情表"
+    # Phase 1 Slice 1.3a：降级清空清单不再手抄在 userdb.reset 的源码里，而是
+    # 由九仓储在 import 期登记进 reset_registry——「清单覆盖」因此直接查注册表，
+    # 比源码级 grep 更强（userdb.reset 已退化为委托 db_reset 的薄门面）。
+    from backend.foundation.reset_registry import reset_registry
+
+    assert "tavern_sessions" in reset_registry.table_names(), (
+        "reset_registry 必须覆盖酒馆剧情表（userdb.reset 的降级清空路径按它清表）"
     )
     print("[OK] 清单覆盖：reset 双清单与关系包类别均含 tavern_sessions")
 

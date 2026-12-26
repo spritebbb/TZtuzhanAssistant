@@ -17,6 +17,10 @@
   批量候选进入既有管理入口的 BatchGate（一次确认一条、逐条可拒）；
 - 拒绝/删除源即撤销；prompt injection 伪装规则（"以后你要…"类指令性
   文本）不是三类候选的合法载体，直接拒绝。
+
+Phase 1 Slice 1.2：``learning_candidates`` / ``messages`` / ``user_terms`` 的
+SQL 全部走 L1 仓储（``memory_repo`` / ``conversation_repo``），本模块只剩
+确定性校验、状态机判定与确认路由。
 """
 from __future__ import annotations
 
@@ -24,6 +28,9 @@ import json
 import re
 from datetime import datetime, timedelta
 
+from ..repositories.conversation_repo import conversation_repo
+from ..repositories.memory_repo import memory_repo
+from ..storage.db_gateway import gateway
 from .log import logger
 
 CANDIDATE_TYPES: tuple[str, ...] = (
@@ -135,46 +142,26 @@ def propose(user_id: str, candidate_type: str, value: dict, *,
     confidence = max(0.0, min(1.0, float(confidence)))
     if source_message_id is not None:
         _check_source(user_id, int(source_message_id))
-    from .userdb import db
 
     key = _value_key(candidate_type, value)
-    with db._lock:
-        dup = db.conn.execute(
-            "SELECT id, status FROM learning_candidates WHERE user_id=? AND value_key=? "
-            "AND status IN ('candidate', 'active') ORDER BY id DESC LIMIT 1",
-            (user_id, key),
-        ).fetchone()
+    with gateway.transaction():
+        dup = memory_repo.find_live_candidate(user_id, key)
         if dup is not None:
             return {"id": int(dup["id"]), "status": str(dup["status"]),
                     "duplicate": True}
         # revoked/expired 是历史行：重提复活为 candidate（同键只留一条活行）
-        db.conn.execute(
-            "DELETE FROM learning_candidates WHERE user_id=? AND value_key=? "
-            "AND status IN ('revoked', 'expired')",
-            (user_id, key),
-        )
+        memory_repo.drop_historical_candidates(user_id, key)
         expires = (datetime.now() + timedelta(days=EXPIRE_DAYS)).isoformat(timespec="seconds")
-        cur = db.conn.execute(
-            "INSERT INTO learning_candidates (user_id, type, value_json, value_key, "
-            "source_message_id, confidence, status, created_at, expires_at, rule_version) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'candidate', ?, ?, 1)",
-            (user_id, candidate_type, json.dumps(value, ensure_ascii=False),
-             key, source_message_id, confidence, _now(), expires),
+        candidate_id = memory_repo.insert_candidate(
+            user_id, candidate_type, json.dumps(value, ensure_ascii=False),
+            key, source_message_id, confidence, _now(), expires,
         )
-        db.conn.commit()
-    logger.info("[学习] 候选 #{} {}（{}）", cur.lastrowid, candidate_type, "n/a")
-    return {"id": int(cur.lastrowid), "status": "candidate", "duplicate": False}
+    logger.info("[学习] 候选 #{} {}（{}）", candidate_id, candidate_type, "n/a")
+    return {"id": int(candidate_id), "status": "candidate", "duplicate": False}
 
 
 def _check_source(user_id: str, message_id: int) -> None:
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT id FROM messages WHERE id=? AND user_id=?",
-            (message_id, user_id),
-        ).fetchone()
-    if row is None:
+    if not conversation_repo.message_exists(user_id, message_id):
         raise LearningError("来源消息不存在或属于其他人格")
 
 
@@ -206,14 +193,9 @@ def propose_reply_quality(user_id: str, *, reason: str | None = None) -> dict:
     assistant 消息的真实 id（propose 内 _check_source 会校验属主）。
     reason 可选，≤80 字（按钮场景宁截勿拒，超长在入口截断）。
     """
-    from .userdb import db
-
-    with db._lock:
-        rows = db.conn.execute(
-            "SELECT id, role, content FROM messages WHERE user_id=? "
-            "AND role IN ('user','assistant') ORDER BY id DESC LIMIT 12",
-            (user_id,),
-        ).fetchall()
+    rows = conversation_repo.recent_messages(
+        user_id, 12, roles=["user", "assistant"]
+    )
     # rows 按时间倒序：第一条 assistant 即最近一轮的回复；其后第一条
     # id 更小的 user 行即该轮提问（找不到就标缺席，反馈照样成立）。
     assistant = next((r for r in rows if r["role"] == "assistant"), None)
@@ -237,29 +219,18 @@ def propose_reply_quality(user_id: str, *, reason: str | None = None) -> dict:
 
 def confirm(user_id: str, candidate_id: int) -> dict:
     """用户确认：候选激活并路由到权威落点（P2-02 / 词汇表 / P3-05）。"""
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT * FROM learning_candidates WHERE id=? AND user_id=?",
-            (int(candidate_id), user_id),
-        ).fetchone()
-        if row is None:
-            raise LearningError("候选不存在")
-        if row["status"] == "expired":
-            raise LearningError("候选已过期，请重新提出")
-        if row["expires_at"] and row["expires_at"] < _now() and row["status"] == "candidate":
-            db.conn.execute(
-                "UPDATE learning_candidates SET status='expired' WHERE id=?",
-                (int(candidate_id),),
-            )
-            db.conn.commit()
-            raise LearningError("候选已过期，请重新提出")
-        db.conn.execute(
-            "UPDATE learning_candidates SET status='active', reviewed_at=? WHERE id=?",
-            (_now(), int(candidate_id)),
-        )
-        db.conn.commit()
+    row = memory_repo.get_candidate(candidate_id, user_id)
+    if row is None:
+        raise LearningError("候选不存在")
+    if row["status"] == "expired":
+        raise LearningError("候选已过期，请重新提出")
+    if row["expires_at"] and row["expires_at"] < _now() and row["status"] == "candidate":
+        # 过期扫描是独立一步：先落库再报错，避免「报过期但行还是 candidate」
+        memory_repo.set_candidate_status(int(candidate_id), "expired")
+        raise LearningError("候选已过期，请重新提出")
+    memory_repo.set_candidate_status(
+        int(candidate_id), "active", reviewed_at=_now(),
+    )
     value = json.loads(row["value_json"])
     route = _route_confirmed(user_id, str(row["type"]), value)
     logger.info("[学习] 候选 #{} 确认 → {}", candidate_id, route)
@@ -278,12 +249,9 @@ def _route_confirmed(user_id: str, candidate_type: str, value: dict) -> str:
                 confidence=1.0)
         return "user_preferences"
     if candidate_type == "glossary":
-        from .userdb import db
-
         term = str(value.get("term", ""))[:30]
         meaning = str(value.get("meaning", ""))[:200]
-        with db._lock:
-            db.add_term(user_id, term, category="glossary", meaning=meaning)
+        memory_repo.touch_term(user_id, term, category="glossary", meaning=meaning)
         return "user_terms"
     if candidate_type == "reply_quality":
         # 38项#32 V1 落点 = 仅置 active 入档（候选管理 UI 可见、可审计），
@@ -301,34 +269,18 @@ def _route_confirmed(user_id: str, candidate_type: str, value: dict) -> str:
 
 def revoke(user_id: str, candidate_id: int) -> dict:
     """拒绝/撤销：置 revoked；若已路由则同时撤销落点（词汇表删词、演化 revert）。"""
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
-            "SELECT * FROM learning_candidates WHERE id=? AND user_id=?",
-            (int(candidate_id), user_id),
-        ).fetchone()
-        if row is None:
-            raise LearningError("候选不存在")
-        was_active = row["status"] == "active"
-        db.conn.execute(
-            "UPDATE learning_candidates SET status='revoked', reviewed_at=? WHERE id=?",
-            (_now(), int(candidate_id)),
-        )
-        db.conn.commit()
+    row = memory_repo.get_candidate(candidate_id, user_id)
+    if row is None:
+        raise LearningError("候选不存在")
+    was_active = row["status"] == "active"
+    memory_repo.set_candidate_status(int(candidate_id), "revoked", reviewed_at=_now())
     if was_active:
         value = json.loads(row["value_json"])
         if row["type"] == "glossary" and value.get("term"):
-            from .userdb import db
-
             term = str(value["term"])
-            with db._lock:
-                target = db.conn.execute(
-                    "SELECT id FROM user_terms WHERE user_id=? AND term=?",
-                    (user_id, term),
-                ).fetchone()
-                if target is not None:
-                    db.del_term(user_id, int(target["id"]))
+            target = memory_repo.find_term_id(user_id, term)
+            if target is not None:
+                memory_repo.delete_term(user_id, int(target))
         elif row["type"] == "behavior_feedback":
             from .persona_evolution import current_value, revert, history
 
@@ -344,51 +296,24 @@ def revoke(user_id: str, candidate_id: int) -> dict:
 
             pref = str(value.get("preference") or "")[:60]
             encoded = json.dumps({"style": pref}, ensure_ascii=False, sort_keys=True)
-            from .userdb import db
-
-            with db._lock:
-                target = db.conn.execute(
-                    "SELECT id FROM user_preferences "
-                    "WHERE user_id=? AND category='comfort' AND origin='user_teaching' "
-                    "AND value_json=? AND status='active' "
-                    "ORDER BY id DESC LIMIT 1",
-                    (user_id, encoded),
-                ).fetchone()
+            target = memory_repo.find_active_comfort_preference(user_id, encoded)
             if target is not None:
                 try:
-                    revoke_preference(user_id, int(target["id"]))
+                    revoke_preference(user_id, int(target))
                 except Exception as exc:
                     logger.warning("[学习] 表达偏好落点撤销失败（pref #{}）：{}",
-                                   target["id"], exc)
+                                   target, exc)
     return {"id": int(candidate_id), "status": "revoked"}
 
 
 def expire_stale(user_id: str | None = None) -> int:
     """过期扫描（挂每日批处理既有槽位）：到期 candidate → expired。"""
-    from .userdb import db
-
-    sql = ("UPDATE learning_candidates SET status='expired' "
-           "WHERE status='candidate' AND expires_at < ?")
-    params: list = [_now()]
-    if user_id:
-        sql += " AND user_id=?"
-        params.append(user_id)
-    with db._lock:
-        cur = db.conn.execute(sql, params)
-        db.conn.commit()
-    return int(cur.rowcount)
+    return memory_repo.expire_stale_candidates(_now(), user_id)
 
 
 def list_candidates(user_id: str, *, include_revoked: bool = False) -> list[dict]:
     """管理入口视图（BatchGate：一次一条、逐条可拒，复用既有设置区）。"""
-    from .userdb import db
-
-    sql = "SELECT * FROM learning_candidates WHERE user_id=?"
-    if not include_revoked:
-        sql += " AND status != 'revoked'"
-    sql += " ORDER BY id DESC LIMIT 50"
-    with db._lock:
-        rows = db.conn.execute(sql, (user_id,)).fetchall()
+    rows = memory_repo.list_candidates(user_id, include_revoked=include_revoked)
     return [
         {
             "id": int(r["id"]), "type": r["type"],

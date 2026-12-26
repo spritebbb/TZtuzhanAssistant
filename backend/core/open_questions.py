@@ -25,6 +25,7 @@ import os
 import re
 from datetime import datetime, timedelta
 
+from ..storage.db_gateway import gateway
 from .log import logger
 
 STATUSES: tuple[str, ...] = ("open", "researching", "resolved", "dismissed", "expired")
@@ -71,20 +72,18 @@ def track_question(user_id: str, topic: str, *, source_message_id: int | None = 
     key = _normalize_topic(topic)
     if not key:
         return None
-    from .userdb import db
-
     moment = now or datetime.now()
     expires_at = (moment + timedelta(days=EXPIRE_DAYS)).isoformat(timespec="seconds")
     next_check = (moment + timedelta(hours=MIN_INTERVAL_HOURS)).isoformat(timespec="seconds")
-    with db._lock:
-        exists = db.conn.execute(
+    with gateway.transaction() as conn:
+        exists = conn.execute(
             "SELECT 1 FROM open_questions WHERE user_id=? AND topic_key=? "
             "AND status IN ('open','researching')",
             (user_id, key),
         ).fetchone()
         if exists is not None:
             return None
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO open_questions "
             "(user_id, source_message_id, topic, topic_key, status, next_check_at, "
             "expires_at, attempts, last_evidence_hash, created_at, updated_at) "
@@ -92,15 +91,12 @@ def track_question(user_id: str, topic: str, *, source_message_id: int | None = 
             (user_id, source_message_id, str(topic)[:_TOPIC_MAX], key,
              next_check, expires_at, _now_iso(moment), _now_iso(moment)),
         )
-        db.conn.commit()
     logger.info("[开放问题] 记下待查：{}", str(topic)[:40])
     return int(cur.lastrowid)
 
 
 def list_questions(user_id: str, *, status: str | None = None,
                    limit: int = 20) -> list[dict]:
-    from .userdb import db
-
     sql = "SELECT * FROM open_questions WHERE user_id=?"
     params: list[object] = [user_id]
     if status is not None:
@@ -110,16 +106,14 @@ def list_questions(user_id: str, *, status: str | None = None,
         params.append(status)
     sql += " ORDER BY id DESC LIMIT ?"
     params.append(max(1, min(100, int(limit))))
-    with db._lock:
-        rows = db.conn.execute(sql, params).fetchall()
+    with gateway.read() as conn:
+        rows = conn.execute(sql, params).fetchall()
     return [dict(row) for row in rows]
 
 
 def get_question(user_id: str, question_id: int) -> dict | None:
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT * FROM open_questions WHERE user_id=? AND id=?",
             (user_id, int(question_id)),
         ).fetchone()
@@ -129,10 +123,8 @@ def get_question(user_id: str, question_id: int) -> dict | None:
 def _source_alive(user_id: str, source_message_id: int | None) -> bool:
     if not source_message_id:
         return True  # 没有来源锚（用户口头要求）不算源消失
-    from .userdb import db
-
-    with db._lock:
-        row = db.conn.execute(
+    with gateway.read() as conn:
+        row = conn.execute(
             "SELECT 1 FROM messages WHERE user_id=? AND id=?",
             (user_id, int(source_message_id)),
         ).fetchone()
@@ -142,12 +134,10 @@ def _source_alive(user_id: str, source_message_id: int | None) -> bool:
 def due_questions(user_id: str, *, now: datetime | None = None,
                   limit: int = 5) -> list[dict]:
     """到点复查且仍在有效期内的单；源消息消失的先作废（返回空）。"""
-    from .userdb import db
-
     moment = now or datetime.now()
     now_iso = moment.isoformat(timespec="seconds")
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT * FROM open_questions WHERE user_id=? AND status IN ('open','researching') "
             "AND next_check_at IS NOT NULL AND next_check_at <= ? AND expires_at > ? "
             "AND attempts < ? ORDER BY next_check_at, id LIMIT ?",
@@ -166,15 +156,12 @@ def due_questions(user_id: str, *, now: datetime | None = None,
 def dismiss_question(user_id: str, question_id: int, *, reason: str = "",
                      now: datetime | None = None) -> bool:
     """作废（用户放弃 / 源消息消失 / 到期）。"""
-    from .userdb import db
-
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE open_questions SET status='dismissed', updated_at=? "
             "WHERE user_id=? AND id=? AND status IN ('open','researching')",
             (_now_iso(now), user_id, int(question_id)),
         )
-        db.conn.commit()
     if cur.rowcount:
         logger.info("[开放问题] 作废 #{}（{}）", question_id, reason or "user")
     return bool(cur.rowcount)
@@ -182,18 +169,15 @@ def dismiss_question(user_id: str, question_id: int, *, reason: str = "",
 
 def expire_stale(user_id: str, *, now: datetime | None = None) -> int:
     """超过 7 天有效期或复查次数用尽的单 → expired（静默，不补发）。"""
-    from .userdb import db
-
     moment = now or datetime.now()
     now_iso = moment.isoformat(timespec="seconds")
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "UPDATE open_questions SET status='expired', updated_at=? "
             "WHERE user_id=? AND status IN ('open','researching') "
             "AND (expires_at <= ? OR attempts >= ?)",
             (now_iso, user_id, now_iso, MAX_ATTEMPTS),
         )
-        db.conn.commit()
     return int(cur.rowcount)
 
 
@@ -289,8 +273,6 @@ def research_question(user_id: str, question_id: int, *, search_fn=None, judge=N
     证据散列未变或没有证据：只记 attempts / 推迟下次复查，**不发假进展**；
     有新证据：置 resolved 并经 pending_thoughts 候选交给主动仲裁表达。
     """
-    from .userdb import db
-
     moment = now or datetime.now()
     question = get_question(user_id, question_id)
     if question is None:
@@ -304,8 +286,10 @@ def research_question(user_id: str, question_id: int, *, search_fn=None, judge=N
     period = f"q{int(question_id)}:a{int(question['attempts']) + 1}"
     owner = f"research-{os.getpid()}-{int(moment.timestamp())}"
     scope = _scope_key()
-    with db._lock:
-        claimed = _claim(db.conn, scope, period, owner, moment)
+    # _claim / _finish 内部自行 commit：外层只需持有网关那把锁（读上下文即持锁），
+    # 写库仍由它们自己的提交负责，与迁移前「锁内调用」等价。
+    with gateway.read() as conn:
+        claimed = _claim(conn, scope, period, owner, moment)
     if not claimed:
         return {"status": "busy"}  # 另一进程/另一轮正在复查
 
@@ -326,13 +310,12 @@ def research_question(user_id: str, question_id: int, *, search_fn=None, judge=N
     ok = True
     try:
         if evidence and new_hash and new_hash != previous:
-            with db._lock:
-                db.conn.execute(
+            with gateway.transaction() as conn:
+                conn.execute(
                     "UPDATE open_questions SET status='resolved', attempts=?, "
                     "last_evidence_hash=?, updated_at=? WHERE user_id=? AND id=?",
                     (attempts, new_hash, _now_iso(moment), user_id, int(question_id)),
                 )
-                db.conn.commit()
             _queue_result_thought(user_id, question, evidence, now=moment)
             result = {"status": "resolved", "evidence_count": len(evidence),
                       "sources": [str(item.get("domain") or "") for item in evidence[:2]]}
@@ -340,21 +323,20 @@ def research_question(user_id: str, question_id: int, *, search_fn=None, judge=N
             # 无新证据：不表达、不编进展，只推进复查预算与下次时间
             next_check = (moment + timedelta(hours=MIN_INTERVAL_HOURS)).isoformat(timespec="seconds")
             expired = attempts >= MAX_ATTEMPTS
-            with db._lock:
-                db.conn.execute(
+            with gateway.transaction() as conn:
+                conn.execute(
                     "UPDATE open_questions SET status=?, attempts=?, next_check_at=?, "
                     "updated_at=? WHERE user_id=? AND id=?",
                     ("expired" if expired else "open", attempts, next_check,
                      _now_iso(moment), user_id, int(question_id)),
                 )
-                db.conn.commit()
             result = {"status": "no_new_evidence", "attempts": attempts}
     except Exception:
         ok = False
         raise
     finally:
-        with db._lock:
-            _finish(db.conn, scope, period, owner, ok, moment)
+        with gateway.read() as conn:
+            _finish(conn, scope, period, owner, ok, moment)
     return result
 
 

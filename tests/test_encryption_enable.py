@@ -13,7 +13,9 @@ import os
 import shutil
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -116,6 +118,45 @@ def _make_plaintext_data() -> None:
     (data / "documents" / "a.txt").write_text("资产", encoding="utf-8")
 
 
+async def _noop_async(*_args, **_kwargs):
+    return None
+
+
+def _noop_migrate(*_args, **_kwargs) -> dict:
+    return {"ok": True, "skipped": True, "reason": "patched by test_encryption_enable"}
+
+
+def _quiet_background_tasks(stack: ExitStack) -> None:
+    """把两个会在 enable 的拷贝窗口内重开 DATA 子目录的后台任务钉成空转。
+
+    WinError 5（拒绝访问）的成因：``POST /api/encryption/enable`` 期间迁移引擎
+    要 rename **整个** 数据目录，而 ``TestClient(create_app())`` 启动时拉起的两
+    个后台任务会在这段时间里重新打开 DATA 下的子目录——
+
+    - ``memory.migration.migrate``（线程里跑存量记忆迁移，会重开 ``DATA/chroma``）；
+    - ``maintenance.loop.maintenance_loop``（周期维护，会重开 ``DATA/backups``
+      与三个库的 checkpoint 连接）。
+
+    Windows 下这些句柄不释放，rename 就报 WinError 5，用例随机红。它们与
+    「启用加密」本身无关（迁移期间本来就该停写），所以在用例范围内换成空协程。
+
+    三处都要打：``backend.app`` 在 import 时就把 ``maintenance_loop`` 绑到了
+    自己的命名空间（``from .maintenance.loop import ... maintenance_loop``），
+    只打 ``backend.maintenance.loop`` 对它无效；``migrate`` 是 lifespan 里的
+    函数内 import，打源模块即可。
+    """
+    from backend.core.memory import migration as migration_mod
+    from backend.maintenance import loop as loop_mod
+    from backend import app as app_mod
+
+    stack.enter_context(mock.patch.object(migration_mod, "migrate", _noop_migrate))
+    stack.enter_context(mock.patch.object(loop_mod, "maintenance_loop", _noop_async))
+    if hasattr(app_mod, "maintenance_loop"):
+        stack.enter_context(
+            mock.patch.object(app_mod, "maintenance_loop", _noop_async)
+        )
+
+
 def main() -> None:
     _make_plaintext_data()
 
@@ -124,56 +165,60 @@ def main() -> None:
     from backend.core.key_broker import reset_for_testing
 
     reset_for_testing()
-    with TestClient(create_app()) as client:
-        # 启用前：明文、无槽
-        st = client.get("/api/encryption/status").json()
-        assert st["data_encrypted"] is False and st["slots_initialized"] is False, st
+    # 后台启动任务已在上面 import backend.app 之后打过补丁（见 _quiet_background_tasks），
+    # 整个 enable 流程都在这层补丁下跑。
+    with ExitStack() as patched:
+        _quiet_background_tasks(patched)
+        with TestClient(create_app()) as client:
+            # 启用前：明文、无槽
+            st = client.get("/api/encryption/status").json()
+            assert st["data_encrypted"] is False and st["slots_initialized"] is False, st
 
-        # 口令不一致 → 400 且不产生任何半截状态
-        r = client.post("/api/encryption/enable",
-                        json={"passphrase": "a", "passphrase_repeat": "b"})
-        assert r.status_code == 400, r.text
+            # 口令不一致 → 400 且不产生任何半截状态
+            r = client.post("/api/encryption/enable",
+                            json={"passphrase": "a", "passphrase_repeat": "b"})
+            assert r.status_code == 400, r.text
 
-        # 一键启用（现场初始化密钥槽 + 迁移 + 向量重建调度）
-        # Slice 0.3 驳回 #1：create_app / status 查询可能已把向量库懒初始化到
-        # DATA/chroma，迁移要 rename 这个目录，先放掉 SQLite 句柄再 POST。
-        _release_vector_store()
-        r = client.post("/api/encryption/enable",
-                        json={"passphrase": PASS, "passphrase_repeat": PASS})
-        assert r.status_code == 200, r.text
-        journal = r.json()["journal"]
-        assert journal["state"] == "cleanup_pending", journal
-        assert journal.get("carried_over"), journal
+            # 一键启用（现场初始化密钥槽 + 迁移 + 向量重建调度）
+            # Slice 0.3 驳回 #1：create_app / status 查询可能已把向量库懒初始化到
+            # DATA/chroma，迁移要 rename 这个目录，先放掉 SQLite 句柄再 POST。
+            _release_vector_store()
+            r = client.post("/api/encryption/enable",
+                            json={"passphrase": PASS, "passphrase_repeat": PASS})
+            assert r.status_code == 200, r.text
+            journal = r.json()["journal"]
+            assert journal["state"] == "cleanup_pending", journal
+            assert journal.get("carried_over"), journal
 
-        # 加密态生效：status、重复启用 409
-        st = client.get("/api/encryption/status").json()
-        assert st["data_encrypted"] is True and st["journal_state"] == "cleanup_pending"
-        r = client.post("/api/encryption/enable",
-                        json={"passphrase": PASS, "passphrase_repeat": PASS})
-        assert r.status_code == 409
+            # 加密态生效：status、重复启用 409
+            st = client.get("/api/encryption/status").json()
+            assert st["data_encrypted"] is True and st["journal_state"] == "cleanup_pending"
+            r = client.post("/api/encryption/enable",
+                            json={"passphrase": PASS, "passphrase_repeat": PASS})
+            assert r.status_code == 409
 
-        # 数据经加密库可读（惰性重连）
-        facts = client.get("/api/memory/facts?limit=10").json()["facts"]
-        assert any(f["content"] == "启用加密前的事实" for f in facts), facts
+            # 数据经加密库可读（惰性重连）
+            facts = client.get("/api/memory/facts?limit=10").json()["facts"]
+            assert any(f["content"] == "启用加密前的事实" for f in facts), facts
 
-        # 人格文件库明文随迁且可读（/api/personas 走文件读取端）
-        personas = client.get("/api/personas").json()
-        assert personas.get("active", {}).get("name"), personas
+            # 人格文件库明文随迁且可读（/api/personas 走文件读取端）
+            personas = client.get("/api/personas").json()
+            assert personas.get("active", {}).get("name"), personas
 
-        # 运行配置随迁
-        assert json.loads((Path(DATA) / "feature_flags.json").read_text(encoding="utf-8"))[
-            "compact_ui_enabled"] is False
+            # 运行配置随迁
+            assert json.loads((Path(DATA) / "feature_flags.json").read_text(encoding="utf-8"))[
+                "compact_ui_enabled"] is False
 
-        # 迁移门已放、数据目录无明文 bot.db 残留
-        assert client.get("/api/encryption/status").json()["gate_engaged"] is False
-        assert not (Path(DATA) / "bot.db").read_bytes().startswith(b"SQLite format 3")
+            # 迁移门已放、数据目录无明文 bot.db 残留
+            assert client.get("/api/encryption/status").json()["gate_engaged"] is False
+            assert not (Path(DATA) / "bot.db").read_bytes().startswith(b"SQLite format 3")
 
-        # cleanup：用户确认后删明文目录
-        r = client.post("/api/encryption/cleanup")
-        assert r.status_code == 200, r.text
-        assert not Path(json.dumps(journal["plaintext_keep"]).strip('"')).exists()
-        st = client.get("/api/encryption/status").json()
-        assert st["journal_state"] == "encrypted"
+            # cleanup：用户确认后删明文目录
+            r = client.post("/api/encryption/cleanup")
+            assert r.status_code == 200, r.text
+            assert not Path(json.dumps(journal["plaintext_keep"]).strip('"')).exists()
+            st = client.get("/api/encryption/status").json()
+            assert st["journal_state"] == "encrypted"
 
     reset_for_testing()
     # 收尾：先关常驻连接再删整个一次性根目录（Windows 下 -wal/-shm 句柄未释放

@@ -45,7 +45,7 @@ def _connect_bot(*, row_factory: bool = False, timeout: float = 5.0):
 def _needs_migration() -> bool:
     """是否还有未灌入向量库的存量记忆（按表精确比较，半途失败可续迁）。"""
     try:
-        from . import vector_store as vec
+        import backend.core.memory.vector_store as vec
 
         if not vec.enabled():
             return False
@@ -107,7 +107,7 @@ def _sqlite_rows(table: str) -> list[sqlite3.Row]:
 
 def migrate(progress_cb=None) -> dict:
     """执行一次性迁移，返回统计 {table: count}。"""
-    from . import vector_store as vec
+    import backend.core.memory.vector_store as vec
 
     if not vec.enabled():
         logger.warning("[迁移] Chroma 不可用，跳过迁移（向量检索降级为 TF-IDF）")
@@ -124,7 +124,7 @@ def migrate(progress_cb=None) -> dict:
     # 维度锁防线：embedding 模型未就绪时（过渡期哈希回退）不迁移——
     # 哈希向量不但无语义，还会把 collection 维度锁成 768，且写入计数会让
     # _needs_migration 误判「迁移完成」（模型就绪后真迁移被跳过）。
-    from . import embedding as _emb
+    import backend.core.memory.embedding as _emb
 
     if not _emb.is_loaded():
         try:
@@ -226,7 +226,7 @@ def migrate(progress_cb=None) -> dict:
 
 def _migrate_table(table: str, kind: str, text_fn, stats: dict, progress_cb=None,
                    rid_fn=None) -> int:
-    from . import vector_store as vec
+    import backend.core.memory.vector_store as vec
 
     rows = _sqlite_rows(table)
     if not rows:

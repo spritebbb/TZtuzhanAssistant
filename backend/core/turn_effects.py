@@ -19,8 +19,21 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from . import affection
+from . import attention_state as _attention
+from .activity_drafts import create_draft, detect_draft_intent
+from .companion_requests import respond_to_reply
+from .context import topic_switch_hint
+from .conversation_rhythm import handle_user_turn
+from .daily import extract_facts
 from .effect_ledger import EffectLedger
+from .humor_memory import record_feedback_from_reply
+from .learning_pipeline import propose_from_message
 from .log import logger
+from .open_questions import detect_tracking_request, track_question
+from .reunion import observe_user_turn
+from .situation import update_after_turn
+from .tasks import schedule
+from .user_preferences import propose_preference
 from .userdb import db
 
 
@@ -62,7 +75,6 @@ async def _run_activity_draft(
     """F06：用户明确说「想一起做 X」时产一张签名短期草稿（不落库）。"""
     if draft_cb is None:
         return
-    from .activity_drafts import create_draft, detect_draft_intent
 
     intent = detect_draft_intent(text)
     if intent is None:
@@ -74,9 +86,6 @@ async def _run_activity_draft(
 
 def _run_attention(user_id: str, text: str, turn_id: int) -> None:
     """§17.1 注意力漂移：每轮推进话题权重（显式转题立即置顶），只存 topic id。"""
-    from . import attention_state as _attention
-    from .context import topic_switch_hint
-
     key = _attention.topic_key(text)
     recent = [str(m["content"] or "") for m in db.recent_messages(user_id, 4)]
     prev = recent[:-1] if recent and recent[-1].strip() == text.strip() else recent
@@ -88,8 +97,6 @@ def _run_attention(user_id: str, text: str, turn_id: int) -> None:
 
 def _run_open_question(user_id: str, text: str, turn_id: int) -> None:
     """G03：用户明确要求「以后有结果告诉我」才记下待查（确定性正则，无 LLM）。"""
-    from .open_questions import detect_tracking_request, track_question
-
     topic = detect_tracking_request(text)
     if topic:
         track_question(user_id, topic, source_message_id=turn_id or None)
@@ -97,15 +104,11 @@ def _run_open_question(user_id: str, text: str, turn_id: int) -> None:
 
 def _run_humor_feedback(user_id: str, text: str, turn_id: int) -> None:
     """L04：明确反馈（「这个梗好」/「别玩这个梗」）记到上一轮实际用过的梗上。"""
-    from .humor_memory import record_feedback_from_reply
-
     record_feedback_from_reply(user_id, text, turn_id=turn_id or None)
 
 
 def _run_companion_response(user_id: str, text: str, turn_id: int) -> None:
     """G04：她 24h 内发过求助，用户这句若接受/拒绝就走同一 respond；猜不到不打扰。"""
-    from .companion_requests import respond_to_reply
-
     responded = respond_to_reply(user_id, text, message_id=turn_id or None)
     if responded:
         logger.info("[pipeline] 求助回应已入账：{}", responded.get("status"))
@@ -113,22 +116,16 @@ def _run_companion_response(user_id: str, text: str, turn_id: int) -> None:
 
 def _run_rhythm(user_id: str, text: str, turn_id: int) -> None:
     """P2-05：晚安/停止/换题取消旧追发；临时离开时挂一条有期限追发。"""
-    from .conversation_rhythm import handle_user_turn
-
     handle_user_turn(user_id, turn_id, text)
 
 
 def _run_preference_teaching(user_id: str, text: str, turn_id: int) -> None:
     """P2-02 用户教学：明确指令确定性提取入账；疑似推断不出手。"""
-    from .user_preferences import propose_preference
-
     propose_preference(user_id, text, turn_id)
 
 
 def _run_learning_candidate(user_id: str, text: str, turn_id: int) -> None:
     """§17.2 学习候选生产者：明确教学句式 → 候选（低风险自动确认）。"""
-    from .learning_pipeline import propose_from_message
-
     propose_from_message(user_id, text, source_message_id=turn_id or None)
 
 
@@ -150,14 +147,13 @@ def _run_instant_bonus(
 
 def _schedule_lazy_extraction(user_id: str, prev_ts: str | None) -> None:
     """惰性提炼调度：事实 / 画像 / 话题 / 三元组，全部丢后台，不阻塞本轮回复。"""
+    # 保留函数内导入：pipeline 模块级 -> backend/orchestration/* -> 本模块（模块级），
+    # 提到顶部会变成导入顺序依赖的 ImportError。
     from . import pipeline as _pipeline
     from .features import flag
-    from .tasks import schedule
 
     unseen = db.max_message_id(user_id) - db.get_last_fact_msg_id(user_id)
     if unseen >= 10 or (unseen >= _pipeline._IDLE_MIN_NEW and _pipeline._long_gap(prev_ts)):
-        from .daily import extract_facts
-
         schedule(f"facts:{user_id}", lambda: extract_facts(user_id))
 
     if flag("profile_enabled"):
@@ -175,8 +171,6 @@ def _schedule_lazy_extraction(user_id: str, prev_ts: str | None) -> None:
 def _schedule_situation_update(user_id: str) -> None:
     """D9：后台调度局势档案增量更新（事件驱动 + 每 10 轮；LLM 受 D10 门控）。"""
     from .features import flag
-    from .situation import update_after_turn
-    from .tasks import schedule
 
     if not flag("situation_enabled"):
         return
@@ -204,8 +198,6 @@ async def run_turn_effects(
     ledger = EffectLedger("turn_effects")
     if ephemeral:
         return ledger
-
-    from .reunion import observe_user_turn
 
     ledger.run("重逢状态推进", observe_user_turn, user_id, turn_id, text)
     ledger.run("注意力推进", _run_attention, user_id, text, turn_id)

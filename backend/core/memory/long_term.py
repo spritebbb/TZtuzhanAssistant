@@ -143,7 +143,7 @@ def _cleanup_orphans(user_id: str, kind: str, orphans: list[int]) -> None:
     if not orphans:
         return
     try:
-        from . import vector_store as vec
+        import backend.core.memory.vector_store as vec
 
         removed = vec.delete_many(user_id, kind, orphans)
         if removed:
@@ -184,7 +184,7 @@ async def _with_expansion(
     vec_docs: list[str] = []
     if config.memory_v2:
         try:
-            from . import vector_store as vec
+            import backend.core.memory.vector_store as vec
 
             vector_limit = LONG_TERM_TOP_K * 4 if kind == "facts" else LONG_TERM_TOP_K
             hits = await asyncio.to_thread(vec.search, user_id, query, vector_limit, kind)
@@ -218,7 +218,7 @@ async def recall(user_id: str, query: str, *, mock: bool = False) -> list[str]:
     base = [h["content"] for h in db.search_long_memory(user_id, query, LONG_TERM_TOP_K)]
     if config.memory_v2:
         try:
-            from . import vector_store as vec
+            import backend.core.memory.vector_store as vec
 
             hits = await asyncio.to_thread(vec.search, user_id, query, LONG_TERM_TOP_K, "lm")
             alive, orphans = _gate_lm_hits(user_id, hits)
@@ -238,7 +238,7 @@ async def recall_facts(user_id: str, query: str, *, mock: bool = False) -> list[
     base = [h["content"] for h in db.search_facts(user_id, query, LONG_TERM_TOP_K)]
     if config.memory_v2:
         try:
-            from . import vector_store as vec
+            import backend.core.memory.vector_store as vec
 
             hits = await asyncio.to_thread(
                 vec.search, user_id, query, LONG_TERM_TOP_K * 4, "facts"

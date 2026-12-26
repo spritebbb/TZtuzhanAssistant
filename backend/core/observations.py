@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from ..storage.db_gateway import gateway
 from .activities import ActivityError, pause_all_active_locked
 from .log import logger
 from .userdb import db
@@ -35,37 +36,37 @@ def _clean(text: str, limit: int, label: str, *, required: bool = False) -> str:
 
 
 def _detail_locked(user_id: str, activity_id: int) -> dict | None:
-    row = db.conn.execute(
-        "SELECT id, title, status, created_at, updated_at, completed_at FROM activities "
-        "WHERE user_id=? AND id=? AND kind='observation'",
-        (user_id, activity_id),
-    ).fetchone()
-    if row is None:
-        return None
-    detail = dict(row)
-    entries = db.conn.execute(
-        "SELECT * FROM observation_entries WHERE user_id=? AND activity_id=? "
-        "ORDER BY observed_at, id",
-        (user_id, activity_id),
-    ).fetchall()
-    detail["entries"] = [dict(r) for r in entries]
-    return detail
+    with gateway.read() as conn:
+        row = conn.execute(
+            "SELECT id, title, status, created_at, updated_at, completed_at FROM activities "
+            "WHERE user_id=? AND id=? AND kind='observation'",
+            (user_id, activity_id),
+        ).fetchone()
+        if row is None:
+            return None
+        detail = dict(row)
+        entries = conn.execute(
+            "SELECT * FROM observation_entries WHERE user_id=? AND activity_id=? "
+            "ORDER BY observed_at, id",
+            (user_id, activity_id),
+        ).fetchall()
+        detail["entries"] = [dict(r) for r in entries]
+        return detail
 
 
 def start_observation(user_id: str, title: str) -> dict:
     """开一本观察日志；同时只活跃一场（与共读/专注/目标/创作互斥）。"""
     title = _clean(title, _MAX_TITLE, "日志名", required=True)
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         pause_all_active_locked(user_id, now)
-        cur = db.conn.execute(
+        cur = conn.execute(
             "INSERT INTO activities "
             "(user_id, kind, document_id, title, status, position, created_at, updated_at) "
             "VALUES (?, 'observation', 0, ?, 'active', 0, ?, ?)",
             (user_id, title, now, now),
         )
         activity_id = int(cur.lastrowid)
-        db.conn.commit()
         return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
@@ -79,13 +80,13 @@ def add_entry(user_id: str, activity_id: int, content: str, *, observer: str = "
         raise ActivityError(f"未知来源类型：{source_type}")
     content = _clean(content, _MAX_CONTENT, "观察内容", required=True)
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("这本观察日志不存在")
         if detail["status"] in {"completed", "cancelled"}:
             raise ActivityError("已经结束的日志不能再记")
-        db.conn.execute(
+        conn.execute(
             "INSERT INTO observation_entries "
             "(user_id, activity_id, observed_at, observer, content, source_type, source_id, "
             "confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -93,27 +94,25 @@ def add_entry(user_id: str, activity_id: int, content: str, *, observer: str = "
              source_type, None if source_id is None else int(source_id),
              max(0.0, min(1.0, float(confidence))), now),
         )
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET updated_at=? WHERE user_id=? AND id=?",
             (now, user_id, activity_id),
         )
-        db.conn.commit()
         return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
 def _set_status(user_id: str, activity_id: int, status: str) -> dict:
     now = _now()
-    with db._lock:
+    with gateway.transaction() as conn:
         detail = _detail_locked(user_id, activity_id)
         if detail is None:
             raise ActivityError("这本观察日志不存在")
         if detail["status"] in {"completed", "cancelled"}:
             raise ActivityError("这本观察日志已经结束了")
-        db.conn.execute(
+        conn.execute(
             "UPDATE activities SET status=?, updated_at=?, completed_at=? WHERE user_id=? AND id=?",
             (status, now, now if status == "completed" else None, user_id, activity_id),
         )
-        db.conn.commit()
         return _detail_locked(user_id, activity_id)  # type: ignore[return-value]
 
 
@@ -134,8 +133,8 @@ def complete_observation(user_id: str, activity_id: int) -> dict:
     detail = _set_status(user_id, activity_id, "completed")
     content = compile_log(detail)
     now = _now()
-    with db._lock:
-        db.conn.execute(
+    with gateway.transaction() as conn:
+        conn.execute(
             "INSERT INTO artifacts "
             "(user_id, artifact_type, source_type, source_id, title, content, version, "
             "created_at, updated_at) "
@@ -144,7 +143,6 @@ def complete_observation(user_id: str, activity_id: int) -> dict:
             "content = excluded.content, version = artifacts.version + 1, updated_at = excluded.updated_at",
             (user_id, activity_id, f"《{detail['title']}》观察日志", content, now, now),
         )
-        db.conn.commit()
     logger.info("[观察日志] 收尾 #{}（{} 条）", activity_id, len(detail["entries"]))
     detail["log"] = content
     return detail
@@ -166,8 +164,8 @@ def compile_log(detail: dict) -> str:
 
 
 def list_observations(user_id: str, *, limit: int = 20) -> list[dict]:
-    with db._lock:
-        rows = db.conn.execute(
+    with gateway.read() as conn:
+        rows = conn.execute(
             "SELECT id, title, status, created_at, updated_at, completed_at FROM activities "
             "WHERE user_id=? AND kind='observation' ORDER BY id DESC LIMIT ?",
             (user_id, max(1, min(100, int(limit)))),
@@ -176,16 +174,15 @@ def list_observations(user_id: str, *, limit: int = 20) -> list[dict]:
 
 
 def get_observation(user_id: str, activity_id: int) -> dict | None:
-    with db._lock:
+    with gateway.read():
         return _detail_locked(user_id, activity_id)
 
 
 def forget_for_activity(user_id: str, activity_id: int) -> int:
     """活动取消/删除：清条目（产物由调用方按删除契约处理）。"""
-    with db._lock:
-        cur = db.conn.execute(
+    with gateway.transaction() as conn:
+        cur = conn.execute(
             "DELETE FROM observation_entries WHERE user_id=? AND activity_id=?",
             (user_id, int(activity_id)),
         )
-        db.conn.commit()
     return int(cur.rowcount)

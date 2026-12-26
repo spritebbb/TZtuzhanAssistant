@@ -169,13 +169,15 @@ def test_lifecycle_reset_and_export() -> None:
     import inspect
 
     from backend.core import relationship_export, reset as reset_mod
-    import backend.core.userdb as ud
+    from backend.foundation.reset_registry import reset_registry
 
     assert "situation_files" in reset_mod._TABLES, "reset 清单必须覆盖"
-    # 导出与 userdb 降级 reset 均为源码级检查（派生态不进关系包；降级清单已含）
+    # 导出为源码级检查（派生态不进关系包）；重置侧改查权威注册表——
+    # Phase 1 Slice 1.3a 起清单由九仓储登记，不再手抄在 userdb/reset 源码里。
     assert "situation_files" not in inspect.getsource(relationship_export), \
         "关系包导出不得包含派生态档案"
-    assert "situation_files" in inspect.getsource(ud), "userdb 降级 reset 清单应包含"
+    assert "situation_files" in reset_registry.table_names(), \
+        "reset_registry 应覆盖情况档案（reset 的降级清空路径按它清表）"
     print("[OK] 生命周期：reset 双清单覆盖、关系包导出不含")
 
 
