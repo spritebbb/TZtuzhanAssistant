@@ -513,259 +513,35 @@ maybe_follow_up_promise = _prepare.maybe_follow_up_promise
 _generate_promise_followup = _prepare._generate_promise_followup
 
 
-async def _maybe_rhythm_followup(user_id: str) -> str | None:
-    """P2-05A 有期限追发：上一轮被打断的「待补一句」，20 分钟后可发、2 小时过期。
+# ---- 其余主动源（节奏追发 / 归档建议 / 心事 / 求助）：实现已迁到 initiative_proposers，刀 4B ----
+from . import initiative_proposers as _proposers
 
-    复用 _arbited_proactive 的空闲/额度/勿扰仲裁；无追发时零开销返回。
-    """
-    from .conversation_rhythm import mark_sent, ready_followups
+# 6 个常量：新模块给初始定义，这里留同名别名；实现运行时读 ini.，所以 patch 门面仍生效、
+# patch 新模块常量不会同步到门面（与刀 4A 同一边界）。
+_ARCHIVE_THRESHOLD = _proposers._ARCHIVE_THRESHOLD
+_ARCHIVE_IDLE_MIN = _proposers._ARCHIVE_IDLE_MIN
+_ARCHIVE_SUGGEST_KEY = _proposers._ARCHIVE_SUGGEST_KEY
+_PLANNER_KEY = _proposers._PLANNER_KEY
+_PLANNER_IDLE_MIN = _proposers._PLANNER_IDLE_MIN
+_COMPANION_IDLE_MIN = _proposers._COMPANION_IDLE_MIN
 
-    ready = ready_followups(user_id)
-    if not ready:
-        return None
-    item = ready[0]
-    hint = item.get("hint", "")
-
-    async def produce() -> str | None:
-        user = db.get_user(user_id)
-        if not user:
-            return None
-        affection_val = user["affection"] or 0
-        sys_prompt = build_system_prompt(
-            stage=stage_of(affection_val),
-            address=user["nickname_pref"] or "",
-            lover_confirm=bool(user["lover_confirm"]),
-            first_chat=False,
-            affection=affection_val,
-            user_id=user_id,
-        )
-        return await chat(
-            [
-                {"role": "system", "content": sys_prompt},
-                {
-                    "role": "user",
-                    "content": (
-                        f"刚才聊到一半有句话没说完：{hint}。"
-                        "现在自然地把这半句补上——像想起什么随口接着说，"
-                        "一句就够，别解释「我刚才想说什么」，别加括号动作。"
-                    ),
-                },
-            ],
-            max_tokens=60,
-            temperature=0.85,
-            thinking=False,  # 小预算：思考会吃光预算
-        )
-
-    text = await _arbited_proactive(
-        user_id,
-        source="initiative:rhythm_followup",
-        idle_minutes=5,
-        done_today=lambda: False,
-        produce=produce,
-        on_delivered=lambda: mark_sent(user_id, item["origin_turn_id"]),
-    )
-    if text is None:
-        # 没发出去（额度/勿扰）：保留实例等下个窗口，过期自然作废
-        return None
-    return text
+# 8 个业务函数全部直接别名（签名已存在，包一层只新增失配面）。
+# `_produce_companion_request` 尤其只是转发：仲裁层 _maybe_companion_request 调它，
+# 它自己内部那次 _arbited_proactive 是唯一仲裁，不能在这层再包。
+_maybe_rhythm_followup = _proposers._maybe_rhythm_followup
+_archive_suggested_today = _proposers._archive_suggested_today
+_mark_archive_suggested = _proposers._mark_archive_suggested
+_build_archive_suggest_prompt = _proposers._build_archive_suggest_prompt
+_generate_archive_suggest = _proposers._generate_archive_suggest
+maybe_suggest_archive = _proposers.maybe_suggest_archive
+_produce_companion_request = _proposers._produce_companion_request
+maybe_express_pending_thoughts = _proposers.maybe_express_pending_thoughts
 
 
-# ---- 主动归档建议（会话过长时，菟菚主动提醒归档，而非擅自清空）----
-
-_ARCHIVE_THRESHOLD = 40      # 当前会话消息数达到该值时提醒归档
-_ARCHIVE_IDLE_MIN = 15       # 距最后一条真实聊天 ≥ 该分钟数才提醒归档（避免正聊天时插话）
-_ARCHIVE_SUGGEST_KEY = "initiative:archive_suggest"  # kv 去重键
+# ---- 主动归档建议（会话过长时，菟菟主动提醒归档，而非擅自清空）（实现已迁到 initiative_proposers，刀 4B）----
 
 
-def _archive_suggested_today(user_id: str) -> bool:
-    today = datetime.date.today().isoformat()
-    return kv_get(user_id, f"{_ARCHIVE_SUGGEST_KEY}:{today}") is not None
-
-
-def _mark_archive_suggested(user_id: str) -> None:
-    today = datetime.date.today().isoformat()
-    kv_set(user_id, f"{_ARCHIVE_SUGGEST_KEY}:{today}", "1")
-
-
-def _build_archive_suggest_prompt(user_id: str) -> list[dict] | None:
-    """拼一条「建议归档」的菟菚风格消息。"""
-    user = db.get_user(user_id)
-    if not user:
-        return None
-    affection_val = user["affection"] or 0
-    sys_prompt = build_system_prompt(
-        stage=stage_of(affection_val),
-        address=user["nickname_pref"] or "",
-        lover_confirm=bool(user["lover_confirm"]),
-        first_chat=False,
-        affection=affection_val,
-        user_id=user_id,
-    )
-    return [
-        {"role": "system", "content": sys_prompt},
-        {
-            "role": "user",
-            "content": (
-                "你们已经聊了很长一段了，这段对话攒了不少内容。"
-                "你发现再聊下去前面的话会越来越难翻找，想提醒对方："
-                "可以把这段对话归档存档，然后开一段新的。"
-                "自然地说一句，别命令式、别啰嗦，一句到两句就够，"
-                "符合当前人格卡的性格与说话方式，别加括号动作。"
-            ),
-        },
-    ]
-
-
-async def _generate_archive_suggest(user_id: str) -> str | None:
-    msgs = _build_archive_suggest_prompt(user_id)
-    if not msgs:
-        return None
-    try:
-        text = await chat(msgs, max_tokens=100, temperature=0.85,
-                          thinking=False)  # 小预算：思考会吃光预算
-        return text.strip()[:200] or None
-    except Exception as e:
-        logger.warning("[主动性] 归档建议生成失败: {}", e)
-        return None
-
-
-async def maybe_suggest_archive(user_id: str) -> str | None:
-    """判断当前会话是否过长需要提醒归档，是则生成并投递一条建议消息。
-
-    返回投递的消息文本（None = 无需提醒或投递失败）。采用「建议式」而非
-    自动归档：擅自清空当前对话可能让用户丢失上下文，提醒更稳妥。
-
-    「别打扰正在聊的人」：即使会话已 ≥ 阈值，若用户最近还在聊天
-    （距最后一条真实消息 < _ARCHIVE_IDLE_MIN 分钟），也不提醒——
-    归档建议是「你歇下来时」的轻提醒，不该在对方正聊得热络时硬插。
-    空闲、源内去重、原子占位与每日额度统一由 _arbited_proactive 仲裁。
-    """
-    try:
-        from ..session import store as _store
-
-        count = await _store.message_count(_store.CURRENT_SESSION_ID)
-    except Exception:
-        return None
-    if count < _ARCHIVE_THRESHOLD:
-        return None
-
-    async def produce() -> str | None:
-        return await _generate_archive_suggest(user_id)
-
-    return await _arbited_proactive(
-        user_id,
-        source="initiative:archive_suggest",
-        idle_minutes=_ARCHIVE_IDLE_MIN,
-        done_today=lambda: _archive_suggested_today(user_id),
-        produce=produce,
-        on_delivered=lambda: _mark_archive_suggested(user_id),
-    )
-
-
-# ---- 未完成心事（M5）：Narrative Planner 择优，经既有主动队列表达 ----
-_PLANNER_KEY = "initiative:planner_expressed"  # kv 去重键（每日最多一条）
-_PLANNER_IDLE_MIN = 120
-_COMPANION_IDLE_MIN = 120
-
-
-async def _produce_companion_request(user_id: str) -> str | None:
-    """G04：她的求助经统一仲裁投递，投递成功才置 offered（24h 倒计时）。
-
-    候选不绕过 initiative——额度、勿扰、冷却、失败退避全部复用仲裁闸门；
-    门槛不达标或没有生活源时零开销返回。
-    """
-    from .companion_requests import mark_offered, maybe_create_candidate, offer_prompt, pending_candidate
-
-    candidate = await asyncio.to_thread(pending_candidate, user_id)
-    if candidate is None:
-        created = await asyncio.to_thread(maybe_create_candidate, user_id)
-        if not created:
-            return None
-        candidate = await asyncio.to_thread(pending_candidate, user_id)
-    if candidate is None:
-        return None
-
-    user = db.get_user(user_id)
-    if not user:
-        return None
-
-    async def produce() -> str | None:
-        sys_prompt = build_system_prompt(
-            stage=stage_of(user["affection"] or 0),
-            address=user["nickname_pref"] or "",
-            lover_confirm=bool(user["lover_confirm"]),
-            first_chat=False,
-            affection=user["affection"] or 0,
-            user_id=user_id,
-        )
-        msgs = [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": offer_prompt(user_id, candidate)},
-        ]
-        return (await chat(msgs, max_tokens=80, temperature=0.85,
-                           thinking=False)).strip()[:200]  # 小预算：思考会吃光预算
-
-    text = await _arbited_proactive(
-        user_id,
-        source="initiative:companion_request",
-        idle_minutes=_COMPANION_IDLE_MIN,
-        done_today=lambda: False,  # 同一候选投递成功即转 offered，不会重复出牌
-        produce=produce,
-        on_delivered=lambda: mark_offered(user_id, int(candidate["id"])),
-    )
-    if text:
-        logger.info("[求助] 已发出请求 #{}", candidate["id"])
-    return text
-
-
-async def maybe_express_pending_thoughts(user_id: str) -> str | None:
-    """把到点的未完成心事用她自己的话主动提一句（每日最多一条，只在空闲时）。
-
-    复用统一仲裁闸门（原子占位/共享每日额度/失败冷却）与既有投递队列；
-    不新增任何绕过仲裁的发送路径。
-    """
-    today = datetime.date.today().isoformat()
-    if kv_get(user_id, f"{_PLANNER_KEY}:{today}") is not None:
-        return None
-    from .narrative_planner import build_express_prompt, plan_next
-    from .pending_thoughts import mark_expressed, record_attempt
-
-    user = db.get_user(user_id)
-    if not user:
-        return None
-    thought = await asyncio.to_thread(plan_next, user_id, stage_of(user["affection"] or 0))
-    if thought is None:
-        return None
-
-    async def produce() -> str | None:
-        sys_prompt = build_system_prompt(
-            stage=stage_of(user["affection"] or 0),
-            address=user["nickname_pref"] or "",
-            lover_confirm=bool(user["lover_confirm"]),
-            first_chat=False,
-            affection=user["affection"] or 0,
-            user_id=user_id,
-        )
-        msgs = [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": build_express_prompt(thought)},
-        ]
-        return (await chat(msgs, max_tokens=80, temperature=0.85,
-                           thinking=False)).strip()[:200]  # 小预算：思考会吃光预算
-
-    text = await _arbited_proactive(
-        user_id,
-        source="initiative:pending_thought",
-        idle_minutes=_PLANNER_IDLE_MIN,
-        done_today=lambda: kv_get(user_id, f"{_PLANNER_KEY}:{today}") is not None,
-        produce=produce,
-        on_delivered=lambda: mark_expressed(thought["id"]),
-        on_failed=lambda: record_attempt(thought["id"]),
-    )
-    if text:
-        kv_set(user_id, f"{_PLANNER_KEY}:{today}", "1")
-        logger.info("[心事] 已表达未完成心事 #{}：{}", thought["id"], text[:40])
-    return text
+# ---- 未完成心事（M5）：Narrative Planner 择优，经既有主动队列表达（实现已迁到 initiative_proposers，刀 4B）----
 
 
 # ---- 约定跟进（C6）：到点的约定，她主动问起（实现已迁到 initiative_prepare，刀 4A）----
