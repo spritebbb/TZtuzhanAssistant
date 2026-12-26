@@ -136,7 +136,6 @@ async def _quiesce_user_writers() -> None:
     from ..api import chat as chat_api
     from ..agent import session as agent_session
     from . import pipeline, tasks as core_tasks
-    from .memory import engine
 
     # 先落取消状态，再取消执行协程；命令类工具会在 CancelledError 中杀进程树。
     for task_id, task in list(agent_api._agent_bg_by_id.items()):
@@ -148,8 +147,10 @@ async def _quiesce_user_writers() -> None:
 
     # pipeline 中可能含 asyncio.to_thread。取消外层 Task 无法杀工作线程，
     # 所以必须等待真实完成后再清库；超时则拒绝重置，避免“清完又写回来”。
+    # Slice M-1：记忆引擎的 on_message 空壳与恒空 ``_message_tasks`` 已删除，
+    # 这里只剩 pipeline 这一个真实的记忆写任务集合。
     writers = [
-        task for task in [*pipeline._memory_tasks, *engine._message_tasks]
+        task for task in pipeline._memory_tasks
         if not task.done()
     ]
     if writers:

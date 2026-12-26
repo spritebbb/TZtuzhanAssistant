@@ -28,7 +28,6 @@ _FLAG_LABELS = {
     "expression_exemplars_enabled": "表达范文：用成对例句示范她的说话分寸（资源为空时不注入；范文在人格资源里维护）",
     "relationship_style_enabled": "关系气质：由真实共同经历形成长期气质（可在了解她/我们之间查看与屏蔽）",
     "greeting_material_enabled": "问候变体：用你们真实的近况开口（关闭后回到固定兜底问候）",
-    "humor_memory_enabled": "幽默记忆：只有你明确认可的梗她才会反复玩（不认可的立刻收起来）",
     "style_map_enabled": "表达习惯观察：她记住你在不同场合的说话调子，回应更合拍（可在记忆管理删除）",
     "experience_metrics_enabled": "质量统计：本地计数回复延迟、规则失败、重复与你的反馈（不记录正文，可清除）",
     "shared_resources_enabled": "跨角色共享：允许把你的文档或共同产物明确分享给另一个角色看（默认全部隔离）",
@@ -72,6 +71,13 @@ async def api_config_get():
             "vision_api_key_masked": _mask_key(config.vision_api_key),
             "mood_city": config.mood_city,
             "memory_semantic": config.memory_semantic,
+            # Slice M-2：在线 embedding / rerank（留空即本地/默认模式）
+            "memory_embed_base_url": config.memory_embed_base_url,
+            "memory_embed_model": config.memory_embed_model,
+            "memory_embed_api_key_masked": _mask_key(config.memory_embed_api_key),
+            "memory_rerank_base_url": config.memory_rerank_base_url,
+            "memory_rerank_model": config.memory_rerank_model,
+            "memory_rerank_api_key_masked": _mask_key(config.memory_rerank_api_key),
             "proactive_new_user_days": config.proactive_new_user_days,
             "proactive_new_user_idle_hours": config.proactive_new_user_idle_hours,
             "proactive_surprise_min_gap_days": config.proactive_surprise_min_gap_days,
@@ -100,6 +106,11 @@ async def api_config_set(request: Request):
         "image_base_url": False, "image_model": False, "image_api_key": True,
         "vision_base_url": False, "vision_model": False, "vision_api_key": True,
         "mood_city": False, "memory_semantic": False,
+        # Slice M-2：记忆在线后端（两个 *_api_key 走密钥语义：留空/脱敏值不覆盖）
+        "memory_embed_base_url": False, "memory_embed_model": False,
+        "memory_embed_api_key": True,
+        "memory_rerank_base_url": False, "memory_rerank_model": False,
+        "memory_rerank_api_key": True,
         "proactive_new_user_days": False,
         "proactive_new_user_idle_hours": False,
         "proactive_surprise_min_gap_days": False,
@@ -165,6 +176,15 @@ async def api_config_set(request: Request):
     config.reload()
 
     # 重置依赖配置的缓存，让新配置立即生效
+    try:
+        # Slice M-2：在线 embedding 的端点/模型/Key 变了，向量缓存与「失败冷却」
+        # 都必须一起清——否则旧端点产出的向量还会被命中，且改对端点后仍要空等
+        # 60 秒冷却期才恢复。
+        from ..core.memory import embedding as _embedding
+
+        _embedding.reset_cache()
+    except Exception:
+        pass
     try:
         from ..core import llm as _llm
         # 必须先清空按路由缓存的 client 表：下面 close() 掉的实例若仍留在

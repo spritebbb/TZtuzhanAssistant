@@ -112,5 +112,43 @@ const s = props.state
       <input v-model="s.form.value.memory_semantic" type="checkbox" aria-label="启用语义检索">
     </div>
     <p class="settings-hint">开启后换了说法也能想起来（按意思匹配）；关闭则只按字面精确匹配。</p>
+
+    <h4 class="settings-group">Embedding（向量化）</h4>
+    <div class="settings-row">
+      <label>API 地址</label>
+      <input v-model="s.form.value.memory_embed_base_url" type="text"
+        aria-label="记忆 Embedding API 地址"
+        :placeholder="s.config.value.memory_embed_base_url || '留空则用本地模型'">
+    </div>
+    <div class="settings-row">
+      <label>模型</label>
+      <input v-model="s.form.value.memory_embed_model" type="text" aria-label="记忆 Embedding 模型名称"
+        :placeholder="s.config.value.memory_embed_model || 'BAAI/bge-m3'">
+    </div>
+    <div class="settings-row">
+      <label>API Key</label>
+      <input v-model="s.form.value.memory_embed_api_key" type="password" aria-label="记忆 Embedding API Key"
+        :placeholder="s.config.value.memory_embed_api_key_masked || '留空则复用对话模型 Key'" autocomplete="off">
+    </div>
+    <p class="settings-hint">接口地址与模型留空则使用本地/默认模式（本地 BGE 模型，失败再退回词面检索）。</p>
+
+    <h4 class="settings-group">Rerank（召回重排）</h4>
+    <div class="settings-row">
+      <label>API 地址</label>
+      <input v-model="s.form.value.memory_rerank_base_url" type="text"
+        aria-label="记忆 Rerank API 地址"
+        :placeholder="s.config.value.memory_rerank_base_url || '留空则不重排'">
+    </div>
+    <div class="settings-row">
+      <label>模型</label>
+      <input v-model="s.form.value.memory_rerank_model" type="text" aria-label="记忆 Rerank 模型名称"
+        :placeholder="s.config.value.memory_rerank_model || 'BAAI/bge-reranker-v2-m3'">
+    </div>
+    <div class="settings-row">
+      <label>API Key</label>
+      <input v-model="s.form.value.memory_rerank_api_key" type="password" aria-label="记忆 Rerank API Key"
+        :placeholder="s.config.value.memory_rerank_api_key_masked || '留空则复用上面的 Key'" autocomplete="off">
+    </div>
+    <p class="settings-hint">留空则跳过重排，直接按本地融合顺序取记忆（重排失败也会自动退回原顺序）。</p>
   </div>
 </template>

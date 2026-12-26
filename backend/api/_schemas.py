@@ -701,6 +701,13 @@ class ConfigSnapshot(ApiBase):
     vision_api_key_masked: str = ""
     mood_city: str = ""
     memory_semantic: bool = False
+    # Slice M-2：在线记忆后端（留空 = 走本地模型/默认检索，密钥一律脱敏）
+    memory_embed_base_url: str = ""
+    memory_embed_model: str = ""
+    memory_embed_api_key_masked: str = ""
+    memory_rerank_base_url: str = ""
+    memory_rerank_model: str = ""
+    memory_rerank_api_key_masked: str = ""
     proactive_new_user_days: int = 0
     proactive_new_user_idle_hours: int = 0
     proactive_surprise_min_gap_days: int = 0

@@ -54,6 +54,30 @@ def _install_fake_topic_hits():
     return vec, original
 
 
+def _force_memory_v2() -> bool:
+    """打开 ``config.memory_v2`` 并返回原值，供用例在 finally 里恢复。
+
+    ``ProjectContextProvider.collect`` 有 ``memory_v2`` 读侧门（关掉就整层退场）。
+    这个开关来自进程级 ``config`` 单例，而 xdist 的同一个 worker 会跑多个测试文件：
+    ``test_memory_validation`` 为了不拉起真实的 Chroma 会设 ``MEMORY_V2=0``，
+    于是本文件的断言在那种分组下会因为「读到别人的开关」而假红。显式置位 +
+    用完恢复，让本文件不依赖同进程里还有谁跑过（与 test_vector_authority_gate
+    的做法一致）。
+    """
+    from backend.core.config import config
+
+    original = config.memory_v2
+    config.memory_v2 = True
+    return original
+
+
+def _restore_memory_v2(original: bool) -> None:
+    """把 ``config.memory_v2`` 还原成用例开始前的值。"""
+    from backend.core.config import config
+
+    config.memory_v2 = original
+
+
 def test_provider_registered_and_collects() -> int:
     from backend.core import context_registry as cr
 
@@ -64,6 +88,7 @@ def test_provider_registered_and_collects() -> int:
 
     removed = _only_project_provider()
     vec, original = _install_fake_topic_hits()
+    memory_v2 = _force_memory_v2()
     try:
         uid = "3833-work"
         sel = cr.collect_context(uid, WORK_QUERY, turn_id=1)
@@ -86,6 +111,7 @@ def test_provider_registered_and_collects() -> int:
     finally:
         vec.search = original
         _restore_providers(removed)
+        _restore_memory_v2(memory_v2)
     print("[OK] 默认注册 / 工作命中产出+声明 / 无关 query 零注入")
     return 0
 
@@ -93,8 +119,13 @@ def test_provider_registered_and_collects() -> int:
 def test_refresh_none_no_sticky() -> int:
     from backend.core import context_registry as cr
 
+    # provider 是惰性注册的（首个 collect_context 才装）；单独运行时先显式装一次，
+    # 否则下面按名取 provider 会 KeyError（xdist 各 worker 独立进程，不能依赖
+    # 同文件另一个用例的执行顺序）。
+    cr._ensure_default_providers()
     removed = _only_project_provider()
     vec, original = _install_fake_topic_hits()
+    memory_v2 = _force_memory_v2()
     try:
         uid = "3833-lifecycle"
         # refresh 恒 None：sticky 不可能复活
@@ -118,6 +149,7 @@ def test_refresh_none_no_sticky() -> int:
     finally:
         vec.search = original
         _restore_providers(removed)
+        _restore_memory_v2(memory_v2)
     print("[OK] refresh=None / sticky 不续 / fresh 不受限")
     return 0
 

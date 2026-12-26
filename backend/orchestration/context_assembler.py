@@ -33,7 +33,6 @@ from ..core.turn_prompt import (
     inject_activity_contexts,
     inject_anniversary_eve,
     inject_bad_address,
-    inject_continuation,
     inject_conversation_context,
     inject_due_promises,
     inject_early_confession,
@@ -250,8 +249,7 @@ class UnifiedContextAssembler:
         if ephemeral:
             messages.insert(1, {"role": "system", "content": ephemeral_prompt()})
 
-        # 4.0.2 / 4.1 / 4.2 / 4.3 / 4.4 / 4.5 / 4.6：时间与关系类注入
-        inject_continuation(messages, user_id, turn.prev_ts)
+        # 4.1 / 4.2 / 4.3 / 4.4 / 4.5 / 4.6：时间与关系类注入
         await inject_today_dates(messages, user_id, text, mock=mock, ephemeral=ephemeral)
         inject_anniversary_eve(messages, user_id)
         inject_due_promises(messages, user_id)
@@ -259,13 +257,12 @@ class UnifiedContextAssembler:
         # 当前时刻属于编排层的依赖（用例通过 patch pipeline.datetime 替换时钟），
         # 注入函数只消费 hour，不自己读时钟。
         inject_night_boundary(messages, turn.stage, hour=hooks.now().hour)
-        inject_shared_terms(messages, user_id, text, stage=turn.stage, reply_state=turn.reply_state)
+        inject_shared_terms(messages, user_id, stage=turn.stage)
 
         # 4.1 / D2 / 活动与事件类注入
-        turn.triples = await inject_memory_block(
+        await inject_memory_block(
             messages,
             user_id,
-            text,
             compact_summary=turn.compact_summary,
             remembered=gathered["remembered"],
             facts=gathered["facts"],

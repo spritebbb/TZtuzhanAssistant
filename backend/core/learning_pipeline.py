@@ -187,10 +187,9 @@ def propose_reply_quality(user_id: str, *, reason: str | None = None) -> dict:
     """38项#32 整轮反馈：「这轮回答不好」→ reply_quality 候选（零 id 链路改造）。
 
     整轮锚定（用户已拍板）：不要求前端传消息 id，直接查 userdb messages
-    定位最近一轮——最近一条 assistant 消息 + 其前最近一条 user 消息（与
-    humor_memory.record_feedback_from_reply 同样的「最近一轮」语义，但落点
-    是候选表而非进程内字典）。轮次摘要进 value；source_message_id 用该
-    assistant 消息的真实 id（propose 内 _check_source 会校验属主）。
+    定位最近一轮——最近一条 assistant 消息 + 其前最近一条 user 消息；轮次摘要
+    进 value；source_message_id 用该 assistant 消息的真实 id（propose 内
+    _check_source 会校验属主）。
     reason 可选，≤80 字（按钮场景宁截勿拒，超长在入口截断）。
     """
     rows = conversation_repo.recent_messages(

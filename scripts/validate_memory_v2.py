@@ -36,7 +36,9 @@ _SOURCES = {
         " WHERE status = 'active' AND surface_policy != 'never_surface' "
         "AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime'))",
     ),
-    "triples": ("triples", ""),
+    # Slice M-1：``triples`` 分区不再作为记忆层存在（写它的 triple_memory 已删除，
+    # migration 也不再重灌），校验清单里随之移除，否则存量 triples 行会被误报成
+    # 「向量缺失」。
     "user_profile": ("profile", ""),
     "important_dates": ("topic", ""),
 }

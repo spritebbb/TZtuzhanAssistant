@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
 
 from . import affection
 from . import unlock as _unlock_mod
@@ -19,11 +18,8 @@ from .context import build_topic_system
 from .conversation_rhythm import presence_line
 from .external_content import EXTERNAL_DATA_POLICY, wrap_untrusted
 from .expression_exemplars import build_block
-from .humor_memory import filter_injectable, is_serious_context, select_humor
 from .log import logger
 from .memory import load_compact_summary
-from .memory.topic_memory import build_continuation
-from .memory.triple_memory import format_triples as _fmt_triples, query_triples
 from .memory_correction import arbitrate_and_forget, is_correction
 from .profile import profile_prompt_text
 from .relationship_events import refresh_important_date
@@ -37,35 +33,10 @@ from .userdb import kv_get as _kv_get, kv_set as _kv_set
 # ---------------------------------------------------------------- 时间与关系
 
 
-def inject_continuation(messages: list[dict], user_id: str, prev_ts: str | None) -> None:
-    """4.0.2 新会话开场：跨场且有上次话题时，像记得似的自然接上。"""
-    # 保留函数内导入：pipeline 模块级 -> backend/orchestration/* -> 本模块（模块级），
-    # 提到顶部会变成导入顺序依赖的 ImportError。
-    from . import pipeline as _pipeline
-
-    if not _pipeline._long_gap(prev_ts):
-        return
-    try:
-        continuation = build_continuation(user_id)
-        if not continuation:
-            return
-        # 追加在 user 消息之前（部分端点会拒绝 system 位于 user 之后）
-        messages.insert(
-            -1,
-            {
-                "role": "system",
-                "content": (
-                    "这是隔了一阵子后你们又开始聊（对方发来新消息，是新一轮的开场）。"
-                    "你隐约记得上次你们聊到："
-                    + continuation
-                    + "。可以自然地接上一句（像还记得、随口一提），"
-                    "但别生硬地翻旧账、别追问个没完；如果对方开启的是新话题，就跟新话题走，"
-                    "旧话题只是你心里的背景，不是开场白。"
-                ),
-            },
-        )
-    except Exception:  # noqa: BLE001
-        logger.exception("[pipeline] 话题延续注入失败")
+# Slice M-1：“上次话题延续”（4.0.2）随 ``topic_memory`` 整片删除。它的数据源是
+# topic 侧表提炼出的 kv ``last_topic``，与 L1 情景摘要（``long_memory`` +
+# ``compact_summary``）语义重叠；跨会话的「她还记得」由
+# :func:`inject_memory_block` 的摘要/回忆原文承担，不再有第二条话题通道。
 
 
 async def inject_today_dates(
@@ -225,12 +196,16 @@ def inject_night_boundary(messages: list[dict], stage: str, *, hour: int) -> Non
 def inject_shared_terms(
     messages: list[dict],
     user_id: str,
-    text: str,
     *,
     stage: str,
-    reply_state: Any,
 ) -> None:
-    """4.6 + 4.6.1 共同语言与场景化表达（D1 人格微演化），初识阶段不用。"""
+    """4.6 + 4.6.1 共同语言与场景化表达（D1 人格微演化），初识阶段不用。
+
+    Slice M-1：L04 幽默记忆那套「授权 / 冷却 / 退役」过滤随 ``humor_memory``
+    模块删除。用户明确认可与移除本来就是 ``user_terms`` 表上的主权操作（删掉
+    一条她就不再讲），不再维护一份与之平行的侧表状态机，也不再按「严肃场景」
+    额外压制——注入内容与去重门槛都是原来共同语言的语义。
+    """
     if stage == "初识":
         return
 
@@ -238,18 +213,6 @@ def inject_shared_terms(
         shared_terms = [
             t for t in db.get_terms(user_id, limit=10) if (t.get("count") or 0) >= 2
         ][:5]
-        # L04：退役的梗不再出现；严肃/求助/修复场景默认不插。
-        shared_terms = filter_injectable(user_id, shared_terms)
-        tension = int(getattr(reply_state, "tension", 0) or 0) if reply_state else 0
-        if is_serious_context(text, tension=tension):
-            shared_terms = []
-        elif shared_terms:
-            # 已授权（approved）的梗优先出现在注入里；其余共同语言行为不变。
-            picked = select_humor(user_id, stage=stage, serious=False, query=text)
-            if picked is not None:
-                shared_terms.sort(
-                    key=lambda t: 0 if int(t["id"]) == int(picked["term_id"]) else 1
-                )
     except Exception:  # noqa: BLE001
         logger.exception("[pipeline] 共同语言查询失败")
         shared_terms = []
@@ -301,15 +264,16 @@ def inject_shared_terms(
 async def inject_memory_block(
     messages: list[dict],
     user_id: str,
-    text: str,
     *,
     compact_summary: str | None,
     remembered: list[str],
     facts: list[str],
-) -> list[tuple]:
-    """4.1 记忆块：压缩摘要 + 记忆原文 + 长期事实 + 结构化三元组合成一段。
+) -> None:
+    """4.1 记忆块：压缩摘要 + 记忆原文 + 长期事实合成一段。
 
-    返回本轮用到的三元组（供解释快照使用）。
+    Slice M-1：结构化五元组（``triple_memory.query_triples``）并入 ``facts``
+    之后不再单独检索——同一批事实原来会被「长期事实」和「结构化记忆」注入两遍。
+    ``text`` 参数随之失去用途（原本只喂三元组向量检索），一并删掉。
     """
     memory_lines: list[str] = []
     if compact_summary:
@@ -334,18 +298,6 @@ async def inject_memory_block(
     if facts:
         memory_lines.append("（你记住的关于对方的事）\n" + "\n".join(f"- {f}" for f in facts))
 
-    triples: list[tuple] = []
-    try:
-        # query_triples 内部含 Chroma 同步检索（vec.search）：放线程池，
-        # 避免慢查询阻塞事件循环放大并发延迟
-        import asyncio as _asyncio
-
-        triples = await _asyncio.to_thread(query_triples, user_id, text)
-        if triples:
-            memory_lines.append(_fmt_triples(triples))
-    except Exception:  # noqa: BLE001
-        logger.debug("[pipeline] 三元组检索失败（不影响回复）")
-
     if memory_lines:
         messages.append(
             {
@@ -358,7 +310,6 @@ async def inject_memory_block(
                 ),
             }
         )
-    return triples
 
 
 def inject_knowledge(messages: list[dict], kb_hits: list[dict]) -> None:
@@ -746,7 +697,6 @@ __all__ = [
     "inject_activity_contexts",
     "inject_anniversary_eve",
     "inject_bad_address",
-    "inject_continuation",
     "inject_conversation_context",
     "inject_due_promises",
     "inject_early_confession",

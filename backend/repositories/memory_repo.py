@@ -1057,6 +1057,25 @@ class MemoryRepo:
             )
         return bool(cur.rowcount)
 
+    def supersede_fact(self, user_id: str, fact_id: int) -> bool:
+        """把一条仍在生效的事实置为 ``superseded``（被新事实直接覆盖/矛盾时用）。
+
+        原子条件更新：只对 ``status = 'active'`` 的行生效，返回是否真的改到了行。
+        已经 superseded / 待确认 / 已被删除的 id 一律返回 False——调用方据此判断
+        「这条旧事实确实被这轮新信息顶掉了」，而不是无条件相信 LLM 给的 id 列表。
+
+        影响面：``list_facts`` / ``search_facts`` / ``recallable_fact_ids`` 都只看
+        ``active``（或有选择地放开 pending_confirmation），所以置为 superseded 之后
+        这条事实不会再出现在召回与记忆管理列表里。
+        """
+        with self._gateway.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE facts SET status = 'superseded' "
+                "WHERE user_id = ? AND id = ? AND status = 'active'",
+                (user_id, int(fact_id)),
+            )
+        return int(cur.rowcount or 0) > 0
+
     def update_fact_pinned(self, user_id: str, fact_id: int, pinned: bool) -> bool:
         """固定/取消固定一条有效事实；固定事实不会被自然衰减清理。"""
         with self._gateway.transaction() as conn:

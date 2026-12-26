@@ -105,6 +105,16 @@ class Config:
 
         # 记忆重构（v2）：本地 embedding 模型（BGE-M3 默认，可换 bge-small-zh-v1.5 等）
         self.memory_embed_model: str = os.getenv("MEMORY_EMBED_MODEL", "BAAI/bge-m3").strip()
+        # Slice M-2：在线 OpenAI 兼容 Embedding（留空 = 完全走本地模型/哈希回退，
+        # 不改变任何既有离线行为）。配了 base_url 才启用；失败自动回退且冷却 60s。
+        self.memory_embed_base_url: str = os.getenv("MEMORY_EMBED_BASE_URL", "").strip()
+        # 留空则复用 LLM_API_KEY（同一批服务商常常共用一把 Key）
+        self.memory_embed_api_key: str = os.getenv("MEMORY_EMBED_API_KEY", "").strip()
+        # Slice M-2：可选在线 Rerank 重排（兼容 SiliconFlow / Jina / Cohere 的 /rerank）。
+        # base_url 与 model 都非空才启用；任何异常都 fail-open 回退原顺序。
+        self.memory_rerank_base_url: str = os.getenv("MEMORY_RERANK_BASE_URL", "").strip()
+        self.memory_rerank_api_key: str = os.getenv("MEMORY_RERANK_API_KEY", "").strip()
+        self.memory_rerank_model: str = os.getenv("MEMORY_RERANK_MODEL", "").strip()
         # 强制跳过本地模型、只用哈希回退向量（调试用）
         self.memory_embed_force: bool = os.getenv("MEMORY_EMBED_FORCE", "0") != "0"
         # HuggingFace 下载镜像：国内直连 huggingface.co 常超时（WinError 10060），

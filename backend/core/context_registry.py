@@ -143,14 +143,18 @@ def register_provider(provider: ContextProvider) -> None:
 
 
 class ProjectContextProvider(ContextProvider):
-    """38项#33 工作流累积：消费 topic 分区向量（原本只写不读的死数据）。
+    """38项#33 工作流累积：消费 topic 分区向量（事件日期 + 历史话题向量）。
 
-    把 topic_memory 提炼的「上次聊到的工作/项目话题」变成可注入语境：
+    把「上次聊到的工作/项目话题」变成可注入语境：
     - collect 按 query 语义检索 topic 分区，再与 query 做 bigram 相关性
       校验（交集 ≥1）——工作话题才注入，无关闲聊命中不了；
     - topic 无 SQLite 表行可重验：refresh 恒返回 None（sticky 不续，
       靠 collect 每轮重新拉，fresh 命中不受冷却限制）；
     - cooldown 用注册表默认 4 回合，防同一话题反复刷屏。
+
+    Slice M-1：提炼侧的话题记忆模块（``memory/topic_memory``）已删除，
+    topic 分区此后只由 migration 的 important_dates 重灌写入；存量库里
+    仍有历史话题向量，因此本 provider 的读侧逻辑保持不变（无命中即零注入）。
     """
 
     MAX_ITEMS = 2

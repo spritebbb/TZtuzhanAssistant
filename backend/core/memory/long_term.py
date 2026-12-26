@@ -18,6 +18,8 @@ import os
 import re
 from collections import Counter
 
+import httpx
+
 from ..config import config
 from ..llm import chat
 from ..log import logger
@@ -28,6 +30,10 @@ from ..userdb import db
 # 改成可配置（默认 6）。注意：这是经验默认值，没有做过「注入 n 条后提示词预算是多少」
 # 的压力测试；觉得吵就调小，觉得不够就调大。
 LONG_TERM_TOP_K = max(1, int(os.environ.get("TZT_LONG_TERM_TOP_K", "6")))
+
+#: 在线 rerank 的单次请求超时（秒）。重排只决定「同样这几条谁排前面」，
+#: 慢过这个时间不如直接按原融合顺序返回。
+_RERANK_TIMEOUT = 10.0
 
 # 疑似回忆触发词：命中才做 LLM 查询扩展（省一次 LLM 调用）
 _RECALL_HINTS = (
@@ -123,6 +129,59 @@ def _tfidf_candidates(
     return scored[:top_k]
 
 
+def rerank_docs(query: str, docs: list[str], top_k: int) -> list[str]:
+    """可选在线重排：把融合后的候选按「与 query 的相关度」重新排序后取 top_k。
+
+    兼容 SiliconFlow / Jina / Cohere 的 ``POST {base_url}/rerank`` 协议。设计取舍：
+
+    - **未配置即不生效**：``MEMORY_RERANK_BASE_URL`` 与 ``MEMORY_RERANK_MODEL``
+      都非空才发请求，否则直接返回 ``docs[:top_k]``（既有离线行为一字不改）；
+    - **fail-open**：任何异常、超时、响应格式不符都退回原顺序 ``docs[:top_k]``
+      并记 warning——重排是锦上添花，绝不因为第三方端点抖动把召回打空；
+    - 用 ``index`` 回指原文而不是拿响应里的 ``document`` 字符串对回去：部分服务商
+      会截断/改写回传文本，按 index 取原文才保证返回的仍是库里的原句。
+    """
+    top_k = max(1, int(top_k))
+    base_url = str(getattr(config, "memory_rerank_base_url", "") or "").strip()
+    model = str(getattr(config, "memory_rerank_model", "") or "").strip()
+    if not base_url or not model or len(docs) <= 1:
+        return docs[:top_k]
+    key = (
+        str(getattr(config, "memory_rerank_api_key", "") or "").strip()
+        or str(getattr(config, "memory_embed_api_key", "") or "").strip()
+        or str(getattr(config, "llm_api_key", "") or "").strip()
+    )
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    try:
+        resp = httpx.post(
+            f"{base_url.rstrip('/')}/rerank",
+            headers=headers,
+            json={"model": model, "query": query, "documents": list(docs), "top_n": top_k},
+            timeout=_RERANK_TIMEOUT,
+        )
+        resp.raise_for_status()
+        results = (resp.json() or {}).get("results") or []
+        ordered: list[str] = []
+        for item in sorted(
+            (r for r in results if isinstance(r, dict)),
+            key=lambda r: float(r.get("relevance_score", 0.0) or 0.0),
+            reverse=True,
+        ):
+            idx = int(item.get("index", -1))
+            if 0 <= idx < len(docs) and docs[idx] not in ordered:
+                ordered.append(docs[idx])
+            if len(ordered) >= top_k:
+                break
+        if not ordered:
+            raise ValueError("重排结果为空或 index 全部越界")
+        return ordered
+    except Exception as e:  # noqa: BLE001 - fail-open，重排失败不影响召回
+        logger.warning("[记忆] 在线重排失败，保持原融合顺序：{}", str(e)[:120])
+        return docs[:top_k]
+
+
 def _gate_lm_hits(user_id: str, hits: list) -> tuple[list, list[int]]:
     """lm 向量命中的 SQLite 权威闸门（P3-29）：返回 (存活 hits, 孤儿 record_ids)。
 
@@ -207,6 +266,9 @@ async def _with_expansion(
         if doc not in seen:
             seen.add(doc)
             fused.append(doc)
+    # ④ 可选在线重排（未配置时是纯切片，行为与旧版一致）；mock 轮不联网
+    if not mock:
+        fused = await asyncio.to_thread(rerank_docs, query, fused, LONG_TERM_TOP_K)
     return fused[:LONG_TERM_TOP_K]
 
 
@@ -228,6 +290,8 @@ async def recall(user_id: str, query: str, *, mock: bool = False) -> list[str]:
                     base.append(h.text)
         except Exception:
             pass
+    if not mock:
+        base = await asyncio.to_thread(rerank_docs, query, base, LONG_TERM_TOP_K)
     return base[:LONG_TERM_TOP_K]
 
 
@@ -251,4 +315,6 @@ async def recall_facts(user_id: str, query: str, *, mock: bool = False) -> list[
                     base.append(h.text)
         except Exception:
             pass
+    if not mock:
+        base = await asyncio.to_thread(rerank_docs, query, base, LONG_TERM_TOP_K)
     return base[:LONG_TERM_TOP_K]

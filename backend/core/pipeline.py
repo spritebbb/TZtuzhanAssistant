@@ -51,7 +51,6 @@ from ..orchestration.generation_runner import (  # noqa: F401
 from ..orchestration.post_turn_committer import (  # noqa: F401
     _LM_MAX_ROWS,
     _MEMORY_INDEX_TIMEOUT,
-    _extract_triples_lazy,
     _memory_tasks,
     _perceive_and_settle,
     _record_ledger,
@@ -88,7 +87,6 @@ from ..orchestration.turn_preprocessor import (  # noqa: F401
     _IDLE_SESSION_MINUTES,
     _asked_address,
     _extract_profile,
-    _extract_topic_lazy,
     _long_gap,
 )
 from ..orchestration.weather_helper import _extract_city, _fetch_weather  # noqa: F401

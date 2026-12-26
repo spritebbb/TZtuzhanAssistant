@@ -39,6 +39,12 @@ export interface SettingsForm {
   vision_api_key: string
   mood_city: string
   memory_semantic: boolean
+  memory_embed_base_url: string
+  memory_embed_model: string
+  memory_embed_api_key: string
+  memory_rerank_base_url: string
+  memory_rerank_model: string
+  memory_rerank_api_key: string
   desktop_awareness: boolean
   proactive_new_user_days: string
   proactive_new_user_idle_hours: string
@@ -67,6 +73,12 @@ export interface ConfigData {
   vision_api_key_masked?: string
   mood_city?: string
   memory_semantic?: boolean
+  memory_embed_base_url?: string
+  memory_embed_model?: string
+  memory_embed_api_key_masked?: string
+  memory_rerank_base_url?: string
+  memory_rerank_model?: string
+  memory_rerank_api_key_masked?: string
   desktop_awareness?: boolean
   proactive_new_user_days?: number
   proactive_new_user_idle_hours?: number
@@ -80,6 +92,8 @@ const PLAIN_FIELDS: (keyof SettingsForm)[] = [
   'llm_base_url', 'llm_model', 'llm_temperature', 'llm_max_tokens',
   'llm_price_input_per_mtok', 'llm_price_output_per_mtok', 'search_engine',
   'image_base_url', 'image_model', 'vision_base_url', 'vision_model', 'mood_city',
+  'memory_embed_base_url', 'memory_embed_model',
+  'memory_rerank_base_url', 'memory_rerank_model',
   'proactive_new_user_days', 'proactive_new_user_idle_hours',
   'proactive_surprise_min_gap_days', 'proactive_surprise_chance_percent',
   'proactive_surprise_idle_minutes',
@@ -88,6 +102,7 @@ const PLAIN_FIELDS: (keyof SettingsForm)[] = [
 /** 密钥字段：留空 = 保持后端现值（脱敏值不回填，避免把掩码写回去） */
 const SECRET_FIELDS: (keyof SettingsForm)[] = [
   'llm_api_key', 'search_api_key', 'image_api_key', 'vision_api_key',
+  'memory_embed_api_key', 'memory_rerank_api_key',
 ]
 
 function emptyForm(): SettingsForm {
@@ -98,6 +113,8 @@ function emptyForm(): SettingsForm {
     image_base_url: '', image_model: '', image_api_key: '',
     vision_base_url: '', vision_model: '', vision_api_key: '',
     mood_city: '', memory_semantic: true, desktop_awareness: false,
+    memory_embed_base_url: '', memory_embed_model: '', memory_embed_api_key: '',
+    memory_rerank_base_url: '', memory_rerank_model: '', memory_rerank_api_key: '',
     proactive_new_user_days: '3', proactive_new_user_idle_hours: '2',
     proactive_surprise_min_gap_days: '7', proactive_surprise_chance_percent: '50',
     proactive_surprise_idle_minutes: '120',
@@ -124,6 +141,12 @@ function formFromConfig(c: ConfigData): SettingsForm {
     vision_api_key: '',
     mood_city: c.mood_city || '',
     memory_semantic: c.memory_semantic !== false,
+    memory_embed_base_url: c.memory_embed_base_url || '',
+    memory_embed_model: c.memory_embed_model || '',
+    memory_embed_api_key: '',
+    memory_rerank_base_url: c.memory_rerank_base_url || '',
+    memory_rerank_model: c.memory_rerank_model || '',
+    memory_rerank_api_key: '',
     desktop_awareness: c.desktop_awareness === true,
     proactive_new_user_days: String(c.proactive_new_user_days ?? 3),
     proactive_new_user_idle_hours: String(c.proactive_new_user_idle_hours ?? 2),

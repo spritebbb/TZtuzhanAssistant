@@ -762,6 +762,12 @@
               "llm_price_input_per_mtok": 0.0,
               "llm_price_output_per_mtok": 0.0,
               "llm_temperature": 0.0,
+              "memory_embed_api_key_masked": "",
+              "memory_embed_base_url": "",
+              "memory_embed_model": "",
+              "memory_rerank_api_key_masked": "",
+              "memory_rerank_base_url": "",
+              "memory_rerank_model": "",
               "memory_semantic": false,
               "mood_city": "",
               "proactive_new_user_days": 0,
@@ -865,6 +871,36 @@
             "default": 0.0,
             "title": "Llm Temperature",
             "type": "number"
+          },
+          "memory_embed_api_key_masked": {
+            "default": "",
+            "title": "Memory Embed Api Key Masked",
+            "type": "string"
+          },
+          "memory_embed_base_url": {
+            "default": "",
+            "title": "Memory Embed Base Url",
+            "type": "string"
+          },
+          "memory_embed_model": {
+            "default": "",
+            "title": "Memory Embed Model",
+            "type": "string"
+          },
+          "memory_rerank_api_key_masked": {
+            "default": "",
+            "title": "Memory Rerank Api Key Masked",
+            "type": "string"
+          },
+          "memory_rerank_base_url": {
+            "default": "",
+            "title": "Memory Rerank Base Url",
+            "type": "string"
+          },
+          "memory_rerank_model": {
+            "default": "",
+            "title": "Memory Rerank Model",
+            "type": "string"
           },
           "memory_semantic": {
             "default": false,

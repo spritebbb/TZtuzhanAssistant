@@ -49,9 +49,6 @@ FLAG_DEFAULTS = {
     # F01：基于真实素材的问候与变体池。关闭后问候退回旧素材逻辑（离线叙事
     # 与兜底池），不破坏原 gap 门控与并发去重；不选变体、不记冷却。
     "greeting_material_enabled": True,
-    # L04：幽默记忆（梗的授权/冷却/退役）。关闭后不再选梗注入，既有共同
-    # 语言注入行为不变；反馈与退役仍可登记（不影响用户主权操作）。
-    "humor_memory_enabled": True,
     # P3-05B：本地质量统计（延迟/失败规则/重复率/来源选择/明确反馈计数）。
     # 默认本地记录、可关可清；临时轮不写；不属于关系包。
     "experience_metrics_enabled": os.getenv("FEATURE_EXPERIENCE_METRICS_ENABLED", "1").lower()

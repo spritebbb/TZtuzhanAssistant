@@ -175,29 +175,6 @@ async def _vectorize_memory_async(
             logger.exception("[orchestration] 旧向量清理失败：{}", user_id)
 
 
-async def _extract_triples_lazy(user_id: str) -> None:
-    """后台惰性提取结构化事实五元组（失败静默）。"""
-    try:
-        from ..core.memory.triple_memory import extract_triples, save_triples
-        from ..core.persona_profiles import persona_name_for_user_id
-
-        persona_name = persona_name_for_user_id(user_id)
-
-        # 提取最近 30 条消息（去重交给 save_triples）
-        rows = hooks.db().recent_messages(user_id, 30)
-        text = "\n".join(
-            f"{'用户' if r['role'] == 'user' else persona_name}：{r['content']}"
-            for r in rows
-        )
-        if len(text) < 10:
-            return
-        triples = await extract_triples(text, persona_name=persona_name)
-        if triples:
-            save_triples(user_id, triples, source_msg=text[:200])
-    except Exception:
-        logger.debug("[orchestration] 后台三元组提取失败（不影响本轮回复）")
-
-
 def _record_ledger(ledger: EffectLedger) -> None:
     """把本轮台账写进进程级统计（只记名称与错误类型，不记用户内容）。"""
     if not ledger.failed:
@@ -249,15 +226,6 @@ class PostTurnCommitter:
             except Exception:
                 logger.exception("[orchestration] 表情包附带失败（不影响回复）")
 
-        # 5.10.05) L04 幽默记忆：回复里出现的共同语言记一次使用，供下一轮反馈归因
-        if not ephemeral:
-            try:
-                from ..core.humor_memory import note_reply_usage
-
-                note_reply_usage(user_id, reply, turn.turn_id or None)
-            except Exception:
-                logger.exception("[orchestration] 幽默记忆使用登记失败（不影响回复）")
-
         # 5.10.1) C4 解锁落账：回复已定稿，把「她说出口的话」摘要存进收集页
         if not ephemeral and turn.pending_unlock is not None:
             try:
@@ -306,11 +274,6 @@ class PostTurnCommitter:
             )
             if turn.pending_unlock is not None:
                 memory_rows.append(("解锁时刻", f"她说出了心里话：{turn.pending_unlock['title']}"))
-            memory_rows.extend(
-                ("结构化记忆", f"{item[0]} {item[2]} {item[3]}")
-                for item in turn.triples[:2]
-                if len(item) >= 4
-            )
             memory_rows.extend(
                 ("事件来源", source) for source in event_recall_result.get("sources", [])[:2]
             )
@@ -384,15 +347,19 @@ class PostTurnCommitter:
             except Exception:
                 logger.exception("[orchestration] 记忆后台任务启动失败")
 
-        # 6.2) 记忆引擎 v2 钩子（失败静默，不阻塞回复）。Phase 0 Slice 0.3 起
-        # on_message 是空实现（Mem0 通道已删），保留调用点是为了让「谁在写记忆」
-        # 仍然只有一个入口，等调用方一起清理。
-        try:
-            from ..core.memory.engine import on_message
+            # 6.1.2) 单轮实时事实写入（Slice M-2）：用户这轮说出的称呼/喜好/禁忌等
+            # 当场落库并顶掉矛盾的旧事实。确定性门控在函数内（纯闲聊一轮 LLM 都不发），
+            # 与向量化并列 fire-and-forget，同样受 _memory_tasks 生命周期管理。
+            try:
+                from ..core.memory.realtime_facts import capture_realtime_facts
 
-            on_message(user_id, text, reply, mock=mock)
-        except Exception:
-            logger.debug("[orchestration] 记忆引擎 on_message 失败（后台提炼，不影响回复）")
+                self.spawn_memory_task(capture_realtime_facts(user_id, text, mock=mock))
+            except Exception:
+                logger.exception("[orchestration] 实时事实后台任务启动失败")
+
+        # 6.2) 记忆引擎钩子已在 Slice M-1 删除：它自 Phase 0 Slice 0.3 起就是空
+        # 实现（Mem0 通道已删），唯一的真实记忆写入是上面 6.1/6.1.1 的 SQLite
+        # 落库 + Chroma 向量索引，不再保留这条「谁在写记忆」的假入口。
 
         # 本轮吞掉的旁路错误计数（进程级，供 /api/meta 观测）；不暴露用户内容。
         ledger.run("本轮台账记账", _record_ledger, ledger)
@@ -421,6 +388,5 @@ __all__ = [
     "_spawn_memory_task",
     "_perceive_and_settle",
     "_vectorize_memory_async",
-    "_extract_triples_lazy",
     "_record_ledger",
 ]

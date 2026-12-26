@@ -3,9 +3,11 @@
 统一导出与旧版 memory.py 兼容的 API（recall / recall_facts / short_term_messages /
 compact_context / load_compact_summary / looks_like_recall 等），调用方无需感知内部重构。
 
-新能力：
-- Chroma 向量库（本地持久化）+ BGE-M3 本地 embedding
-- 更强 LLM 事实抽取（置信度/类别）与冲突调和
+Slice M-1（记忆 2.0 极简重构）砍掉了三块与 ``facts`` / ``long_memory`` 重叠的冗余
+记忆：``triple_memory``（七元组侧表）、``fact_extractor``（仅服务前者）与
+``topic_memory``（话题侧表）。这里只保留三层正交记忆的读写面：
+L1 情景摘要（``long_memory`` + ``compress``）、L2 权威事实（``facts`` 及各
+``*_salience/lifecycle/decay/correction`` 模块）、L3 常驻局势（``situation``）。
 """
 from .compress import (
     COMPACT_SECTIONS,
@@ -13,7 +15,6 @@ from .compress import (
     load_compact_summary,
     save_compact_summary,
 )
-from .fact_extractor import extract_profile, extract_triples, reconcile
 from .long_term import (
     expand_query,
     looks_like_recall,
@@ -36,9 +37,6 @@ __all__ = [
     "load_compact_summary",
     "save_compact_summary",
     "COMPACT_SECTIONS",
-    "extract_triples",
-    "extract_profile",
-    "reconcile",
     "_recall_with_expansion",
     "_facts_with_expansion",
 ]

@@ -7,8 +7,10 @@
 - 迁移路径：原 bot.db 中 long_memory / facts 等经 migration.py 灌入
 - Chroma 不可用时（未安装/损坏）自动降级为纯 SQLite + TF-IDF（原逻辑）
 
-kind 分区：lm（长记忆原文）、facts（事实）、triples（五元组）、profile（画像）、
-topic（话题）、diary（日记）、summary（压缩摘要）、sticker（表情描述）。
+kind 分区：lm（长记忆原文）、facts（事实）、profile（画像）、topic（事件日期）、
+summary（压缩摘要）；``triples`` / ``diary`` / ``sticker`` / ``mem`` 为历史分区，
+对应写入方多已下线（Slice M-1 删掉了 ``triples`` 的五元组记忆），保留在
+``_KINDS`` 白名单里只为让存量向量仍可被计数/清理，不再有新写入。
 """
 import importlib
 import threading
@@ -17,7 +19,8 @@ from dataclasses import dataclass, field
 
 from ..log import logger
 
-# kind 白名单（防止拼写错误创建一堆空 collection）
+# kind 白名单（防止拼写错误创建一堆空 collection）。
+# triples / diary / sticker 的写入方已下线，只为清理/计数存量向量保留。
 _KINDS = {"lm", "facts", "triples", "profile", "topic", "diary", "summary", "sticker", "mem", "kb"}
 
 _lock = threading.RLock()
@@ -619,7 +622,8 @@ def count(kind: str | None = None) -> int:
 def count_under(kind: str, max_rid: int) -> int:
     """某分区中 record_id < max_rid 的向量数（P3-16 精确计数用）。
 
-    topic 分区混有 topic_memory 的 1e9+ 偏移 id 向量，整仓 count 会让
+    topic 分区可能混有历史话题记忆写入的 1e9+ 偏移 id 向量（写它的
+    ``topic_memory`` 已在 Slice M-1 删除，存量向量仍留在库里），整仓 count 会让
     「important_dates 向量缺失」被误判为已齐全。拉全量 id 按 rid 上界过滤
     （分区量级千条内，代价可接受）。
     """

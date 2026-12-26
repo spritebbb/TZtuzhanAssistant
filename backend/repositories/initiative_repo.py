@@ -10,12 +10,13 @@
 - ``character_life_events``：她自己生活里发生的事（与用户无关的那半边）；
 - ``greeting_variant_usage``：问候变体使用记录（防同一句式连发）；
 - ``situation_files``：情境文件索引（生成素材）；
-- ``humor_usage``：玩笑用法记录（防同一个梗反复用）；
+- ``humor_usage``：玩笑用法记录（历史侧表，写入方已随 Slice M-1 的幽默记忆
+  模块删除，表保留在基线里以兼容存量库与关系包导出）；
 - ``interest_feeds`` / ``interest_feed_items``：授权兴趣源与拉取到的素材。
 
 职责边界：什么时候该开口、额度与冷却、投递排序全在 core（``initiative_*`` /
 ``pending_thoughts`` / ``open_questions`` / ``companion_requests`` /
-``humor_memory`` / ``interest_feed``）；本仓储只做表 ↔ SQL 的翻译，本切片迁入
+``interest_feed``）；本仓储只做表 ↔ SQL 的翻译，本切片迁入
 兴趣源的读写（原 ``userdb`` 里的七个方法）。
 
 层约束（硬性）：只允许标准库、``backend.foundation.*``、``backend.storage.db_gateway``。

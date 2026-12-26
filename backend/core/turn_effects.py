@@ -4,10 +4,10 @@
 从 ``pipeline._process_locked`` 抽出的第一段。这些动作都发生在「用户消息已落库」
 之后、「组装 prompt」之前，特征是**确定性、有则记、失败不得影响回复**：
 
-- 关系与状态入账：重逢推进、注意力漂移、开放问题登记、幽默记忆反馈；
+- 关系与状态入账：重逢推进、注意力漂移、开放问题登记；
 - 用户教学入账：偏好教学、学习候选、活动草稿、求助回应、会话节奏；
 - 即时奖励：用称呼交流 / 引用共同回忆的关键词加分；
-- 惰性提炼调度：事实 / 画像 / 话题 / 结构化五元组（后台，不阻塞回复）；
+- 惰性提炼调度：事实 / 画像（后台，不阻塞回复）；
 - 聊天派活：明确要求「分几步做」时创建 Agent 任务并回注一条系统提示。
 
 原先这些动作各自包着 ``try / except Exception``，失败只留一行日志。现在统一走
@@ -22,7 +22,6 @@ from .context import topic_switch_hint
 from .conversation_rhythm import handle_user_turn
 from .daily import extract_facts
 from .effect_ledger import EffectLedger
-from .humor_memory import record_feedback_from_reply
 from .learning_pipeline import propose_from_message
 from .log import logger
 from .situation import update_after_turn
@@ -74,11 +73,6 @@ def _run_attention(user_id: str, text: str, turn_id: int) -> None:
         _attention.advance_turn(user_id, key, turn_id=turn_id or 0)
 
 
-def _run_humor_feedback(user_id: str, text: str, turn_id: int) -> None:
-    """L04：明确反馈（「这个梗好」/「别玩这个梗」）记到上一轮实际用过的梗上。"""
-    record_feedback_from_reply(user_id, text, turn_id=turn_id or None)
-
-
 def _run_rhythm(user_id: str, text: str, turn_id: int) -> None:
     """P2-05：晚安/停止/换题取消旧追发；临时离开时挂一条有期限追发。"""
     handle_user_turn(user_id, turn_id, text)
@@ -111,7 +105,7 @@ def _run_instant_bonus(
 
 
 def _schedule_lazy_extraction(user_id: str, prev_ts: str | None) -> None:
-    """惰性提炼调度：事实 / 画像 / 话题 / 三元组，全部丢后台，不阻塞本轮回复。"""
+    """惰性提炼调度：事实 / 画像，全部丢后台，不阻塞本轮回复。"""
     # 保留函数内导入：pipeline 模块级 -> backend/orchestration/* -> 本模块（模块级），
     # 提到顶部会变成导入顺序依赖的 ImportError。
     from . import pipeline as _pipeline
@@ -128,9 +122,8 @@ def _schedule_lazy_extraction(user_id: str, prev_ts: str | None) -> None:
         ):
             schedule(f"profile:{user_id}", lambda: _pipeline._extract_profile(user_id))
 
-    if _pipeline._long_gap(prev_ts):
-        schedule(f"topic:{user_id}", lambda: _pipeline._extract_topic_lazy(user_id))
-        schedule(f"triples:{user_id}", lambda: _pipeline._extract_triples_lazy(user_id))
+    # Slice M-1：久别时的话题提炼（topic_memory）与结构化五元组提炼
+    # （triple_memory）已随模块删除——两者都与 facts / long_memory 重叠。
 
 
 def _schedule_situation_update(user_id: str) -> None:
@@ -164,7 +157,6 @@ async def run_turn_effects(
         return ledger
 
     ledger.run("注意力推进", _run_attention, user_id, text, turn_id)
-    ledger.run("幽默记忆反馈", _run_humor_feedback, user_id, text, turn_id)
     ledger.run("会话节奏", _run_rhythm, user_id, text, turn_id)
     ledger.run("偏好教学", _run_preference_teaching, user_id, text, turn_id)
     ledger.run("学习候选", _run_learning_candidate, user_id, text, turn_id)

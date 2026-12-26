@@ -2708,6 +2708,12 @@ export interface components {
              *       "llm_price_input_per_mtok": 0,
              *       "llm_price_output_per_mtok": 0,
              *       "llm_temperature": 0,
+             *       "memory_embed_api_key_masked": "",
+             *       "memory_embed_base_url": "",
+             *       "memory_embed_model": "",
+             *       "memory_rerank_api_key_masked": "",
+             *       "memory_rerank_base_url": "",
+             *       "memory_rerank_model": "",
              *       "memory_semantic": false,
              *       "mood_city": "",
              *       "proactive_new_user_days": 0,
@@ -2812,6 +2818,36 @@ export interface components {
              * @default 0
              */
             llm_temperature: number;
+            /**
+             * Memory Embed Api Key Masked
+             * @default
+             */
+            memory_embed_api_key_masked: string;
+            /**
+             * Memory Embed Base Url
+             * @default
+             */
+            memory_embed_base_url: string;
+            /**
+             * Memory Embed Model
+             * @default
+             */
+            memory_embed_model: string;
+            /**
+             * Memory Rerank Api Key Masked
+             * @default
+             */
+            memory_rerank_api_key_masked: string;
+            /**
+             * Memory Rerank Base Url
+             * @default
+             */
+            memory_rerank_base_url: string;
+            /**
+             * Memory Rerank Model
+             * @default
+             */
+            memory_rerank_model: string;
             /**
              * Memory Semantic
              * @default false

@@ -1,8 +1,12 @@
-"""数据迁移：把既有 SQLite 记忆（long_memory / facts / triples / user_profile /
+"""数据迁移：把既有 SQLite 记忆（long_memory / facts / user_profile /
 important_dates / manager_memories / kv 摘要）批量灌入 Chroma 向量库，保留现有记忆不丢。
 
+Slice M-1 清理：``triples`` 侧表的向量分区不再重灌——写它的 ``triple_memory`` 与
+``fact_extractor`` 已整片删除（结构化事实的权威面就是 ``facts`` 表），分区里若还有
+历史向量，读侧已无人引用，SQLite 源数据一行未动。
+
 运行时机：
-- 启动时由 engine.ensure_backfill() 自动触发（检测到 Chroma 为空且 SQLite 有数据）
+- 启动时由 engine.ensure_ready() 判定缺口、app 启动流程调度 migrate()
 - 也可命令行手动跑：python -m backend.core.memory.migration
 
 安全设计：
@@ -19,9 +23,9 @@ from ...storage.connect import connect_database
 
 _BATCH = 64
 
-
-_BATCH = 64
-# topic 分区的 topic_memory 偏移 id 起点（与 topic_memory._TOPIC_VEC_ID_BASE 一致）
+# topic 分区里历史话题向量（已删除的 topic_memory 用 1e9+ 偏移 id 写入）的基座。
+# 现在只有 important_dates 会往 topic 分区写自增小整数 id，但存量库里仍可能留着
+# 旧偏移向量，按 id 上界精确计数才不会被它们掩盖（见 _needs_migration）。
 _TOPIC_VEC_ID_BASE = 1_000_000_000
 
 
@@ -54,7 +58,6 @@ def _needs_migration() -> bool:
         table_kinds = {
             "long_memory": "lm",
             "facts": "facts",
-            "triples": "triples",
             "user_profile": "profile",
             "important_dates": "topic",
             "manager_memories": "mem",
@@ -70,7 +73,7 @@ def _needs_migration() -> bool:
             )
             cnt = conn.execute(f"SELECT COUNT(*) AS c FROM {table}{where}").fetchone()["c"] or 0
             total += cnt
-            # P3-16：topic 分区混有 topic_memory 的 1e9+ 偏移向量，整仓计数
+            # P3-16：topic 分区可能混有历史话题模型的 1e9+ 偏移向量，整仓计数
             # 会把「日期向量缺失」误判为齐全——按 id 上界精确计数。
             have = (
                 vec.count_under(kind, _TOPIC_VEC_ID_BASE)
@@ -145,15 +148,7 @@ def migrate(progress_cb=None) -> dict:
     count = _migrate_table("long_memory", "lm", lambda r: r["content"], stats, progress_cb)
     # 2) facts → facts
     count += _migrate_table("facts", "facts", lambda r: r["content"], stats, progress_cb)
-    # 3) triples → triples（拼接 主体+谓词+客体）
-    count += _migrate_table(
-        "triples",
-        "triples",
-        lambda r: f"{r['subject']} {r['predicate']} {r['object']}",
-        stats,
-        progress_cb,
-    )
-    # 4) user_profile → profile
+    # 3) user_profile → profile
     count += _migrate_table(
         "user_profile",
         "profile",
@@ -161,7 +156,7 @@ def migrate(progress_cb=None) -> dict:
         stats,
         progress_cb,
     )
-    # 5) important_dates → topic（日子算事件记忆，走 topic 分区）
+    # 4) important_dates → topic（日子算事件记忆，走 topic 分区）
     count += _migrate_table(
         "important_dates",
         "topic",
@@ -169,7 +164,7 @@ def migrate(progress_cb=None) -> dict:
         stats,
         progress_cb,
     )
-    # 6) 摘要 → summary（kv_store 的 compact_summary）
+    # 5) 摘要 → summary（kv_store 的 compact_summary）
     try:
         conn = _connect_bot()
         rows = conn.execute(
@@ -183,7 +178,7 @@ def migrate(progress_cb=None) -> dict:
     except Exception:
         pass
 
-    # 7) manager_memories → mem（P0-1：fallback 管理记忆的权威副本重灌。
+    # 6) manager_memories → mem（P0-1：fallback 管理记忆的权威副本重灌。
     #    此前该分区只在写入时进向量，任何 rebuild 都会把降级期记忆清掉且
     #    无回填路径——现在它与 lm/facts 一样「SQLite 权威、向量可重建」。
     #    向量 rid 必须用内容哈希列 rid（与 _FallbackManager.add 一致），
@@ -193,7 +188,7 @@ def migrate(progress_cb=None) -> dict:
         rid_fn=lambda r: r["rid"],
     )
 
-    # 8) kb_chunks → kb（P1-3：rebuild 删除 kb 分区后原本没有任何重灌路径，
+    # 7) kb_chunks → kb（P1-3：rebuild 删除 kb 分区后原本没有任何重灌路径，
     #    文档列表还在、chunk_count 正常，但召回永远为空——「读过却想不起」。
     #    doc_id/filename 是 recall_knowledge 出参的一部分，必须随行补回。）
     try:

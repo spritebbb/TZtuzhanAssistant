@@ -6,7 +6,7 @@
 
 1. **休息门控**（``sleep_gate``）——休息状态下前两条消息只存档、不调模型；
 2. **好感度即时规则**——写完刷新用户快照，后面的 prompt/阶段判定用最新值；
-3. **确定性旁路副作用**（``turn_effects``）——关系入账/教学/派活等 14 项，
+3. **确定性旁路副作用**（``turn_effects``）——关系入账/教学/派活等十余项，
    统一进 ``EffectLedger``，失败不抛；
 4. **用户消息落库**——即使后面 LLM 挂了，对话历史也不丢；落库后发布
    :class:`backend.foundation.events.UserMessagePersisted`；
@@ -77,16 +77,6 @@ async def _extract_profile(user_id: str) -> None:
     await extract_profile(user_id, rows=rows, done=done)
 
 
-async def _extract_topic_lazy(user_id: str) -> None:
-    """后台惰性提炼话题记忆（失败静默，不阻塞对话）。"""
-    try:
-        from ..core.memory.topic_memory import extract_topic
-
-        await extract_topic(user_id)
-    except Exception:
-        logger.debug("[orchestration] 后台话题记忆提炼失败（不影响本轮回复）")
-
-
 @dataclass
 class TurnContext:
     """一轮对话的完整状态（跨四个组件共享的唯一容器）。
@@ -132,7 +122,6 @@ class TurnContext:
     reply_season: dict | None = None
     stage: str = ""
     pending_unlock: dict | None = None
-    triples: list = field(default_factory=list)
     # ---- 生成 ----
     reply_model: str | None = None
     reply_task: str = "chat_routine"
@@ -337,5 +326,4 @@ __all__ = [
     "_long_gap",
     "_asked_address",
     "_extract_profile",
-    "_extract_topic_lazy",
 ]
