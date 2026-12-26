@@ -584,9 +584,13 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
+    const _ms = (s: string) => { try { require('fs').appendFileSync(require('path').join(app.getPath('userData'), 'hotkey_probe.log'), new Date().toISOString() + ' [main] ' + s + '\n') } catch { /* 诊断日志失败不影响主流程 */ } }
+    _ms('whenReady entered, electron=' + process.versions.electron)
     const backendReady = await startBackend()
+    _ms('startBackend done: ' + backendReady)
     if (!backendReady) dialog.showErrorBox('菟菚后端启动失败', '未找到后端文件或可用 Python，或后端在 30 秒内未能启动。详情见主窗口的排查清单。')
     createWindow(backendReady)
+    _ms('createWindow done')
     createTray()
     attachDesktopExtras()
 
@@ -594,16 +598,18 @@ if (!app.requestSingleInstanceLock()) {
     const uiPrefs = loadUiPrefs()
     if (uiPrefs.alwaysOnTop) mainWindow?.setAlwaysOnTop(true)
     applyMainHotkey(uiPrefs.hotkeyMain)
+    _ms('applyMainHotkey done: ' + uiPrefs.hotkeyMain)
 
     // NP-11：迷你速聊窗（懒创建；热键即时注册）
     applyMiniHotkey()
+    _ms('applyMiniHotkey done')
 
     // 38项#25 截图求助热键：抓主屏 → PNG 经 IPC 给渲染进程走既有识图链路。
     // 固定键不进偏好（低频功能不值得占设置项）；注册与触发全程打日志——
     // 键被占用/抓屏失败必须可见（此前静默导致"无反应"无法定位）。
     try {
       const okShot = globalShortcut.register(SCREENSHOT_HOTKEY, async () => {
-        console.log(`[截图热键] 触发：${SCREENSHOT_HOTKEY}`)
+        _ms('hotkey TRIGGERED')
         try {
           const primary = require('electron').screen.getPrimaryDisplay()
           const sources = await desktopCapturer.getSources({
@@ -612,7 +618,7 @@ if (!app.requestSingleInstanceLock()) {
           })
           const shot = sources[0]?.thumbnail
           if (!shot || shot.isEmpty()) {
-            console.warn('[截图热键] 抓屏结果为空（多屏/权限异常？）')
+            _ms('capture EMPTY (multi-monitor/permission?)')
             return
           }
           const png = shot.toPNG()
@@ -620,12 +626,11 @@ if (!app.requestSingleInstanceLock()) {
             buffer: png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength),
             name: `hotkey_${Date.now()}.png`,
           })
-          console.log(`[截图热键] 已推送渲染进程 ${png.byteLength}B`)
-        } catch (e) { console.error('[截图热键] 抓屏失败:', e) }
+          _ms(`sent to renderer ${png.byteLength}B`)
+        } catch (e) { _ms('capture FAILED: ' + e) }
       })
-      if (okShot) console.log(`[截图热键] 注册成功：${SCREENSHOT_HOTKEY}`)
-      else console.error(`[截图热键] 注册失败（键被占用？）：${SCREENSHOT_HOTKEY}`)
-    } catch (e) { console.error('[截图热键] 注册异常:', e) }
+      _ms(`register ${SCREENSHOT_HOTKEY} -> ${okShot}`)
+    } catch (e) { _ms('register THREW: ' + e) }
 
     app.on('activate', async () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow(await checkBackend())
