@@ -93,7 +93,7 @@ describe('ApiError 文案抽取', () => {
     fetchMock.mockResolvedValue(reply(422, {
       detail: [{ loc: ['body', 'title'], msg: 'field required', type: 'value_error.missing' }],
     }))
-    const apiError = await apiJson('/api/goals', { method: 'POST' }).catch((e: unknown) => e) as ApiError
+    const apiError = await apiJson('/api/memory/facts', { method: 'POST' }).catch((e: unknown) => e) as ApiError
     expect(apiError).toBeInstanceOf(ApiError)
     expect(apiError.status).toBe(422)
     expect(apiError.detail).toBe('field required')
@@ -119,7 +119,7 @@ describe('423 应用锁', () => {
     window.addEventListener('tztuzhan:app-locked', locked)
     fetchMock.mockResolvedValue(reply(423, { ok: false, error: '应用已锁定' }))
 
-    const apiError = await apiJson('/api/diary').catch((e: unknown) => e) as ApiError
+    const apiError = await apiJson('/api/meta').catch((e: unknown) => e) as ApiError
 
     expect(apiError).toBeInstanceOf(ApiError)
     expect(apiError.status).toBe(423)

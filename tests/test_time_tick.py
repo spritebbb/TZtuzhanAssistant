@@ -124,7 +124,6 @@ def test_midnight_block_spanning() -> int:
 
 def _spawn_tick(data_root: Path, at: datetime, extra: list[str] | None = None) -> dict:
     env = os.environ.copy()
-    env["FEATURE_TELEMETRY_ENABLED"] = "1"
     proc = subprocess.run(
         [str(PY), "-X", "utf8", "-m", "backend.maintenance.time_tick",
          "--data-root", str(data_root), "--at", at.isoformat(), "--json",
@@ -161,17 +160,9 @@ def test_subprocess_race_single_claim() -> int:
     back = _spawn_tick(data_root, AT + timedelta(minutes=15), args)
     assert back.get("succeeded", 0) == 0, back
 
-    telemetry = sqlite3.connect(data_root / "telemetry.db")
-    rows = telemetry.execute(
-        "SELECT event_name,job_run_id,outcome FROM telemetry_events "
-        "WHERE event_name IN ('job_started','job_finished') ORDER BY id"
-    ).fetchall()
-    telemetry.close()
-    expected_id = f"time_tick:{AT.isoformat().replace('+00:00', 'Z')}"
-    assert rows == [
-        ("job_started", expected_id, "started"),
-        ("job_finished", expected_id, "success"),
-    ], rows
+    # Prune-1：本地遥测（data/telemetry.db）整片下线，tick 不再写 job_started/
+    # job_finished 事件；认领与幂等语义由上面的 job_runs 计数断言守住。
+    assert not (data_root / "telemetry.db").exists(), "遥测库不应再被创建"
     print("[OK] 真实双子进程竞争恰好认领一次 / 重复与回拨零增量")
     return 0
 

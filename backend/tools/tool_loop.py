@@ -158,7 +158,6 @@ _INSTRUCTION_PREFIXES.extend([
     "用 run_python", "用 run_command", "用 python 执行",
     "用 glob 工具", "用 grep 工具", "用 read_file 工具",
     "用 skill_load", "用 skill_search", "用 skill 工具",
-    "用 currency_convert", "用汇率工具",
     "用 agent_run", "用 agent_fanout",
     "用记忆工具", "用待办工具", "用搜索工具",
     "帮我执行", "帮我运行", "执行一下", "运行一下",

@@ -42,37 +42,40 @@ def _user() -> None:
         db.conn.commit()
 
 
-def _patch_state(tension: int = 0, focus: bool = False):
-    """打补丁到 willingness 实际读取的模块属性（函数内 import，运行时解析）。"""
-    from backend.core import affection, focus as focus_mod, state as state_mod
+def _patch_state(tension: int = 0):
+    """打补丁到 willingness 实际读取的模块属性（函数内 import，运行时解析）。
+
+    Prune-1：专注陪伴（``core.focus``）已下线，第三个输入项「专注惩罚」随之删除，
+    这里只剩好感维度与关系张力两项。
+    """
+    from backend.core import affection, state as state_mod
 
     dim = patch.object(affection, "dimensions_of", return_value=(80, 80))
     tens = patch.object(state_mod, "_load_tension", return_value={"level": tension})
-    foc = patch.object(focus_mod, "focus_in_progress", return_value=focus)
-    return dim, tens, foc
+    return dim, tens
 
 
 def test_formula_and_clamp() -> None:
     _user()
-    dim, tens, foc = _patch_state(tension=0, focus=False)
-    with dim, tens, foc:
+    dim, tens = _patch_state(tension=0)
+    with dim, tens:
         w = ep.willingness(UID, source="initiative-loop", now=NOW)
     # 恋人 0.55（80/100 过 75 阈值）+ 80/100×0.20 = 0.71，无压抑
     assert abs(w["p"] - 0.71) < 1e-6, f"p 应为 0.71，实际 {w['p']}"
     assert w["base"] == 0.55 and abs(w["affection_term"] - 0.16) < 1e-6
 
-    dim, tens, foc = _patch_state(tension=100, focus=True)
-    with dim, tens, foc:
+    dim, tens = _patch_state(tension=100)
+    with dim, tens:
         w = ep.willingness(UID, source="initiative-loop", now=NOW)
-    # 0.71 − 0.30(张力) − 0.40(专注) = 0.01 → clamp 到 floor 0.05
-    assert w["p"] == 0.05, f"压抑到底应 clamp 到 0.05，实际 {w['p']}"
+    # 0.71 − 0.30(张力) = 0.41（Prune-1 后无专注惩罚项）
+    assert abs(w["p"] - 0.41) < 1e-6, f"张力拉满应压到 0.41，实际 {w['p']}"
     print("[OK] 公式：阶段基线+好感−压抑，clamp 到 [floor, ceil]")
 
 
 def test_roll_reproducible() -> None:
     _user()
-    dim, tens, foc = _patch_state()
-    with dim, tens, foc:
+    dim, tens = _patch_state()
+    with dim, tens:
         w1 = ep.willingness(UID, source="initiative-loop", now=NOW)
         w2 = ep.willingness(UID, source="initiative-loop", now=NOW)
         w3 = ep.willingness(UID, source="initiative:surprise", now=NOW)
@@ -95,8 +98,8 @@ def test_hard_rule_and_flag_off() -> None:
     finally:
         features.set_flag("willingness_enabled", True)
     # flag 开启且非硬规则：确实掷了骰（判定详情带 p/roll）
-    dim, tens, foc = _patch_state()
-    with dim, tens, foc:
+    dim, tens = _patch_state()
+    with dim, tens:
         _speak, decision = ep.willingness_decision(UID, source="initiative-loop", now=NOW)
     assert "p" in decision and "roll" in decision
     print("[OK] 硬规则与 flag 关闭均不掷骰直接放行")
@@ -105,8 +108,8 @@ def test_hard_rule_and_flag_off() -> None:
 def test_miss_compensation() -> None:
     _user()
     kv_set(UID, "proactive:willingness", 3)
-    dim, tens, foc = _patch_state()
-    with dim, tens, foc:
+    dim, tens = _patch_state()
+    with dim, tens:
         w = ep.willingness(UID, source="initiative-loop", now=NOW)
     assert abs(w["compensate"] - 0.15) < 1e-6, "连续 3 次未中应有想念补偿"
     assert abs(w["p"] - (0.71 + 0.15)) < 1e-6

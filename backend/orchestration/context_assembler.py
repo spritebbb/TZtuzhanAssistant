@@ -38,7 +38,6 @@ from ..core.turn_prompt import (
     inject_due_promises,
     inject_early_confession,
     inject_expression_exemplars,
-    inject_her_statement_conflicts,
     inject_knowledge,
     inject_memory_block,
     inject_memory_correction,
@@ -277,14 +276,11 @@ class UnifiedContextAssembler:
         inject_knowledge(messages, gathered["kb_hits"])
         inject_activity_contexts(
             messages,
-            reading_context=gathered["reading_context"],
-            focus_ctx=gathered["focus_ctx"],
-            goal_ctx=gathered["goal_ctx"],
-            writing_ctx=gathered["writing_ctx"],
-            tavern_mem_ctx=gathered["tavern_mem_ctx"],
-            list_ctx=gathered["list_ctx"],
             event_recall_result=gathered["event_recall_result"],
         )
+        # 语境注册表（Prune-1 后只剩观点/心事/项目上下文三源）
+        if gathered["list_ctx"]:
+            messages.append({"role": "system", "content": gathered["list_ctx"]})
         turn.pending_unlock = inject_pending_unlock(messages, user_id, ephemeral=ephemeral)
 
         # 4.2 / 4.2b / 杂项：对对方的了解、硬约束、行程、唤醒、搜索求证
@@ -292,7 +288,6 @@ class UnifiedContextAssembler:
         inject_preference_constraints(messages, user_id)
         inject_presence(messages, user_id)
         inject_expression_exemplars(messages, user_id, turn.stage)
-        inject_her_statement_conflicts(messages, user_id, text)
         inject_wake_prompt(messages, turn.sleep_gate_state)
         inject_search_context(messages, gathered["search_report"])
         turn.conversation = inject_conversation_context(

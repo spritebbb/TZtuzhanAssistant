@@ -1,7 +1,10 @@
 """每日批处理编排：run_daily_batch。
 
-从 core/daily.py 抽出。承担：前置维护（事实衰减 / 开放问题复查 / 学习候选过期）、
-幂等与空日早退、自愿披露的关系事件入账、成本闸、好感度判定、下游各提炼与日记的编排。
+从 core/daily.py 抽出。承担：前置维护（事实衰减 / 学习候选过期）、
+幂等与空日早退、自愿披露的关系事件入账、成本闸、好感度判定、下游各提炼与局势重编译的编排。
+
+Prune-1（2026-10 极简地基）：开放问题复查 / 她的自述 / 平淡时刻 / 私人日记与
+阶段研究报告 / 重逢弧收束五步随对应模块整片下线，本编排只剩记忆与关系主线。
 
 ⚠️ 以下都是搬移前的**既有行为**，本次为纯重构，逐条保留，不要顺手修正：
 1. done_key 只代表好感度 LLM 调用与 JSON 解析成功，不代表其它步骤成功。
@@ -11,10 +14,10 @@
 5. db.update_affection 只写 legacy 日志、不改好感度数值；真正改数值的是关系事件入账
    （affection.apply_relationship_event）。不要改成 set_affection。
 6. 空日只写 last_batch_date、不写 done_key；成本拒绝两者都不写。
-7. 自述 / 平淡时刻 / 重逢 / 局势重编译四个步骤 fail-soft，失败不阻止最终标记。
-8. 未隔离步骤（五项好感度日志、昵称、四个提炼、日记、研究报告、最终标记）的异常
-   会中断整批，且中断点之前的副作用保留、之后的不执行。
-9. 自述与平淡时刻收到完整 rows；其余环节收到 rows[-60:] 拼成的 transcript。
+7. 局势重编译这一步 fail-soft，失败不阻止最终标记。
+8. 未隔离步骤（五项好感度日志、昵称、四个提炼、最终标记）的异常会中断整批，
+   且中断点之前的副作用保留、之后的不执行。
+9. 各提炼环节收到 rows[-60:] 拼成的 transcript。
 10. 每日最多记一条自愿披露（命中后 break）。
 
 ⚠️ 反向依赖说明：本模块运行时通过 from . import daily as _daily 取六个转发函数，
@@ -72,12 +75,8 @@ async def run_daily_batch(
 
     # G03：到点的开放问题做一次有限度复查（JOB-1 认领，最多 2 次、间隔 24h）；
     # 无新证据不发假进展，有新证据只挂候选，表达仍走主动仲裁与共享额度。
-    try:
-        from .open_questions import research_due_questions
-
-        await asyncio.to_thread(research_due_questions, user_id)
-    except Exception:
-        logger.exception("[每日总结] {} 的开放问题复查失败", user_id)
+    # Prune-1：开放问题（``core.open_questions``）已随「孤儿接口」整片下线，
+    # 这一步不再存在。
 
     # §17.2 学习候选到期收敛：30 天未确认的候选自动过期（沉默不是同意）。
     try:
@@ -158,32 +157,7 @@ async def run_daily_batch(
     await _daily.extract_promises(user_id, day, transcript)
     await _daily.extract_terms(user_id, day, transcript)
     await _daily.extract_style_map(user_id, day, transcript)
-    # 岗位三·她的自述：从当天她的消息提取第一人称自述 + 矛盾检测（fail-soft）
-    try:
-        from .her_statements import extract_her_statements
-
-        n = await extract_her_statements(user_id, day, rows)
-        if n:
-            logger.info("[自述] {} 新增 {} 条她的自述", user_id, n)
-    except Exception:  # noqa: BLE001
-        logger.exception("[自述] 提取失败（不影响批次）")
-    # 38项#26 平淡时刻：低权记录平淡但有记头的当日事项（不进情绪档案）
-    try:
-        from .plain_moments import extract_plain_moments
-
-        n = await extract_plain_moments(user_id, day, rows)
-        if n:
-            logger.info("[平淡时刻] {} 新增 {} 条当日事项", user_id, n)
-    except Exception:  # noqa: BLE001
-        logger.exception("[平淡时刻] 提取失败（不影响批次）")
-    await _daily.write_daily_diary(user_id, day, transcript)
-    try:
-        from .reunion import close_after_daily
-
-        close_after_daily(user_id, day)
-    except Exception:
-        logger.exception("[每日总结] 重逢日记收束失败（不影响批次）")
-    await _daily.maybe_write_research_report(user_id)
+    # Prune-1：她的自述 / 平淡时刻 / 私人日记 / 重逢弧收束四条旁路随对应模块下线。
     # D9 局势档案：确定性全量重编译（零 LLM 不过成本闸；压缩段由 turn 增量路径再生）
     try:
         from .situation import recompile

@@ -61,13 +61,6 @@ def _asked_address(last_assistant: str | None) -> bool:
     return bool(last_assistant) and any(w in last_assistant for w in _ADDRESS_ASK_WORDS)
 
 
-async def _veto_life_templates(user_id: str) -> None:
-    """后台：用户意见取消当日生活模板（L06 拍板 #10，同步 kv 无网络调用）。"""
-    from ..core.life_templates import mark_vetoed
-
-    await asyncio.to_thread(mark_vetoed, user_id)
-
-
 async def _extract_profile(user_id: str) -> None:
     """画像提炼（共用游标，一次取消息、LLM 调用、一次推进游标）。"""
     from ..core.features import flag
@@ -113,7 +106,6 @@ class TurnContext:
     image_cb: Any = None
     progress_cb: Any = None
     explain_cb: Any = None
-    draft_cb: Any = None
     # ---- 轮前 ----
     silent: bool = False           # 休息门控沉默轮：只存档用户消息，不生成
     persona_name: str = ""
@@ -173,7 +165,6 @@ class TurnPreProcessor:
         image_cb=None,
         progress_cb=None,
         explain_cb=None,
-        draft_cb=None,
     ) -> TurnContext:
         """执行轮前全部步骤，返回 :class:`TurnContext`（``silent`` 时提前返回）。"""
         db = hooks.db()
@@ -190,7 +181,6 @@ class TurnPreProcessor:
             image_cb=image_cb,
             progress_cb=progress_cb,
             explain_cb=explain_cb,
-            draft_cb=draft_cb,
         )
 
         from ..core.persona_profiles import persona_name_for_user_id
@@ -259,12 +249,6 @@ class TurnPreProcessor:
                 _perceive_and_settle(user_id, text, mock=mock),
             )
 
-            # L06 用户意见取消（拍板 #10）：「别出门」类关键词命中 → 当日候选作废
-            from ..core.life_templates import veto_keywords_hit
-
-            if ledger.run("生活模板取消检查", veto_keywords_hit, text):
-                ledger.run("生活模板取消", spawn, _veto_life_templates(user_id))
-
         # 1.0) 用户消息先存档：即使后续 LLM 调用失败，对话历史也不丢、
         # 失败重发时不至于重复计好感（assistant 消息在生成成功后补存）。
         # message id 即本轮 conversation turn id（P1-02 语境生命周期按它计数）。
@@ -289,7 +273,6 @@ class TurnPreProcessor:
             nickname_pref=user["nickname_pref"],
             persona_name=persona_name,
             prev_ts=turn.prev_ts,
-            draft_cb=draft_cb,
             messages=turn.messages,
         )
 
@@ -355,5 +338,4 @@ __all__ = [
     "_asked_address",
     "_extract_profile",
     "_extract_topic_lazy",
-    "_veto_life_templates",
 ]

@@ -56,7 +56,7 @@ _EVENT_SUBSCRIPTIONS: dict[str, list[tuple[type, Callable[[Any], Any]]]] = {}
 _CONTEXT_PROVIDERS: dict[str, list[Any]] = {}
 _PLUGIN_ROUTERS: dict[str, list[Any]] = {}
 
-#: 插件私有 kv 的键前缀模板（落地键形如 ``plugin:companion_atelier:theme``）。
+#: 插件私有 kv 的键前缀模板（落地键形如 ``plugin:<插件名>:<key>``）。
 STORAGE_KEY_PREFIX = "plugin:{name}:"
 
 
@@ -131,7 +131,7 @@ class PluginContext:
 
         ``initial_delay``：首轮等待时长（v3）。默认 None = 先等 interval 再跑第一轮
         （v2 行为）；给 0 表示「加载后立刻补跑一次，再按 interval 周期执行」——用于
-        把原先「启动即跑一次」的常驻循环（如 world_feeds 的当日摘要）搬进插件后
+        把原先「启动即跑一次」的常驻循环搬进插件后
         保持行为一致。
         """
         if interval <= 0:

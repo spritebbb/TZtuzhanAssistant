@@ -6,7 +6,6 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { getApiUrl } from '../../api'
 import { useShellStore } from '../../stores/shell'
-import { useFocusStore } from '../../stores/focus'
 import { hasAppPinia } from '../../stores/piniaGuard'
 import { renderFlavorPack } from '../../themes/flavorPacks'
 import { resolveDefaultAppearanceForPersona } from '../../themes/themeTypes'
@@ -21,14 +20,9 @@ const props = withDefaults(defineProps<{
   quiet?: boolean
 }>(), { mood: 'lazy', moodLabel: '慵懒', personaName: '', quiet: undefined })
 
-const emit = defineEmits<{
-  (e: 'open-activity'): void
-}>()
-
 // Pinia 守卫：ChatView.test.ts 挂载时不注入 Pinia，这里必须给安全默认值而不是抛错。
 const pinia = hasAppPinia()
 const shell = pinia ? useShellStore() : null
-const focus = pinia ? useFocusStore() : null
 
 const widgetMode = computed(() => shell?.appearance.widgetMode ?? 'cutout')
 const fullSrc = computed(() => getApiUrl(`/persona/full/${props.mood}?v=20260904b`, true))
@@ -58,10 +52,6 @@ function poke(): void {
   if (greetTimer) clearTimeout(greetTimer)
   greetTimer = setTimeout(() => { greeting.value = '' }, 2800)
 }
-
-// 专注徽章：她正在陪你计时 → 底座露 ⏱ mm:ss，点开共处时光
-const focusActive = computed(() => Boolean(focus?.current))
-const focusClock = computed(() => focus?.clockText ?? '')
 
 // 安静降级：visualQuiet（后端安静/减动效）或系统 prefers-reduced-motion
 const systemReduced = ref(false)
@@ -94,13 +84,6 @@ const altText = computed(() => `${props.personaName || '助手'}（${props.moodL
       <div v-if="greeting" class="greet-bubble" role="status">{{ greeting }}</div>
     </transition>
 
-    <button
-      v-if="focusActive"
-      class="focus-badge"
-      :aria-label="`专注陪伴中 ${focusClock}，点开共处时光`"
-      @click="emit('open-activity')"
-    >⏱ {{ focusClock }}</button>
-
     <button class="persona" :aria-label="`轻戳${personaName || '她'}（${moodLabel}）`" @click="poke">
       <img v-if="widgetMode === 'chibi'" class="chibi" :src="chibiSrc" :alt="altText" draggable="false" />
       <img v-else-if="widgetMode === 'cutout'" class="cutout" :src="fullSrc" :alt="altText" draggable="false" />
@@ -114,7 +97,7 @@ const altText = computed(() => `${props.personaName || '助手'}（${props.moodL
   position: absolute; right: var(--space-4); bottom: var(--space-4); z-index: var(--z-island);
   display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-2); pointer-events: none;
 }
-.persona, .focus-badge { pointer-events: auto; }
+.persona { pointer-events: auto; }
 .persona {
   border: none; background: none; padding: 0; cursor: pointer; display: flex; align-items: flex-end;
   filter: drop-shadow(var(--widget-drop-shadow));
@@ -139,13 +122,7 @@ const altText = computed(() => `${props.personaName || '助手'}（${props.moodL
   border-radius: var(--radius-md) var(--radius-md) var(--radius-xs) var(--radius-md);
   color: var(--text-primary); font-size: var(--font-sm); line-height: 1.5; box-shadow: var(--shadow-glass-md);
 }
-.focus-badge {
-  display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; cursor: pointer;
-  border-radius: var(--radius-full); border: 1px solid var(--border-glass);
-  background: var(--surface-glass-island); color: var(--text-brand);
-  font: inherit; font-size: var(--font-xs); font-variant-numeric: tabular-nums;
-}
-.focus-badge:hover { background: var(--surface-hover); }
+
 @keyframes widgetBreathe { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
 @keyframes widgetPoke {
   0% { transform: scale(1) rotate(0deg); } 30% { transform: scale(1.06) rotate(-2.5deg); }

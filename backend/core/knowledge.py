@@ -22,7 +22,6 @@ from datetime import datetime
 from pathlib import Path
 
 from ..storage.db_gateway import gateway
-from .activities import forget_activity_data
 from .config import config
 from .consistency_judge import judge_opinion
 from .deferred import module as _deferred
@@ -247,17 +246,12 @@ def delete_document(user_id: str, doc_id: int) -> bool:
             "DELETE FROM knowledge_opinions WHERE user_id=? AND document_id=?",
             (user_id, doc_id),
         )
-        activity_rows = conn.execute(
-            "SELECT id FROM activities WHERE user_id = ? AND document_id = ?",
-            (user_id, doc_id),
-        ).fetchall()
-        for activity in activity_rows:
-            # 共读观点/共同书摘随源删除，reading_finished 事件作废，不留幽灵回忆
-            forget_activity_data(user_id, activity["id"])
-            conn.execute(
-                "DELETE FROM activity_notes WHERE user_id = ? AND activity_id = ?",
-                (user_id, activity["id"]),
-            )
+        # 共读活动表随 Prune-1 下线，表仍在库中（向后兼容），这里只清残留行。
+        conn.execute(
+            "DELETE FROM activity_notes WHERE user_id = ? AND activity_id IN "
+            "(SELECT id FROM activities WHERE user_id = ? AND document_id = ?)",
+            (user_id, user_id, doc_id),
+        )
         conn.execute(
             "DELETE FROM activities WHERE user_id = ? AND document_id = ?",
             (user_id, doc_id),

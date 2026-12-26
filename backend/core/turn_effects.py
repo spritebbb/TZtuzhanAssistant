@@ -16,12 +16,8 @@
 """
 from __future__ import annotations
 
-from typing import Any, Callable
-
 from . import affection
 from . import attention_state as _attention
-from .activity_drafts import create_draft, detect_draft_intent
-from .companion_requests import respond_to_reply
 from .context import topic_switch_hint
 from .conversation_rhythm import handle_user_turn
 from .daily import extract_facts
@@ -29,8 +25,6 @@ from .effect_ledger import EffectLedger
 from .humor_memory import record_feedback_from_reply
 from .learning_pipeline import propose_from_message
 from .log import logger
-from .open_questions import detect_tracking_request, track_question
-from .reunion import observe_user_turn
 from .situation import update_after_turn
 from .tasks import schedule
 from .user_preferences import propose_preference
@@ -69,21 +63,6 @@ async def _run_dispatch_agent(
     logger.info("[pipeline] 聊天派活 → Agent 任务 {}（{} 步）", task.id, len(task.plan))
 
 
-async def _run_activity_draft(
-    user_id: str, text: str, *, turn_id: int, draft_cb: Callable[[Any], Any] | None
-) -> None:
-    """F06：用户明确说「想一起做 X」时产一张签名短期草稿（不落库）。"""
-    if draft_cb is None:
-        return
-
-    intent = detect_draft_intent(text)
-    if intent is None:
-        return
-    draft = create_draft(user_id, intent[0], intent[1], source_turn_id=turn_id or None)
-    if draft is not None:
-        await draft_cb(draft)
-
-
 def _run_attention(user_id: str, text: str, turn_id: int) -> None:
     """§17.1 注意力漂移：每轮推进话题权重（显式转题立即置顶），只存 topic id。"""
     key = _attention.topic_key(text)
@@ -95,23 +74,9 @@ def _run_attention(user_id: str, text: str, turn_id: int) -> None:
         _attention.advance_turn(user_id, key, turn_id=turn_id or 0)
 
 
-def _run_open_question(user_id: str, text: str, turn_id: int) -> None:
-    """G03：用户明确要求「以后有结果告诉我」才记下待查（确定性正则，无 LLM）。"""
-    topic = detect_tracking_request(text)
-    if topic:
-        track_question(user_id, topic, source_message_id=turn_id or None)
-
-
 def _run_humor_feedback(user_id: str, text: str, turn_id: int) -> None:
     """L04：明确反馈（「这个梗好」/「别玩这个梗」）记到上一轮实际用过的梗上。"""
     record_feedback_from_reply(user_id, text, turn_id=turn_id or None)
-
-
-def _run_companion_response(user_id: str, text: str, turn_id: int) -> None:
-    """G04：她 24h 内发过求助，用户这句若接受/拒绝就走同一 respond；猜不到不打扰。"""
-    responded = respond_to_reply(user_id, text, message_id=turn_id or None)
-    if responded:
-        logger.info("[pipeline] 求助回应已入账：{}", responded.get("status"))
 
 
 def _run_rhythm(user_id: str, text: str, turn_id: int) -> None:
@@ -186,7 +151,6 @@ async def run_turn_effects(
     nickname_pref: str | None = None,
     persona_name: str = "",
     prev_ts: str | None = None,
-    draft_cb: Callable[[Any], Any] | None = None,
     messages: list[dict] | None = None,
 ) -> EffectLedger:
     """执行本轮全部确定性旁路副作用，返回台账。
@@ -199,19 +163,8 @@ async def run_turn_effects(
     if ephemeral:
         return ledger
 
-    ledger.run("重逢状态推进", observe_user_turn, user_id, turn_id, text)
     ledger.run("注意力推进", _run_attention, user_id, text, turn_id)
-    ledger.run("开放问题登记", _run_open_question, user_id, text, turn_id)
     ledger.run("幽默记忆反馈", _run_humor_feedback, user_id, text, turn_id)
-    await ledger.run_async(
-        "活动草稿",
-        _run_activity_draft,
-        user_id,
-        text,
-        turn_id=turn_id,
-        draft_cb=draft_cb,
-    )
-    ledger.run("求助回应", _run_companion_response, user_id, text, turn_id)
     ledger.run("会话节奏", _run_rhythm, user_id, text, turn_id)
     ledger.run("偏好教学", _run_preference_teaching, user_id, text, turn_id)
     ledger.run("学习候选", _run_learning_candidate, user_id, text, turn_id)

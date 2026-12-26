@@ -135,8 +135,7 @@ async def api_meta(session_id: str = ""):
 async def api_presence():
     """她此刻在做什么（行程只读）+ 最近的生活事件（体验收口状态行）。
 
-    L06 外出事件的消费：active_outing 只表示当前仍处于两小时外出窗；
-    recent_events 永久合并外出流，满足拍板 #10「沉默但留提醒」（新→旧）。
+    recent_events 为行程产生的生活事件（新→旧）。
     """
     import asyncio
 
@@ -162,20 +161,9 @@ async def api_presence():
                     "location_id": "", "location_label": ""}
         events = []
 
+    # Prune-1：低频生活模板（外出）整片下线，``active_outing`` 字段保留但恒为 None，
+    # 使前端契约在 Prune-2 清理图形界面之前不变。
     active_outing = None
-    if default_persona:
-        try:
-            from ..core.life_templates import active_outing as current_outing, latest_outing
-
-            outings = await asyncio.to_thread(latest_outing, uid)
-            active_outing = await asyncio.to_thread(current_outing, uid)
-            # 合并外出流进生活流（前端无需区分两种来源）
-            events = sorted(
-                events + outings, key=lambda e: str(e.get("occurred_at") or ""),
-                reverse=True,
-            )
-        except Exception:
-            pass
     from ..core.presence import visual_state
 
     return {"ok": True, "activity": activity, "recent_events": events,

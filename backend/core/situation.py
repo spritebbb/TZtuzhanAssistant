@@ -3,8 +3,8 @@
 
 契约（docs/D9-D12-DESIGN-2026-09-21.md §3，2026-09-21 拍板：事件驱动+每10轮）：
 
-- 六节状态：活跃目标 / 未兑现约定 / 悬念与开放问题 / 近期关键事件（近 7 条
-  详 + 更早压缩段）/ 当前生活与场景 / 关系焦点；
+- 四节状态（Prune-1：共同目标与开放疑问两节随功能下线）：未兑现约定 /
+  近期关键事件（近 7 条详 + 更早压缩段）/ 当前生活与场景 / 关系焦点；
 - **除「更早事件压缩段」外全部由 SQL 确定性重建**——LLM 只做旧事件的叙事
   压缩，漂移面被压到最小；任何 LLM 失败保旧压缩、确定性节照常刷新；
 - 增量更新在 turn 副作用里后台调度（新关系事件到达或 ≥10 轮未更新才真正
@@ -21,9 +21,7 @@ import json
 from datetime import datetime
 
 from ..storage.db_gateway import gateway
-from .goals import list_goals
 from .log import logger
-from .open_questions import list_questions
 from .seasons import current_season
 from .state import load_state
 
@@ -35,9 +33,7 @@ DEFAULT_CHAR_BUDGET = 5000       # 注入文本字符预算（≈2.5k tokens CJK
 _MAX_COMPRESSED_CHARS = 300
 
 _SECTION_TITLES = {
-    "goals": "你们正在一起做的事",
     "promises": "还开着的约定",
-    "questions": "她惦记的没解开的疑问",
     "events": "最近发生的事",
     "life": "她此刻的生活",
     "focus": "关系里的当下焦点",
@@ -47,21 +43,6 @@ _SECTION_TITLES = {
 # ---------------------------------------------------------------------------
 # 确定性数据面（全部 SQL，无 LLM）
 # ---------------------------------------------------------------------------
-
-def _active_goals(user_id: str) -> list[str]:
-    lines = []
-    for g in list_goals(user_id, limit=10):
-        if g.get("status") not in ("active", "paused"):
-            continue
-        title = str(g.get("title") or "").strip()
-        step = str(g.get("next_step") or "").strip()
-        state = "进行中" if g.get("status") == "active" else "暂停中"
-        if title:
-            lines.append(
-                f"- {title}（{state}）" + (f"：下一步 {step}" if step else "")
-            )
-    return lines[:5]
-
 
 def _open_promises(user_id: str) -> list[str]:
     with gateway.read() as conn:
@@ -77,17 +58,6 @@ def _open_promises(user_id: str) -> list[str]:
         if content:
             lines.append(f"- {content}" + (f"（说好 {due} 前后）" if due else ""))
     return lines
-
-
-def _open_question_lines(user_id: str) -> list[str]:
-    lines = []
-    for q in list_questions(user_id, limit=10):
-        if str(q.get("status") or "") not in ("open", "researching"):
-            continue
-        topic = str(q.get("topic") or "").strip()
-        if topic:
-            lines.append(f"- {topic}（还没答案）")
-    return lines[:4]
 
 
 def _recent_events(user_id: str, *, limit: int = RECENT_EVENT_WINDOW) -> list[dict]:
@@ -175,11 +145,9 @@ def _focus_line(user_id: str) -> str:
 
 
 def rebuild_sections(user_id: str) -> dict:
-    """从 SQLite 权威数据确定性重建六节（不含 LLM 压缩段）。"""
+    """从 SQLite 权威数据确定性重建四节（不含 LLM 压缩段）。"""
     return {
-        "goals": _active_goals(user_id),
         "promises": _open_promises(user_id),
-        "questions": _open_question_lines(user_id),
         "events_recent": _recent_events(user_id),
         "older_event_count": _older_event_count(user_id),
         "life": _life_line(user_id),
@@ -337,7 +305,7 @@ def recompile(user_id: str) -> dict:
     """每日批处理尾部调用：确定性全量重建（零 LLM，无成本不过闸）。
 
     压缩段由 update_after_turn 的 LLM 路径负责再生；此处保持现有压缩不动，
-    只保证六节与 last_event_id 和 SQLite 一致（漂移兜底）。
+    只保证四节与 last_event_id 和 SQLite 一致（漂移兜底）。
     """
     sections = rebuild_sections(user_id)
     current = get_file(user_id)
@@ -367,9 +335,7 @@ def _render(sections: dict, compressed: str, *, char_budget: int) -> str:
         lines.append(f"（更早还有 {older_count} 件事，没展开）")
     blocks = [
         (_SECTION_TITLES["life"], [str(sections.get("life") or "")] if sections.get("life") else []),
-        (_SECTION_TITLES["goals"], sections.get("goals") or []),
         (_SECTION_TITLES["promises"], sections.get("promises") or []),
-        (_SECTION_TITLES["questions"], sections.get("questions") or []),
         (_SECTION_TITLES["events"], lines),
         (_SECTION_TITLES["focus"], sections.get("focus") or []),
     ]

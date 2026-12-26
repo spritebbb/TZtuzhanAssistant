@@ -72,7 +72,6 @@ export interface ChatSession {
   toolStatus: Ref<string>
   pendingConfirm: Ref<PendingRequest[]>
   actionError: Ref<string>
-  recapReplaying: Ref<boolean>
   dismissArchiveHint: Ref<boolean>
   chatEl: Ref<HTMLElement | null>
   searchOpen: Ref<boolean>
@@ -94,8 +93,6 @@ export interface ChatSession {
   checkGreeting: (sessionId: string | null) => Promise<void>
   startInitiativeStream: () => void
   stopInitiativeStream: () => void
-  replayOfflineRecap: () => Promise<void>
-  skipRecap: () => void
   scrollToBottom: () => void
   setMessageEl: (index: number, el: unknown) => void
   setScroller: (el: HTMLElement | null) => void
@@ -141,7 +138,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
   const toolStatus = ref('')
   const pendingConfirm = ref<PendingRequest[]>([])
   const actionError = ref('')
-  const recapReplaying = ref(false)
   const dismissArchiveHint = ref(false)
   const chatEl = ref<HTMLElement | null>(null)
   const messageEls = ref<HTMLElement[]>([])
@@ -150,7 +146,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
   let currentRequestId: string | null = null
   let curSessionId = options.sessionId?.() ?? null
   let loadSeq = 0
-  let recapSkip = false
   let unsubscribeInitiativeIpc: (() => void) | undefined
   let unsubscribeShotIpc: (() => void) | undefined
   let initiativeSource: EventSource | null = null
@@ -389,7 +384,7 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
         onDone: (done) => {
           const b = bubble()
           if (!b) return
-          if (!done && !b.image && !b.draft) {
+          if (!done && !b.image) {
             messages.value.splice(botIndex, messages.value.length - botIndex)
             currentStream.value = ''
             streaming.value = false
@@ -428,10 +423,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
         onExplanation: (value) => {
           const b = bubble()
           if (b) b.explanation = value
-        },
-        onDraft: (value) => {
-          const b = bubble()
-          if (b) b.draft = value
         },
         onConfirmRequest: (req) => { pendingConfirm.value.push(req) },
       }, null, requestId, sendEphemeral, opts.regenerate === true)
@@ -609,7 +600,7 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
         onDone: (done) => {
           const b = bubble()
           if (!b) return
-          if (!done && !b.image && !b.draft) {
+          if (!done && !b.image) {
             messages.value.splice(botIndex, messages.value.length - botIndex)
             streaming.value = false
             scrollToBottom()
@@ -633,10 +624,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
         onExplanation: (value) => {
           const b = bubble()
           if (b) b.explanation = value
-        },
-        onDraft: (value) => {
-          const b = bubble()
-          if (b) b.draft = value
         },
       }, imageUrl, requestId)
     } catch (e: unknown) {
@@ -746,43 +733,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
     for (const message of queued) handleProactiveMessage(message)
   }
 
-  // ---- D11 离线补算回放（逐条、可跳过）----
-  function skipRecap(): void { recapSkip = true }
-
-  async function replayOfflineRecap(): Promise<void> {
-    try {
-      const r = await apiFetch('/api/offline-recap')
-      const d = await r.json()
-      if (!d?.ok || !d.pending || !Array.isArray(d.events) || !d.events.length) return
-      recapSkip = false
-      recapReplaying.value = true
-      const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
-      try {
-        if (d.opening) {
-          handleProactiveMessage(String(d.opening))
-          await sleep(1500)
-        }
-        for (const ev of d.events) {
-          if (recapSkip) break
-          const line = ev.summary
-            ? String(ev.text)
-            : `（${String(ev.at || '').slice(5, 16)}）${String(ev.text)}`
-          handleProactiveMessage(line)
-          await sleep(1200)
-        }
-      } finally {
-        recapReplaying.value = false
-      }
-      void apiFetch('/api/offline-recap/ack', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: recapSkip ? 'skip' : 'delivered' }),
-      })
-    } catch {
-      // 离线补算是锦上添花，失败静默（不占错误提示位，下次启动再试）
-    }
-  }
-
   // NP-06：首次运行向导完成后的输入预填（与 tztuzhan:config-saved 同款轻量事件通道）
   function onPrefillInput(event: Event): void {
     const text = (event as CustomEvent<string>).detail
@@ -842,8 +792,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
       ;(window as Window & { __pendingShot?: unknown }).__pendingShot = null
       void handleImageFile(new File([pendingShot.buffer], pendingShot.name, { type: 'image/png' }))
     }
-    // D11 离线补算：重开后把她离线期间的日子逐条说给你（可跳过）；不阻塞输入
-    void replayOfflineRecap()
     document.addEventListener('keydown', onKeydown)
     window.addEventListener('tztuzhan:prefill-input', onPrefillInput)
   }
@@ -870,7 +818,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
     toolStatus,
     pendingConfirm,
     actionError,
-    recapReplaying,
     dismissArchiveHint,
     chatEl,
     searchOpen,
@@ -892,8 +839,6 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
     checkGreeting,
     startInitiativeStream,
     stopInitiativeStream,
-    replayOfflineRecap,
-    skipRecap,
     scrollToBottom,
     setMessageEl,
     setScroller,

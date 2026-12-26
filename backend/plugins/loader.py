@@ -53,26 +53,21 @@ PLUGINS_DIR = Path(__file__).resolve().parents[2] / "plugins"
 # 禁用状态持久化文件：默认 data/plugins.json；测试/部署可随数据目录隔离。
 _STATE_FILE = config.data_dir / "plugins.json"
 
-# 出厂默认禁用的插件（Phase 0 Slice 0.3 起 system；Phase 1 Slice 1.4 补两个功能插件）。
+# 出厂默认禁用的插件（Phase 0 Slice 0.3 起只有 system）。
 #
 # system = 本机操控（system_info / 进程 / 窗口 / 截图 / 剪贴板 / 打开应用），
 # 装完就能读屏、结束进程、启动任意程序——默认发行版不该自带这份能力面，
 # 需要的人在插件管理里点「启用」即可（启用会写 plugins.json 持久化，之后
 # 热加载/重启都保持启用）。
 #
-# tavern_bridge = 酒馆（外部会话桥）接入：开启即把外部会话流接进本地关系数据，
-# 需要用户先在自己的酒馆侧配好地址/凭据，默认不主动出网。
-#
-# world_feeds = 外部资讯（每日事件感摘要 + 兴趣源抓取）：register() 会自己注册
-# 两个每小时 tick 的后台任务，默认发行版不替用户决定「要不要抓外部内容」。
+# Prune-1（2026-10 极简地基）：tavern_bridge / world_feeds 两个功能插件已物理
+# 删除，出厂禁用清单不再提及它们。
 #
 # 语义边界很重要：默认禁用只在「状态文件不存在」（= 全新安装 / 用户从未
 # 改过插件开关）时生效。一旦用户启用过某个默认禁用插件，plugins.json 里就
 # 不再含它，之后即使升级代码也不会被重新禁用——不能让默认值覆盖用户的
 # 显式选择。
-DEFAULT_DISABLED_PLUGINS: frozenset[str] = frozenset(
-    {"system", "tavern_bridge", "world_feeds"}
-)
+DEFAULT_DISABLED_PLUGINS: frozenset[str] = frozenset({"system"})
 
 
 def plugin_name_ok(name: str) -> bool:
@@ -438,7 +433,7 @@ def is_plugin_enabled(name: str) -> bool:
 def ui_capabilities() -> list[str]:
     """当前点亮的界面能力清单（去重 + 排序），来源是已加载且未禁用插件的 META。
 
-    META 约定：``PLUGIN_META["ui_capabilities"] = ["companion_atelier", ...]``。
+    META 约定：``PLUGIN_META["ui_capabilities"] = ["desktop_sensory_voice", ...]``。
     每次调用都现算（插件启停后立刻反映），O(插件数 × 能力数)，无需缓存。
     """
     caps: set[str] = set()

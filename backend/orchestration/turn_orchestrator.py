@@ -50,7 +50,6 @@ class TurnOrchestrator:
         image_cb=None,
         progress_cb=None,
         explain_cb=None,
-        draft_cb=None,
     ) -> str:
         """处理一条用户消息，返回菟菚的回复（未过滤的异常原样向上抛给调用方）。"""
         # 在任何可扩展钩子之前识别临时语义，避免插件把本轮内容另行持久化。
@@ -81,7 +80,6 @@ class TurnOrchestrator:
             image_cb=image_cb,
             progress_cb=progress_cb,
             explain_cb=explain_cb,
-            draft_cb=draft_cb,
         )
         if turn.silent:
             # 休息门控沉默轮：用户消息已存档，不生成、不产生任何关系副作用。

@@ -1,9 +1,8 @@
 <script setup lang="ts">
-// Phase 3 · Slice 3.3 —— 「为什么这么回」溯源抽屉 + 活动草稿卡（从 MessageBubble.vue 抽出）
+// Phase 3 · Slice 3.3 —— 「为什么这么回」溯源抽屉（从 MessageBubble.vue 抽出）
 // 硬护栏：
 // 1) 无数字露出——关系/心情/精力只给叙事标签，绝不显示分值（MessageBubble.test 断言）；
 // 2) 记忆生命周期操作必须带版本号（固定/忘掉都走权威接口，删除后正文立刻收起）；
-// 3) 活动草稿确认走 /api/activity_drafts 权威创建接口，给出幂等回执。
 import { computed, ref } from 'vue'
 import type { MemoryLifecycle, Message } from '../../api/sessions'
 
@@ -17,8 +16,6 @@ const props = defineProps<{
 const lifecycleBusy = ref(false)
 const lifecycleGoneIds = ref<number[]>([])
 const lifecycleDeleteError = ref('')
-const draftBusy = ref(false)
-const draftNotice = ref('')
 
 function lifecycleGone(item: { lifecycle?: { fact_id?: number } }): boolean {
   return !!item.lifecycle?.fact_id && lifecycleGoneIds.value.includes(item.lifecycle.fact_id)
@@ -63,20 +60,7 @@ async function forgetFact(item: { lifecycle?: MemoryLifecycle; text?: string }):
   }
 }
 
-async function confirmDraft(): Promise<void> {
-  const draft = props.message.draft
-  if (!draft || draftBusy.value) return
-  draftBusy.value = true
-  try {
-    const { confirmActivityDraft } = await import('../../api/activityDrafts')
-    const result = await confirmActivityDraft(draft.draft_id)
-    draftNotice.value = result.idempotent ? '已经建好了' : '好，这就开始'
-  } catch (e) {
-    draftNotice.value = e instanceof Error ? e.message : '这次没建成，稍后再试'
-  } finally {
-    draftBusy.value = false
-  }
-}
+
 // 精力只给叙事标签，不给分值（无数字露出规则）
 const energyLabel = computed(() => {
   const energy = Number(props.message.explanation?.state.energy ?? 50)
@@ -85,12 +69,7 @@ const energyLabel = computed(() => {
 </script>
 
 <template>
-  <div v-if="message.draft" class="draft-card">
-    <span class="draft-tag">要一起做吗</span>
-    <strong>{{ message.draft.title }}</strong>
-    <span v-if="draftNotice" class="draft-note">{{ draftNotice }}</span>
-    <button v-else :disabled="draftBusy" @click="confirmDraft">就这样开始</button>
-  </div>
+
   <div v-if="open && message.explanation" :id="panelId" class="why-panel" role="region" aria-label="原因与来源详情">
     <div class="why-title">她为什么这样说</div>
     <div class="state-chips">
@@ -136,21 +115,8 @@ const energyLabel = computed(() => {
 </template>
 
 <style scoped>
-.draft-card {
-  display: flex; align-items: center; gap: var(--space-2); margin-top: 6px; padding: var(--space-2) 10px;
-  border: 1px dashed var(--border-strong); border-radius: var(--radius-md);
-  font-size: var(--font-sm); color: var(--text-secondary);
-}
-.draft-card strong { color: var(--text-primary); }
-.draft-tag, .lc-gone, .lc-gone-text { color: var(--text-muted); font-size: var(--font-xs); }
-.draft-note { color: var(--text-secondary); font-size: var(--font-sm); }
-.draft-card button {
-  font: inherit; font-size: var(--font-xs); padding: 3px 10px; cursor: pointer;
-  border: 1px solid var(--border-strong); border-radius: var(--radius-full);
-  background: transparent; color: var(--text-brand);
-}
-.draft-card button:hover { background: var(--brand-soft); }
-.draft-card button:disabled { opacity: 0.55; cursor: default; }
+.lc-gone, .lc-gone-text { color: var(--text-muted); font-size: var(--font-xs); }
+
 .why-panel {
   width: min(520px, 72vw); margin-top: 3px; padding: var(--space-3); line-height: 1.55;
   border: 1px solid var(--border-subtle); border-radius: var(--radius-md);

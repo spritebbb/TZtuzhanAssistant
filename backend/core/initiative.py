@@ -143,14 +143,6 @@ def _eligible_users() -> list[dict]:
         # 今天已经主动过 → 跳过
         if _proactive_done_today(uid):
             continue
-        # 专注陪伴进行中 → 静默（M3.2：安静模式不主动打扰）
-        try:
-            from .focus import focus_in_progress
-
-            if focus_in_progress(uid):
-                continue
-        except Exception:
-            pass
         # 没聊过或最近在聊 → 跳过（不骚扰正在聊天的人）
         last = _last_chat_ts(uid)
         idle_hours = _idle_hours_for_user(uid, now_ts=now)
@@ -282,14 +274,10 @@ from . import initiative_arbiter as _arbiter
 # 「实现按 N 参调、门面按 M 参接」的失配面（刀 1 踩过）。
 _arbited_proactive = _arbiter._arbited_proactive
 
-# 原 _arbitrate_secondary 内部的 6 个闭包，已提升为新模块的模块级函数，这里同名导出，
-# 使它们可被单独替换/审查。
-_maybe_interest_share = _arbiter._maybe_interest_share
-_maybe_activity_invite = _arbiter._maybe_activity_invite
+# 原 _arbitrate_secondary 内部的闭包，已提升为新模块的模块级函数，这里同名导出，
+# 使它们可被单独替换/审查。Prune-1 后只剩「惊喜编排」一路——兴趣源分享 / 玩法发起 /
+# 外出归来 / 求助 / 盯梢变更随对应功能下线。
 _maybe_surprise = _arbiter._maybe_surprise
-_maybe_outing_note = _arbiter._maybe_outing_note
-_maybe_companion_request = _arbiter._maybe_companion_request
-_maybe_watch_change = _arbiter._maybe_watch_change
 
 
 async def _arbitrate_secondary(user_id: str) -> bool:
@@ -303,7 +291,7 @@ async def _arbitrate_secondary(user_id: str) -> bool:
     ⚠️ 组链必须发生在**调用时**：`patch.object(initiative, "_maybe_rhythm_followup", ...)`
     只改门面属性，若在导入期构造常量元组，元组会继续持有原函数、补丁静默失效。
     真实顺序以本表为准（不是上面那段简化优先级，也不是某行注释的暗示）：
-    interest_share 第 9、activity_invite 第 10、surprise 第 11。
+    惊喜编排（surprise）收尾。
     """
     proposers = (
         _maybe_rhythm_followup,
@@ -311,11 +299,6 @@ async def _arbitrate_secondary(user_id: str) -> bool:
         maybe_follow_up_promise,
         maybe_express_pending_thoughts,
         maybe_suggest_archive,
-        _maybe_outing_note,
-        _maybe_watch_change,
-        _maybe_companion_request,
-        _maybe_interest_share,
-        _maybe_activity_invite,
         _maybe_surprise,
     )
     return await _arbiter._arbitrate_secondary(user_id, proposers=proposers)
@@ -356,7 +339,6 @@ _ARCHIVE_IDLE_MIN = _proposers._ARCHIVE_IDLE_MIN
 _ARCHIVE_SUGGEST_KEY = _proposers._ARCHIVE_SUGGEST_KEY
 _PLANNER_KEY = _proposers._PLANNER_KEY
 _PLANNER_IDLE_MIN = _proposers._PLANNER_IDLE_MIN
-_COMPANION_IDLE_MIN = _proposers._COMPANION_IDLE_MIN
 
 # 8 个业务函数全部直接别名（签名已存在，包一层只新增失配面）。
 # `_produce_companion_request` 尤其只是转发：仲裁层 _maybe_companion_request 调它，
@@ -367,7 +349,6 @@ _mark_archive_suggested = _proposers._mark_archive_suggested
 _build_archive_suggest_prompt = _proposers._build_archive_suggest_prompt
 _generate_archive_suggest = _proposers._generate_archive_suggest
 maybe_suggest_archive = _proposers.maybe_suggest_archive
-_produce_companion_request = _proposers._produce_companion_request
 maybe_express_pending_thoughts = _proposers.maybe_express_pending_thoughts
 
 

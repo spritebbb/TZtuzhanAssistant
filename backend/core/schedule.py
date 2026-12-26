@@ -391,7 +391,7 @@ def _record_event(user_id: str, block_id: str, occurrence: str, kind: str,
 
 def record_life_event(user_id: str, block_id: str, occurrence: str, kind: str,
                       payload: dict, occurred_at: datetime, computed_at: str) -> bool:
-    """L06 生活模板落事件的公开入口（life_templates 模块消费，幂等同 _record_event）。"""
+    """行程事件的公开写入入口（幂等同 _record_event）。"""
     return _record_event(user_id, block_id, occurrence, kind, payload,
                          occurred_at.isoformat(timespec="seconds"), computed_at)
 
@@ -488,37 +488,11 @@ def advance_schedule(
                         on_event(material)
                 recent = list(state.get("recent_material_ids", [])) + [material["id"]]
                 state["recent_material_ids"] = recent[-7:]
-            # L06 低频生活模板：每日素材之后独立抽一次（互不挤占；模板事件 kind='outing'）
-            _maybe_trigger_life_template(user_id, local, summary)
         summary["hours_processed"] += 1
 
     state["last_processed_utc"] = target.isoformat()
     summary["written"] = _save_state(user_id, state)
     return summary
-
-
-def _maybe_trigger_life_template(user_id: str, local: datetime, summary: dict) -> None:
-    """日切换时尝试触发 L06 生活模板（开关关闭/无候选/提交失败均静默）。
-
-    Slice 1.5b-1：``life_templates`` 单向依赖本模块（要读行程块/在场值），所以本模块
-    不能静态 import 它（否则成环）。运行时按名取模块与属性——与原来的函数内 import
-    等价，且 ``patch.object(life_templates, "choose_life_event")`` 同样跟随。
-    """
-    try:
-        from .features import flag
-
-        if not flag("life_templates_enabled"):
-            return
-        life = _deferred("life_templates")
-
-        tpl = life.choose_life_event(user_id, local)
-        if tpl is None:
-            return
-        payload = life.commit_life_event(user_id, tpl, local)
-        if payload is not None:
-            summary["events"] += 1
-    except Exception:
-        logger.warning("[行程] L06 生活模板触发失败（不影响行程推进）")
 
 
 def _block_hours(block: ScheduleBlock) -> float:

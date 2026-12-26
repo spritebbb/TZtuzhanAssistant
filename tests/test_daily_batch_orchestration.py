@@ -90,7 +90,6 @@ def _patch_all(judge_json: str | None = "ok", cost_ok: bool = True, **overrides)
 
     parts = {
         "decay": patch("backend.core.fact_decay.decay_expired_facts_async", new=_amk("decay")),
-        "questions": patch("backend.core.open_questions.research_due_questions", new=_mk("questions")),
         "stale": patch("backend.core.learning_pipeline.expire_stale", new=_mk("stale", 0)),
         "cost": patch("backend.core.cost_guard.check", new=_mk("cost", cost_ok)),
         "skipped": patch("backend.core.cost_guard.note_batch_skipped", new=_mk("skipped")),
@@ -101,11 +100,6 @@ def _patch_all(judge_json: str | None = "ok", cost_ok: bool = True, **overrides)
         "promises": patch.object(daily, "extract_promises", new=_amk("promises")),
         "terms": patch.object(daily, "extract_terms", new=_amk("terms")),
         "style": patch.object(daily, "extract_style_map", new=_amk("style")),
-        "her": patch("backend.core.her_statements.extract_her_statements", new=_amk("her", 0)),
-        "plain": patch("backend.core.plain_moments.extract_plain_moments", new=_amk("plain", 0)),
-        "diary": patch.object(daily, "write_daily_diary", new=_amk("diary", {"id": 1})),
-        "reunion": patch("backend.core.reunion.close_after_daily", new=_mk("reunion")),
-        "report": patch.object(daily, "maybe_write_research_report", new=_amk("report", None)),
         "situation": patch("backend.core.situation.recompile", new=_mk("situation")),
         # 好感度落库与昵称（默认不记录，需要时用 overrides 换成 spy）
         "update_aff": patch.object(db, "update_affection", new=_mk("update_aff")),
@@ -149,11 +143,12 @@ async def test_normal_path_order() -> None:
     with _Ctx(_patch_all()):
         await daily.run_daily_batch(uid, TODAY)
 
-    # 顺序：前置三项 -> 成本闸 -> 四个提炼 -> 自述/平淡 -> 日记 -> 重逢 -> 报告 -> 局势
-    # 注意 sharing 会按 user 消息条数调用多次，所以比对时过滤掉它
+    # 顺序：前置两项（事实衰减 / 学习候选过期）-> 成本闸 -> 四个提炼 -> 局势重编译
+    # 注意 sharing 会按 user 消息条数调用多次，所以比对时过滤掉它。
+    # Prune-1：开放疑问复查 / 自述 / 平淡时刻 / 日记 / 重逢收束 / 研究报告六步随
+    # 对应模块下线（见 backend/core/daily_batch.py）。
     seq = [s for s in ORDER if s != "sharing"]
-    expect = ["decay", "questions", "stale", "cost", "facts", "promises", "terms", "style",
-              "her", "plain", "diary", "reunion", "report", "situation"]
+    expect = ["decay", "stale", "cost", "facts", "promises", "terms", "style", "situation"]
     assert seq == expect, f"编排顺序不符：{seq}"
 
     # 匹配当日才写标记
@@ -174,18 +169,6 @@ async def test_normal_path_order() -> None:
     async def spy_style(u, d, t):
         captured["style"] = t
 
-    async def spy_diary(u, d, t):
-        captured["diary"] = t
-        return {"id": 1}
-
-    async def spy_her(u, d, rows):
-        captured["her_rows"] = len(rows)
-        return 0
-
-    async def spy_plain(u, d, rows):
-        captured["plain_rows"] = len(rows)
-        return 0
-
     ORDER.clear()
     uid = "batch-normal-2"
     _seed(uid, 2, 2)
@@ -194,18 +177,13 @@ async def test_normal_path_order() -> None:
         promises=patch.object(daily, "extract_promises", new=spy_promises),
         terms=patch.object(daily, "extract_terms", new=spy_terms),
         style=patch.object(daily, "extract_style_map", new=spy_style),
-        diary=patch.object(daily, "write_daily_diary", new=spy_diary),
-        her=patch("backend.core.her_statements.extract_her_statements", new=spy_her),
-        plain=patch("backend.core.plain_moments.extract_plain_moments", new=spy_plain),
     )):
         await daily.run_daily_batch(uid, TODAY)
 
     assert captured["facts"] == (uid, TODAY), captured.get("facts")
-    same = {captured["promises"], captured["terms"], captured["style"], captured["diary"]}
-    assert len(same) == 1, f"四个环节应收到同一份 transcript，实得 {len(same)} 种"
-    assert captured["her_rows"] == 4 and captured["plain_rows"] == 4, \
-        f"自述/平淡应收到完整 rows(4)，实得 {captured.get('her_rows')}/{captured.get('plain_rows')}"
-    print("[OK] P0-1 共享参数：facts 收 (uid, day)、四环节同一 transcript、自述/平淡收完整 rows")
+    same = {captured["promises"], captured["terms"], captured["style"]}
+    assert len(same) == 1, f"三个提炼环节应收到同一份 transcript，实得 {len(same)} 种"
+    print("[OK] P0-1 共享参数：facts 收 (uid, day)、三个提炼环节同一 transcript")
 
 
 # ---------------------------------------------------------------- P0-2
@@ -219,8 +197,8 @@ async def test_done_early_return() -> None:
     with _Ctx(_patch_all()):
         await daily.run_daily_batch(uid, TODAY)
 
-    assert ORDER == ["decay", "questions", "stale"], f"done 早退顺序不符：{ORDER}"
-    print("[OK] P0-2a done 早退：三项前置维护仍执行，其余全部跳过")
+    assert ORDER == ["decay", "stale"], f"done 早退顺序不符：{ORDER}"
+    print("[OK] P0-2a done 早退：两项前置维护仍执行，其余全部跳过")
 
 
 async def test_empty_day_early_return() -> None:
@@ -231,9 +209,9 @@ async def test_empty_day_early_return() -> None:
     with _Ctx(_patch_all()):
         await daily.run_daily_batch(uid, TODAY)
 
-    assert ORDER == ["decay", "questions", "stale"], f"空日早退顺序不符：{ORDER}"
+    assert ORDER == ["decay", "stale"], f"空日早退顺序不符：{ORDER}"
     assert not _is_done(uid, TODAY), "空日不应写 done_key"
-    print("[OK] P0-2b 空日早退：三项前置执行、不写 done_key、不调成本闸与 LLM")
+    print("[OK] P0-2b 空日早退：两项前置执行、不写 done_key、不调成本闸与 LLM")
 
 
 # ---------------------------------------------------------------- P0-3
@@ -255,7 +233,7 @@ async def test_judge_llm_failure() -> None:
             else:
                 await daily.run_daily_batch(uid, TODAY)
         # 下游仍全部跑完
-        for step in ("facts", "promises", "terms", "style", "diary", "report"):
+        for step in ("facts", "promises", "terms", "style"):
             assert step in ORDER, f"{label}：下游 {step} 未执行，ORDER={ORDER}"
         assert not _is_done(uid, TODAY), f"{label}：不应写 done_key"
     print("[OK] P0-3 好感度 chat/解析失败：下游照跑，done/date 不写")
@@ -263,7 +241,7 @@ async def test_judge_llm_failure() -> None:
 
 # ---------------------------------------------------------------- P0-4
 async def test_uncaught_exception_interrupts() -> None:
-    for step, where in (("facts", "facts"), ("diary", "diary")):
+    for step, where in (("facts", "facts"),):
         ORDER.clear()
         uid = f"batch-boom-{step}"
         _seed(uid, 1, 1)
@@ -272,10 +250,7 @@ async def test_uncaught_exception_interrupts() -> None:
             ORDER.append(step)
             raise RuntimeError(step)
 
-        over = {where: patch.object(daily, where if where != "facts" else "extract_facts", new=boom)
-                if where != "facts" else patch.object(daily, "extract_facts", new=boom)}
-        if where == "diary":
-            over = {"diary": patch.object(daily, "write_daily_diary", new=boom)}
+        over = {"facts": patch.object(daily, "extract_facts", new=boom)}
         raised = False
         try:
             with _Ctx(_patch_all(**over)):
@@ -291,22 +266,16 @@ async def test_uncaught_exception_interrupts() -> None:
 # ---------------------------------------------------------------- P0-5
 async def test_failsoft_tail_does_not_block() -> None:
     for name, target in (
-        ("her", "backend.core.her_statements.extract_her_statements"),
-        ("plain", "backend.core.plain_moments.extract_plain_moments"),
-        ("reunion", "backend.core.reunion.close_after_daily"),
         ("situation", "backend.core.situation.recompile"),
     ):
         ORDER.clear()
         uid = f"batch-soft-{name}"
         _seed(uid, 1, 1)
-        if name in ("her", "plain"):
-            boom = AsyncMock(side_effect=RuntimeError(name))
-        else:
-            boom = _mk_raise(name)
+        boom = _mk_raise(name)
         with _Ctx(_patch_all(**{name: patch(target, new=boom)})):
             await daily.run_daily_batch(uid, TODAY)
         assert _is_done(uid, TODAY), f"{name} 失败不应阻止最终标记，ORDER={ORDER}"
-    print("[OK] P0-5 fail-soft 尾部（自述/平淡/重逢/局势）失败不阻止批次完成")
+    print("[OK] P0-5 fail-soft 尾部（局势重编译）失败不阻止批次完成")
 
 
 def _mk_raise(name):
@@ -324,10 +293,10 @@ async def test_cost_gate_denied() -> None:
     with _Ctx(_patch_all(cost_ok=False)):
         await daily.run_daily_batch(uid, TODAY)
     # 闸之前的步骤已执行（这是既有行为：成本阻断不代表零副作用）
-    for step in ("decay", "questions", "stale"):
+    for step in ("decay", "stale"):
         assert step in ORDER, f"成本拒绝时 {step} 应已执行，ORDER={ORDER}"
     assert "cost" in ORDER and "skipped" in ORDER, f"应记录跳过，ORDER={ORDER}"
-    for step in ("facts", "promises", "terms", "style", "diary", "report"):
+    for step in ("facts", "promises", "terms", "style"):
         assert step not in ORDER, f"成本拒绝后 {step} 不应执行，ORDER={ORDER}"
     assert not _is_done(uid, TODAY), "成本拒绝不应写 done_key"
     print("[OK] P0-6a 成本闸拒绝：闸前步骤已执行、记 skipped、下游全跳过、done 不写")
@@ -415,7 +384,7 @@ async def test_user_missing_stops_after_affection() -> None:
                          user=patch.object(db, "get_user", new=lambda u: None))):
         await daily.run_daily_batch(uid, TODAY)
     assert len(aff_calls) == 1, f"好感度日志应先执行，实得 {len(aff_calls)}"
-    for step in ("facts", "diary", "report"):
+    for step in ("facts", "promises", "terms", "style"):
         assert step not in ORDER, f"用户不存在时 {step} 不应执行，ORDER={ORDER}"
     assert not _is_done(uid, TODAY), "用户不存在不应写 done_key"
     print("[OK] P0-7c 用户不存在：好感度日志之后提前返回、下游不跑、done 不写")

@@ -4,8 +4,10 @@
 - core/daily_batch.py      每日批处理编排（run_daily_batch）
 - core/daily_facts.py      长期事实提炼（facts 表，带去重）
 - core/daily_extract.py    约定 / 共同语言 / 场景化表达提炼
-- core/diary.py            私人日记与阶段研究报告
 - core/llm_json.py         LLM 返回 JSON 的解析与截断修复
+
+Prune-1：私人日记与阶段研究报告（``core/diary.py``）整片下线，本门面不再转发
+``write_daily_diary`` / ``maybe_write_research_report``。
 
 由 affection.on_message 跨天回滚或 pipeline 惰性触发。
 
@@ -22,8 +24,6 @@ from .daily_extract import extract_style_map as _extract_style_map_impl
 from .daily_extract import extract_terms as _extract_terms_impl
 from .daily_facts import extract_facts as _extract_facts_impl
 from .deferred import module as _deferred
-from .diary import maybe_write_research_report as _maybe_write_research_report_impl
-from .diary import write_daily_diary as _write_daily_diary_impl
 from .llm import chat
 from .llm_json import parse_llm_json
 from .llm_json import repair_truncated_json as _repair_truncated_json
@@ -46,22 +46,6 @@ async def run_daily_batch(user_id: str, day: date) -> None:
     return await impl(
         user_id, day, chat_fn=chat, parse_fn=_parse_json
     )
-
-
-async def write_daily_diary(user_id: str, day: date, transcript: str) -> dict:
-    """生成并幂等保存一篇日记。实现见 diary。"""
-    return await _write_daily_diary_impl(
-        user_id, day, transcript, chat_fn=chat, parse_fn=_parse_json
-    )
-
-
-async def maybe_write_research_report(user_id: str) -> dict | None:
-    """每累计七篇新日记产出一份阶段研究记录。实现见 diary。"""
-    return await _maybe_write_research_report_impl(
-        user_id, chat_fn=chat, parse_fn=_parse_json
-    )
-
-
 
 
 async def extract_promises(user_id: str, day: date, transcript: str) -> int:

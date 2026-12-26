@@ -12,7 +12,6 @@ import { apiFetch, ensureBaseUrl } from './api'
 import { useShellStore, type CommandEntry } from './stores/shell'
 import { usePersonaStore } from './stores/persona'
 import { useCapabilitiesStore } from './stores/capabilities'
-import { useFocusStore } from './stores/focus'
 import { NOTIFY_EVENT, type NotifyPayload } from './utils/notify'
 import { FIRST_RUN_FLAG, shouldShowFirstRun } from './utils/firstRun'
 import { activeDialog, trapDialogTab } from './utils/dialogFocus'
@@ -21,19 +20,13 @@ import { startVisualState, stopVisualState, visualQuiet } from './state/visualSt
 const shell = useShellStore()
 const persona = usePersonaStore()
 const caps = useCapabilitiesStore()
-const focus = useFocusStore()
 
 /** 命令台入口目录（App 级导航配置）：标签里的人话括注由 NP-05 黑话翻译门禁约束 */
 const COMMANDS: CommandEntry[] = [
-  { id: 'activity', label: '共处时光', hint: '一起做点什么' },
-  { id: 'dashboard', label: '成长总览', hint: '关系与记忆的总体变化' },
-  { id: 'diary', label: '日记', hint: '她写下的日常' },
   { id: 'memory', label: '记忆与了解她', hint: '她记住的事，可改写' },
-  { id: 'corner', label: '我们的角落', hint: '一起留下的东西' },
   { id: 'knowledge', label: '书架', hint: '投喂文档给她读' },
   { id: 'agent', label: '任务代理（对她说「帮我分几步做X」就能派活）', hint: '分步骤的活儿交给她' },
   { id: 'usage', label: '用量账本', hint: 'AI 消耗统计' },
-  { id: 'tavern', label: '酒馆同玩', hint: '扩展点名她一起玩故事', feature: 'tavern_enabled' },
   { id: 'archive', label: '归档当前对话', hint: '收进侧栏历史' },
   { id: 'theme', label: '切换主题', hint: '明暗模式快切' },
   { id: 'motion', label: '切换动效', hint: '关掉她的呼吸感动作' },
@@ -92,14 +85,12 @@ onMounted(async () => {
   await caps.load()
   shell.wizardOpen = await firstRunNeeded()
   startVisualState(() => persona.activePersona.id)
-  focus.start()
 })
 
 onUnmounted(() => {
   document.removeEventListener('keydown', onKeydown)
   window.removeEventListener(NOTIFY_EVENT, onNotify)
   window.removeEventListener('tztuzhan:app-locked', shell.onAppLocked)
-  focus.stop()
   stopVisualState()
 })
 </script>

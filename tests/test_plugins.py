@@ -230,11 +230,11 @@ def test_system_plugin_disabled_by_default(isolated_data_dir) -> None:
     本用例把这条语义两头都锁住：缺失时有默认值，启用后写盘且不再禁用。
 
     默认禁用集合的组成（改这里必须同步改 loader 里的注释与理由）：
-    - system：本机操控，能力面太大；
-    - tavern_bridge：外部酒馆接入，需用户自备地址/凭据；
-    - world_feeds：外部资讯抓取，且会自己注册每小时后台任务。
+    - system：本机操控，能力面太大。
+
+    Prune-1：tavern_bridge / world_feeds 两个插件已物理删除，出厂禁用清单只剩 system。
     """
-    default_disabled = frozenset({"system", "tavern_bridge", "world_feeds"})
+    default_disabled = frozenset({"system"})
     assert loader.DEFAULT_DISABLED_PLUGINS == default_disabled, (
         f"默认禁用集合应为 {sorted(default_disabled)}，"
         f"实得 {sorted(loader.DEFAULT_DISABLED_PLUGINS)}"
@@ -252,8 +252,8 @@ def test_system_plugin_disabled_by_default(isolated_data_dir) -> None:
 
     loaded = loader.load_all_plugins()
     assert "system" not in loaded, f"system 应默认禁用、不进加载清单: {loaded}"
-    assert "tavern_bridge" not in loaded, f"tavern_bridge 应默认禁用: {loaded}"
-    assert "world_feeds" not in loaded, f"world_feeds 应默认禁用: {loaded}"
+    # Prune-1：被删插件不得借状态文件「复活」
+    assert "tavern_bridge" not in loaded and "world_feeds" not in loaded, loaded
     assert ToolRegistry.get("system_info") is None, "默认禁用时不应注册 system 工具"
     st = loader.plugin_states()["system"]
     assert st["disabled"] and not st["loaded"], f"状态应为禁用未加载: {st}"
@@ -268,7 +268,7 @@ def test_system_plugin_disabled_by_default(isolated_data_dir) -> None:
 
     # 收尾：不留工具给后续用例（它们各自按需装载）
     loader.unload_plugin("system")
-    print("[OK] 默认禁用 system/tavern_bridge/world_feeds；enable_plugin 后加载并持久化启用")
+    print("[OK] 默认禁用 system；enable_plugin 后加载并持久化启用")
 
 
 if __name__ == "__main__":

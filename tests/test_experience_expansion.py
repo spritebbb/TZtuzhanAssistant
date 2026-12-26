@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("TZTUZHAN_DATA_DIR", tempfile.mkdtemp(prefix="tztuzhan_batch13_"))
 
 from backend.core.config import Config
-from backend.core import greeting_material, initiative, relationship_snapshots, schedule, unlock
+from backend.core import greeting_material, initiative, schedule, unlock
 from backend.core.userdb import db
 from backend.api.config_api import router as config_router
 
@@ -46,7 +46,6 @@ def test_approved_default_thresholds() -> None:
     assert cfg.proactive_surprise_min_gap_days == 7
     assert cfg.proactive_surprise_chance_percent == 50
     assert cfg.proactive_surprise_idle_minutes == 120
-    assert relationship_snapshots.MILESTONE_DAYS[0] == 30
 
 
 def test_new_user_idle_threshold_expires_after_three_days() -> None:

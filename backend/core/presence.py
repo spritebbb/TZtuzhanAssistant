@@ -6,7 +6,7 @@ from datetime import datetime
 from . import schedule
 from .affection import bond_level_dimensions, dimensions_of, dimensions_stage
 from .persona_profiles import active_id, active_profile
-from .presence_base import base_presence, focus_in_progress
+from .presence_base import base_presence
 from .state import load_state
 
 
@@ -23,14 +23,10 @@ def _energy_band(value: int) -> str:
 # 做唤醒覆盖——两边互相 import 就是导入环。这里保留 ``_presence`` 这个名字
 # （旧调用点/旧测试按它找），实现交给 presence_base 的唯一一份。
 #
-# Slice 1.5b-2：``focus_in_progress`` 也由本模块再导出（取自 presence_base，边不变），
-# 并在**每次调用**时把它作为 ``focus_check`` 传下去——传的是「本模块当前属性」，
-# 所以 ``patch.object(presence, "focus_in_progress", ...)`` 能照样命中
-# （用例一直是这么打的；名字缺失时 patch 会直接 AttributeError）。
+# Prune-1：专注陪伴已下线，本模块不再认识 ``focus_in_progress``，
+# ``presence`` 取值只剩 home / mobile / rest（+ sleep_gate 的唤醒覆盖）。
 def _presence(user_id: str, activity: dict, state, *, now: datetime) -> str:
-    return base_presence(
-        user_id, activity, state, now=now, focus_check=focus_in_progress
-    )
+    return base_presence(user_id, activity, state, now=now)
 
 
 def _with_wake_override(user_id: str, value: str, *, now: datetime) -> str:

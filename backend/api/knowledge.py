@@ -15,20 +15,12 @@ from ..core.persona_profiles import active_user_id
 from ._schemas import (
     KnowledgeDocumentListResponse,
     KnowledgeImportJobResponse,
-    KnowledgeOpinionExtractResponse,
-    KnowledgeOpinionListResponse,
-    KnowledgeOpinionResponse,
     KnowledgeUploadResponse,
     OkResponse,
 )
 
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
-
-class OpinionCreate(BaseModel):
-    stance: str = Field(min_length=1, max_length=2000)
-    source_spans: list[dict]
-    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
 
 @router.post("/upload", response_model=KnowledgeUploadResponse)
 async def api_knowledge_upload(file: UploadFile):
@@ -111,50 +103,4 @@ async def api_knowledge_delete(doc_id: int):
         return JSONResponse({"ok": False, "error": "文档不存在"}, status_code=404)
     # L01：源删清阅读段（F05 地图由活动删除路径处理）
     await asyncio.to_thread(document_import.forget_for_document, uid, doc_id)
-    return {"ok": True}
-
-
-@router.get("/opinions", response_model=KnowledgeOpinionListResponse)
-async def api_opinion_list(document_id: int | None = None):
-    opinions = await asyncio.to_thread(
-        knowledge.list_opinions, active_user_id(), document_id,
-    )
-    return {"ok": True, "opinions": opinions}
-
-
-@router.post("/documents/{doc_id}/opinions", response_model=KnowledgeOpinionResponse)
-async def api_opinion_create(doc_id: int, payload: OpinionCreate):
-    try:
-        opinion = await asyncio.to_thread(
-            knowledge.save_opinion,
-            active_user_id(), doc_id, payload.stance, payload.source_spans,
-            origin="user", confidence=payload.confidence,
-        )
-    except knowledge.KnowledgeError as exc:
-        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
-    return {"ok": True, "opinion": opinion}
-
-
-@router.post("/documents/{doc_id}/extract-opinions",
-             response_model=KnowledgeOpinionExtractResponse)
-async def api_opinion_extract(doc_id: int):
-    """书架面板「读出观点」：LLM 通读该文档，提炼带来源的观点（0-2 条）。"""
-    try:
-        opinions = await knowledge.extract_opinions(active_user_id(), doc_id)
-    except knowledge.KnowledgeError as exc:
-        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
-    except Exception:
-        logger.exception("[知识库] 观点提炼端点异常：doc {}", doc_id)
-        return {"ok": False, "error": "她还没读出什么观点，过会儿再试"}
-    if not opinions:
-        return {"ok": True, "opinions": [],
-                "note": "她还没读出什么想说的，过会儿再试试"}
-    return {"ok": True, "opinions": opinions}
-
-
-@router.delete("/opinions/{opinion_id}", response_model=OkResponse)
-async def api_opinion_revoke(opinion_id: int):
-    ok = await asyncio.to_thread(knowledge.revoke_opinion, active_user_id(), opinion_id)
-    if not ok:
-        return JSONResponse(status_code=404, content={"ok": False, "error": "观点不存在"})
     return {"ok": True}

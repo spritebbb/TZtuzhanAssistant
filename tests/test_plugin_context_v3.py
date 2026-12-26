@@ -1,19 +1,23 @@
 # -*- coding: utf-8 -*-
-"""Phase 1 Slice 1.4 回归：PluginContext v3 能力面 + 5 个功能插件 + 能力透出。
+"""Phase 1 Slice 1.4 回归：PluginContext v3 能力面 + 能力透出。
 
-覆盖七件事（每条都是 Slice 1.4 的验收点，不是「顺手加的」断言）：
+覆盖六件事（每条都是 Slice 1.4 的验收点，不是「顺手加的」断言）：
 
 1. ``ctx.storage`` 是**按插件名前缀隔离**的私有 kv，底层就是 kv_store（零新表）；
 2. ``ctx.on_event`` 订阅在 ``cleanup_plugin`` 后自动退订（不留幽灵订阅）；
 3. ``ctx.register_context_provider`` 登记的 provider 随插件卸载一起摘除；
 4. ``ctx.include_router`` 登记的 APIRouter 同上；非 APIRouter 直接 TypeError；
-5. 出厂默认禁用含 ``tavern_bridge`` / ``world_feeds``，``world_feeds`` 在没有
-   事件循环时只跳过定时任务注册、不抛错；
-6. ``/api/meta`` 与 ``/api/plugins`` 的 ``ui_capabilities`` 跟着插件启停**动态**变；
-7. ``backend/app.py`` 不再自己拉起事件感/兴趣源后台循环（生命周期已归插件）。
+5. ``ctx.schedule`` 的时序契约：没有事件循环时抛 RuntimeError（插件按约定 try 跳过），
+   有事件循环时注册周期任务、卸载即取消——用沙盒插件验证，不再依赖具体功能插件；
+6. ``/api/meta`` 与 ``/api/plugins`` 的 ``ui_capabilities`` 跟着插件启停**动态**变。
+
+Prune-1（2026-10 极简地基）：tavern_bridge / world_feeds / companion_atelier /
+corner_keepsakes 四个插件已物理删除，原「出厂默认禁用两个插件」「world_feeds
+两个每小时 tick」等用例改为对 PluginContext 契约本身断言（沙盒插件），不再
+绑定已下线的功能插件。
 
 独立可跑：``python tests/test_plugin_context_v3.py``；也由 pytest 原生收集。
-不依赖真实 LLM/网络（world_feeds 的 tick 在无用户时零动作）。
+不依赖真实 LLM/网络。
 """
 from __future__ import annotations
 
@@ -32,7 +36,7 @@ from backend.plugins import context as plugctx  # noqa: E402
 from backend.plugins import loader  # noqa: E402
 
 #: 本文件用的临时插件名（沙盒里现写现卸，不碰真实 plugins/）
-_SANDBOX_PLUGINS = ("v3_events", "v3_provider", "v3_router")
+_SANDBOX_PLUGINS = ("v3_events", "v3_provider", "v3_router", "v3_sched")
 
 
 @contextlib.contextmanager
@@ -213,70 +217,82 @@ def test_ctx_include_router_and_cleanup(tmp_path, isolated_data_dir) -> None:
     print("[OK] ctx.include_router：登记可查，卸载自动清空")
 
 
-# =================== 5) 默认禁用 / 无循环时优雅跳过 ===================
+# =================== 5) 出厂禁用清单 / ctx.schedule 时序契约 ===================
+
+#: 沙盒插件源码：照「无循环就跳过调度、路由照常登记」的既有写法写，
+#: 用来验证「插件侧的优雅降级」这条约定（原 world_feeds 的写法）。
+_SCHED_PLUGIN_SRC = (
+    "def _tick_a():\n"
+    "    return 'a'\n"
+    "def _tick_b():\n"
+    "    return 'b'\n"
+    "def _status():\n"
+    "    return {'ok': True}\n"
+    "def register(ctx):\n"
+    "    ctx.route('GET', '/status', _status)\n"
+    "    try:\n"
+    "        ctx.schedule(3600, _tick_a, name='v3-sched-a')\n"
+    "        ctx.schedule(3600, _tick_b, name='v3-sched-b')\n"
+    "    except RuntimeError:\n"
+    "        pass  # 没有事件循环：只跳过调度，插件照常加载\n"
+)
 
 
-def test_tavern_bridge_and_world_feeds_disabled_by_default(isolated_data_dir) -> None:
-    """出厂默认禁用三个插件；两个新插件连能力都不该点亮。"""
+def test_default_disabled_is_system_only(isolated_data_dir) -> None:
+    """出厂默认禁用只剩 system；被删插件连状态都不该出现。"""
     _reset_loader_state()
-    assert loader.DEFAULT_DISABLED_PLUGINS == frozenset(
-        {"system", "tavern_bridge", "world_feeds"})
+    assert loader.DEFAULT_DISABLED_PLUGINS == frozenset({"system"})
     assert not loader._STATE_FILE.exists(), f"全新数据目录不该有状态文件: {loader._STATE_FILE}"
 
     loaded = loader.load_all_plugins()
-    assert "tavern_bridge" not in loaded, f"tavern_bridge 应默认禁用: {loaded}"
-    assert "world_feeds" not in loaded, f"world_feeds 应默认禁用: {loaded}"
-    for name in ("companion_atelier", "corner_keepsakes", "desktop_sensory_voice"):
-        assert name in loaded, f"默认启用插件应加载成功: {name} / {loader.plugin_states().get(name)}"
-        assert loader.is_plugin_enabled(name)
+    assert "system" not in loaded, f"system 应默认禁用: {loaded}"
+    for gone in ("tavern_bridge", "world_feeds", "companion_atelier",
+                 "corner_keepsakes", "currency", "watch"):
+        assert gone not in loaded, f"{gone} 已随 Prune-1 物理删除，不该出现在加载清单: {loaded}"
+        assert loader.plugin_states().get(gone) is None, f"{gone} 不该有插件状态"
 
-    assert loader.is_plugin_enabled("tavern_bridge") is False
-    assert loader.is_plugin_enabled("world_feeds") is False
+    # 保留的插件照常加载，能力面只剩桌面感知/语音这一组
+    assert "desktop_sensory_voice" in loaded, loader.plugin_states().get("desktop_sensory_voice")
+    assert loader.is_plugin_enabled("desktop_sensory_voice")
+    assert loader.has_capability("desktop_sensory_voice") is True
     assert loader.has_capability("tavern") is False
     assert loader.has_capability("news_digest") is False
-    assert loader.has_capability("companion_atelier") is True
     assert loader.has_capability("") is False and loader.has_capability(None) is False
-    print("[OK] 默认禁用 tavern_bridge/world_feeds；能力面未点亮")
+    print("[OK] 出厂默认禁用只剩 system；被删插件无状态、无能力")
 
 
-def test_world_feeds_skips_scheduling_without_running_loop(isolated_data_dir) -> None:
-    """同步上下文（无事件循环）加载：只跳过调度，不抛错，路由照常登记。"""
-    _reset_loader_state()
-    # xdist 同一 worker 里，前一个用例可能留下没被取消的定时任务（异步用例在
-    # 上一个事件循环里注册的）。先按插件名清干净，否则下面的
-    # ``_SCHED_TASKS`` 断言会读到「别人的」任务而假失败。
-    plugctx.cleanup_plugin("world_feeds")
-    assert loader.set_disabled("world_feeds", False), "先摘掉禁用标记才能加载"
-    name = loader.load_plugin(loader.PLUGINS_DIR / "world_feeds.py")
-    assert name == "world_feeds", f"world_feeds 应加载成功: {loader.plugin_states().get('world_feeds')}"
+def test_schedule_contract_without_running_loop(tmp_path, isolated_data_dir) -> None:
+    """同步上下文加载：插件按约定跳过调度，不抛错，路由照常登记。"""
+    with _plugin_sandbox(tmp_path) as root:
+        (root / "v3_sched.py").write_text(_SCHED_PLUGIN_SRC, encoding="utf-8")
+        name = loader.load_plugin(root / "v3_sched.py")
+        assert name == "v3_sched", f"v3_sched 应加载成功: {loader.plugin_states().get('v3_sched')}"
 
-    assert plugctx._SCHED_TASKS.get("world_feeds", []) == [], \
-        "没有事件循环时不该注册定时任务"
-    assert loader.plugin_states()["world_feeds"]["tasks"] == []
-    assert plugctx.dispatch_route("world_feeds", "GET", "/status") is not None, \
-        "状态路由不受事件循环影响，应照常登记"
-    assert loader.has_capability("world_feeds") is True
+        assert plugctx._SCHED_TASKS.get("v3_sched", []) == [], \
+            "没有事件循环时不该注册定时任务"
+        assert loader.plugin_states()["v3_sched"]["tasks"] == []
+        assert plugctx.dispatch_route("v3_sched", "GET", "/status") is not None, \
+            "状态路由不受事件循环影响，应照常登记"
 
-    loader.unload_plugin("world_feeds")
-    print("[OK] world_feeds：无事件循环时优雅跳过调度")
+        loader.unload_plugin("v3_sched")
+    print("[OK] ctx.schedule：无事件循环时插件优雅跳过调度，路由照常")
 
 
-async def test_world_feeds_schedules_inside_running_loop(isolated_data_dir) -> None:
-    """异步上下文加载：两个每小时 tick 都注册，卸载时一起取消。"""
-    _reset_loader_state()
-    assert loader.set_disabled("world_feeds", False)
-    name = loader.load_plugin(loader.PLUGINS_DIR / "world_feeds.py")
-    assert name == "world_feeds", f"world_feeds 应加载成功: {loader.plugin_states().get('world_feeds')}"
+async def test_schedule_contract_inside_running_loop(tmp_path, isolated_data_dir) -> None:
+    """异步上下文加载：两个周期任务都注册，卸载时一起取消。"""
+    with _plugin_sandbox(tmp_path) as root:
+        (root / "v3_sched.py").write_text(_SCHED_PLUGIN_SRC, encoding="utf-8")
+        name = loader.load_plugin(root / "v3_sched.py")
+        assert name == "v3_sched", f"v3_sched 应加载成功: {loader.plugin_states().get('v3_sched')}"
 
-    task_names = [tn for tn, _ in plugctx._SCHED_TASKS.get("world_feeds", [])]
-    assert "world-feeds-news" in task_names, task_names
-    assert "world-feeds-interest" in task_names, task_names
-    assert sorted(loader.plugin_states()["world_feeds"]["tasks"]) == [
-        "world-feeds-interest", "world-feeds-news"]
+        task_names = [tn for tn, _ in plugctx._SCHED_TASKS.get("v3_sched", [])]
+        assert task_names == ["v3-sched-a", "v3-sched-b"], task_names
+        assert sorted(loader.plugin_states()["v3_sched"]["tasks"]) == [
+            "v3-sched-a", "v3-sched-b"]
 
-    loader.unload_plugin("world_feeds")
-    assert plugctx._SCHED_TASKS.get("world_feeds", []) == [], "卸载应取消两个 tick"
-    print("[OK] world_feeds：有事件循环时注册两个每小时 tick，卸载即取消")
+        loader.unload_plugin("v3_sched")
+        assert plugctx._SCHED_TASKS.get("v3_sched", []) == [], "卸载应取消两个周期任务"
+    print("[OK] ctx.schedule：有事件循环时注册两个周期任务，卸载即取消")
 
 
 # ================ 6) /api/meta 与 /api/plugins 的能力面 ================
@@ -292,7 +308,7 @@ def test_api_exposes_ui_capabilities_dynamically(isolated_data_dir) -> None:
 
     _reset_loader_state()
     loaded = loader.load_all_plugins()
-    assert "companion_atelier" in loaded, f"companion_atelier 应加载: {loaded}"
+    assert "desktop_sensory_voice" in loaded, f"desktop_sensory_voice 应加载: {loaded}"
 
     app = FastAPI()
     app.include_router(meta_api.router)
@@ -301,37 +317,28 @@ def test_api_exposes_ui_capabilities_dynamically(isolated_data_dir) -> None:
         caps = client.get("/api/meta").json()["ui_capabilities"]
         assert isinstance(caps, list) and caps, f"/api/meta 应带 ui_capabilities: {caps}"
         assert caps == sorted(set(caps)), f"能力清单应去重且有序: {caps}"
-        assert {"companion_atelier", "corner_keepsakes", "desktop_sensory_voice"} <= set(caps)
-        assert {"cowriting", "colists", "reading_map", "artifacts", "local_tts"} <= set(caps)
-        # 默认禁用的两个插件不得贡献能力
-        assert "tavern" not in caps and "tavern_bridge" not in caps
-        assert "world_feeds" not in caps and "news_digest" not in caps
+        assert {"desktop_awareness", "desktop_sensory_voice", "local_tts"} <= set(caps)
+        # Prune-1 下线的能力面不得再出现
+        assert not ({"tavern", "tavern_bridge", "world_feeds", "news_digest",
+                     "companion_atelier", "corner_keepsakes",
+                     "cowriting", "colists", "reading_map", "artifacts"} & set(caps)), caps
 
         # /api/plugins 同口径：顶层清单一致 + 每个插件带自己的声明
         data = client.get("/api/plugins").json()
         assert data["ui_capabilities"] == caps, "两个端点的能力清单必须同源"
         per_plugin = {p["name"]: p["ui_capabilities"] for p in data["plugins"]}
-        assert per_plugin["companion_atelier"] == [
-            "colists", "companion_atelier", "cowriting", "observations", "reading_map"]
-        assert per_plugin["corner_keepsakes"] == [
-            "artifacts", "corner_keepsakes", "future_letters", "relationship_snapshots"]
         assert per_plugin["desktop_sensory_voice"] == [
             "desktop_awareness", "desktop_sensory_voice", "local_tts"]
-        assert not (per_plugin.get("tavern_bridge") or []), "禁用插件不该声明点亮的入口"
-        assert not (per_plugin.get("world_feeds") or [])
 
-        # 启用 tavern_bridge → 能力立刻出现
-        assert loader.enable_plugin("tavern_bridge"), \
-            f"tavern_bridge 应可显式启用: {loader.plugin_states().get('tavern_bridge')}"
+        # 启用默认禁用的 system → 该插件（无界面能力）可查，清单不变
+        assert loader.enable_plugin("system"), \
+            f"system 应可显式启用: {loader.plugin_states().get('system')}"
         caps_enabled = client.get("/api/meta").json()["ui_capabilities"]
-        assert {"tavern_bridge", "tavern"} <= set(caps_enabled)
-        assert loader.has_capability("tavern") is True
+        assert caps_enabled == caps, f"无界面能力的插件启停不该改动能力清单: {caps_enabled}"
 
-        # 再禁用 → 能力立刻消失，回到启用前的清单
-        assert loader.set_disabled("tavern_bridge", True)
-        caps_disabled = client.get("/api/meta").json()["ui_capabilities"]
-        assert "tavern" not in caps_disabled and "tavern_bridge" not in caps_disabled
-        assert caps_disabled == caps, f"禁用后应回到启用前清单: {caps_disabled} vs {caps}"
+        # 再禁用 → 回到启用前的清单
+        assert loader.set_disabled("system", True)
+        assert client.get("/api/meta").json()["ui_capabilities"] == caps
     print("[OK] /api/meta + /api/plugins：ui_capabilities 随插件启停动态变化")
 
 
@@ -339,22 +346,21 @@ def test_api_exposes_ui_capabilities_dynamically(isolated_data_dir) -> None:
 
 
 def test_app_startup_no_longer_spawns_news_and_feed_loops() -> None:
-    """两个常驻循环已移交 world_feeds 插件：app.py 里不该再有它们的调用。"""
+    """两个常驻循环曾移交 world_feeds 插件；该插件已随 Prune-1 下线。
+
+    守住的事实：``backend/app.py`` 不得再直接拉起这两个循环（生命周期归插件层），
+    且下线的循环实现本身也不在运行期包里。
+    """
     source = (ROOT / "backend" / "app.py").read_text(encoding="utf-8")
     assert "news_loop" not in source, "app.py 不该再直接引用事件感循环"
     assert "feed_loop" not in source, "app.py 不该再引用兴趣源循环"
 
-    # 循环本身没被删——能力是「搬进插件」，不是「删掉功能」
-    from backend.core.interest_feed import feed_loop
-    from backend.core.news_digest import news_loop
-
-    assert callable(news_loop) and callable(feed_loop)
-
-    # 插件侧确实持有这两个 tick
-    plugin_source = (ROOT / "plugins" / "world_feeds.py").read_text(encoding="utf-8")
-    assert "news_tick" in plugin_source and "interest_tick" in plugin_source
-    assert "ctx.schedule" in plugin_source
-    print("[OK] app.py 已移除硬编码循环；world_feeds 插件接管")
+    # Prune-1：事件感（news_digest）与兴趣源（interest_feed）两个模块已删除，
+    # 对应插件也不在了——运行期包里不该再出现它们的实现。
+    assert not (ROOT / "backend" / "core" / "news_digest.py").exists()
+    assert not (ROOT / "backend" / "core" / "interest_feed.py").exists()
+    assert not (ROOT / "plugins" / "world_feeds.py").exists()
+    print("[OK] app.py 无硬编码循环；事件感/兴趣源实现已随 Prune-1 下线")
 
 
 if __name__ == "__main__":  # pragma: no cover - 手工单跑入口

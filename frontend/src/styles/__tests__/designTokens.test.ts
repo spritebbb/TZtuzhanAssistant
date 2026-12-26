@@ -361,41 +361,17 @@ describe('Phase 3 · 设计系统 Token 门禁', () => {
     }
   })
 
-  // Phase 3 · Slice 3.4：三大业务巨石抽屉按 Tab 拆解后的门禁——
-  // 三个面板壳 + activities/memory/corner 三组子组件一起卡「行数上限」与「<style> 零裸 #hex / rgba()」。
+  // Phase 3 · Slice 3.4（Prune-2 收敛）：三大业务巨石抽屉只剩「记住的事」一个——
+  // 面板壳 + memory 子组件一起卡「行数上限」与「<style> 零裸 #hex / rgba()」。
   // 抽屉内容样式统一收在 styles/panel-content.css（.panel-tab 前缀 + 全是语义 Token），
   // 所以这里连那份样式表一起验，避免「把色值挪到别的文件」绕过门禁。
-  it('三大抽屉与 activities/memory/corner 子组件行数达标且样式零裸色值', () => {
-    const panels = ['ActivityPanel.vue', 'MemoryPanel.vue', 'CornerPanel.vue']
-      .map(name => join(SRC, 'components', name))
+  it('记忆抽屉与 memory 子组件行数达标且样式零裸色值', () => {
+    const panels = ['MemoryPanel.vue'].map(name => join(SRC, 'components', name))
 
     const groups: { label: string; required: string[] }[] = [
       {
-        label: 'activities',
-        required: [
-          'FocusCompanionTab.vue',
-          'CoReadingTab.vue',
-          'ReadingViewpointEditor.vue',
-          'SharedGoalsTab.vue',
-          'plugins/CoWritingTab.vue',
-          'plugins/SharedListsTab.vue',
-          'plugins/ObservationsTab.vue',
-        ],
-      },
-      {
         label: 'memory',
         required: ['FactsTableTab.vue', 'HerUnderstandingTab.vue', 'RelationshipBundleTab.vue'],
-      },
-      {
-        label: 'corner',
-        required: [
-          'KeepsakeGalleryTab.vue',
-          'FutureLettersTab.vue',
-          'SnapshotsTab.vue',
-          'DualPerspectivesTab.vue',
-          'PossibilitiesTab.vue',
-          'VersionsTab.vue',
-        ],
       },
     ]
 
@@ -412,9 +388,7 @@ describe('Phase 3 · 设计系统 Token 门禁', () => {
 
     // Brief 的逐文件口径：面板壳 <= 200，子组件 <= 260（通用上限 280）
     const caps: Record<string, number> = {
-      'ActivityPanel.vue': 200,
       'MemoryPanel.vue': 200,
-      'CornerPanel.vue': 200,
     }
 
     for (const file of [...panels, ...groupFiles]) {

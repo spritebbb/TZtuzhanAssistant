@@ -133,9 +133,7 @@ async def _tick_once() -> int:
         from .persona_profiles import active_user_id
 
         uid = active_user_id()
-        from .focus import focus_in_progress
-
-        if ini.db.get_user(uid) and not focus_in_progress(uid):
+        if ini.db.get_user(uid):
             await ini._arbitrate_secondary(uid)
     except Exception as e:
         logger.warning("[主动性] 次级主动源仲裁失败: {}", e)
@@ -240,14 +238,6 @@ async def poll_message_for(user_id: str) -> ProactiveMessage | None:
     # 今天已主动过
     if ini._proactive_done_today(user_id):
         return None
-    # 专注陪伴进行中 → 静默（M3.2）
-    try:
-        from .focus import focus_in_progress
-
-        if focus_in_progress(user_id):
-            return None
-    except Exception:
-        pass
     # 最近在聊则不打扰。P3-37：与 push 通道同口径使用 _idle_hours_for_user——
     # 拉模式此前恒用 config 默认 6h，新用户前 3 天的 2h 档在桌面端主路径不生效
     last = ini._last_chat_ts(user_id)

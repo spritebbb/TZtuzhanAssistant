@@ -18,8 +18,7 @@ import type { NotifyPayload } from '../utils/notify'
 
 /** 同一时刻只允许存在一个活跃浮层（消灭 13 个布尔开关的互斥漂移） */
 export type DrawerId =
-  | 'activity' | 'memory' | 'corner' | 'knowledge' | 'diary' | 'dashboard'
-  | 'agent' | 'usage' | 'tavern' | 'settings' | 'persona' | 'command' | 'reset'
+  | 'memory' | 'knowledge' | 'agent' | 'usage' | 'settings' | 'persona' | 'command' | 'reset'
 
 /** 命令台入口（App 级导航配置；ModalHost 负责渲染与能力门控过滤） */
 export interface CommandEntry {

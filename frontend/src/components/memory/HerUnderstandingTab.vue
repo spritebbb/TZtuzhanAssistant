@@ -1,11 +1,10 @@
 <script setup lang="ts">
-// Phase 3 · Slice 3.4 —— 了解她（她的画像 / 共同语言 / 表达习惯观察 / 互动偏好 / 共同审美）
+// Phase 3 · Slice 3.4 —— 了解她（她的画像 / 共同语言 / 表达习惯观察 / 互动偏好）
 // 与「反馈记录」（reply_quality 学习候选的确认与撤销）同属一个子组件，用 section 分流：
 // 两个 Tab 各自只拉自己那一路接口，互相不牵连。
 import { onMounted, ref } from 'vue'
 
 import ConfirmDialog from '../ConfirmDialog.vue'
-import RoomPanel from '../RoomPanel.vue'
 import {
   confirmLearningCandidate,
   deleteStyleMapEntry,
@@ -185,7 +184,6 @@ onMounted(() => {
           <p v-for="item in section.items" :key="item">· {{ item }}</p>
         </article>
         <article class="profile-card">
-          <RoomPanel preferences-only />
           <small>互动偏好（自动形成，可重置）</small>
           <p v-if="userStyle">· 她习惯对你的说话方式：{{ userStyle }}</p>
           <p v-else>· 说话偏好还没形成，多聊聊就有了</p>

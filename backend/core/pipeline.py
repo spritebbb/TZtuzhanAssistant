@@ -90,7 +90,6 @@ from ..orchestration.turn_preprocessor import (  # noqa: F401
     _extract_profile,
     _extract_topic_lazy,
     _long_gap,
-    _veto_life_templates,
 )
 from ..orchestration.weather_helper import _extract_city, _fetch_weather  # noqa: F401
 
@@ -126,7 +125,7 @@ get_user_lock = _user_lock
 
 
 # ==== 入口 ===================================================================
-async def process(user_id: str, text: str, *, mock: bool = False, merged_msg: bool = False, ephemeral: bool = False, stream_cb=None, image_cb=None, progress_cb=None, explain_cb=None, draft_cb=None) -> str:
+async def process(user_id: str, text: str, *, mock: bool = False, merged_msg: bool = False, ephemeral: bool = False, stream_cb=None, image_cb=None, progress_cb=None, explain_cb=None) -> str:
     """处理一条用户消息，返回菟菚的回复。
 
     merged_msg=True 表示 text 是用户连续发送的多条消息合并成的一段话，提示模型把
@@ -154,11 +153,10 @@ async def process(user_id: str, text: str, *, mock: bool = False, merged_msg: bo
             user_id, text, mock=mock, merged_msg=merged_msg, ephemeral=ephemeral,
             stream_cb=stream_cb, image_cb=image_cb, progress_cb=progress_cb,
             explain_cb=explain_cb,
-            draft_cb=draft_cb,
         )
 
 
-async def _process_locked(user_id: str, text: str, *, mock: bool = False, merged_msg: bool = False, ephemeral: bool = False, stream_cb=None, image_cb=None, progress_cb=None, explain_cb=None, draft_cb=None) -> str:
+async def _process_locked(user_id: str, text: str, *, mock: bool = False, merged_msg: bool = False, ephemeral: bool = False, stream_cb=None, image_cb=None, progress_cb=None, explain_cb=None) -> str:
     """持锁执行一轮：定序、注入与落库全部交给 :class:`TurnOrchestrator`。
 
     每个实例无状态（阶段组件也不持有跨轮状态），所以按轮构造是安全且廉价的；
@@ -167,5 +165,5 @@ async def _process_locked(user_id: str, text: str, *, mock: bool = False, merged
     return await TurnOrchestrator().process(
         user_id, text, mock=mock, merged_msg=merged_msg, ephemeral=ephemeral,
         stream_cb=stream_cb, image_cb=image_cb, progress_cb=progress_cb,
-        explain_cb=explain_cb, draft_cb=draft_cb,
+        explain_cb=explain_cb,
     )

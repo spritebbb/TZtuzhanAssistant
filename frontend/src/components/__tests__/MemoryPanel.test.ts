@@ -21,7 +21,6 @@ import {
 } from '../../api/memory'
 import MemoryPanel from '../MemoryPanel.vue'
 
-vi.mock('../RoomPanel.vue', () => ({ default: { template: '<section aria-label="共同审美" />' } }))
 vi.mock('../../api/memory', () => ({
   getFacts: vi.fn(),
   updateFact: vi.fn(),
@@ -42,9 +41,6 @@ vi.mock('../../api/relationship', () => ({
   exportRelationshipUrl: vi.fn(() => '/api/relationship/export'),
   previewRestore: vi.fn(),
   restoreRelationship: vi.fn(),
-  previewSeal: vi.fn(),
-  sealMemories: vi.fn(),
-  sealFileName: vi.fn((at: string) => `sealing-${(at || '').slice(0, 10) || 'bundle'}.json`),
 }))
 
 /** Slice 3.4：抽屉改成按 Tab 懒挂载，非首屏内容要先切到对应 Tab 再断言 */
@@ -227,7 +223,7 @@ describe('MemoryPanel', () => {
     expect(wrapper.text()).toContain('将写入 3 条记录')
 
     // NP-09：确认改走 ConfirmDialog 组件（原生 confirm 已移除）
-    // M8 封存卡片也用 reset-btn；恢复按钮定位在「恢复」卡片内，避免选择器歧义
+    // 恢复按钮定位在「恢复」卡片内，避免与其它卡片的 reset-btn 选择器歧义
     const restoreCard = wrapper.findAll('article.profile-card')
       .find((card) => card.find('input[type="file"]').exists())!
     await restoreCard.get('.reset-btn').trigger('click')

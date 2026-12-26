@@ -1,6 +1,7 @@
 # 菟菚桌面助手（TZtuzhanAssistant）架构
 
-> 更新日期：**2026-11-25**（Phase 0 → Phase 3 重构完成态）。
+> 更新日期：**2026-11-25**（Phase 0 → Phase 3 重构完成态；同日 Prune-1/Prune-2 完成
+> 「极简新地基」瘦身：后端 −30,772 行、前端清掉 6 个老陪伴界面与其 API/Store/单测）。
 > 本文档描述**当前实际结构**，每一条关键结论都在「## 9 如何自查」里给了可复现的
 > 命令或门禁用例——数字和结构如果对不上，以命令输出为准，并顺手改这里。
 >
@@ -19,9 +20,9 @@ backend/ (Python FastAPI + SQLite + Chroma)
     ├── foundation/       L0 原语：时钟 / 事件总线 / 文本 / reset 登记
     ├── storage/          L1 存储底座：DatabaseGateway（唯一持连接者）/ 迁移 / 加密容器
     ├── repositories/     L1 仓储：9 个「表 ↔ SQL」翻译层
-    ├── core/             L2 业务域（历史叫法，即「domains」）：147 个模块，内部零导入环
+    ├── core/             L2 业务域（历史叫法，即「domains」）：105 个模块，内部零导入环
     ├── orchestration/    L3 轮级编排：TurnOrchestrator + 四个阶段组件
-    ├── api/              L4 接口层：53 个路由模块，只做参数校验 + 转发
+    ├── api/              L4 接口层：32 个路由模块，只做参数校验 + 转发
     ├── plugins/          L4 插件加载器 + PluginContext v3
     ├── tools/            工具层：MCP 客户端/服务端 + 工具循环 + 加固
     ├── maintenance/      后台维护：周期任务 / 时间滴答 / 备份 / 快照
@@ -30,8 +31,10 @@ plugins/            工具插件（web_search / file_ops / code_exec / watch …
 skills/             技能目录（按 trigger 匹配，命中即注入「干活姿势」）
 ```
 
-规模实测（2026-11-25）：`backend/` 274 个 `.py` / 约 5.3 万行；导出 OpenAPI
-**211 条路径 / 238 个操作**。
+规模实测（2026-11-25，Prune-1 之后）：`backend/` 222 个 `.py` / 42,251 行；导出 OpenAPI
+**107 条路径 / 122 个操作 / 118 个 schema**。老陪伴模块（活动、日记、角落、成长总览、
+酒馆、双视角、未来信件、阶段封存、诊断遥测、离线补算）的路由与核心模块已物理移除，
+前端对应界面同步下线。
 
 ## 2. 后端分层：严格 DAG（门禁可断言，不靠人工审查）
 
@@ -137,33 +140,37 @@ core/llm.py（流式 / 非流式 / 原生 Function Calling）
 2. `app.openapi()` 构建期**零**「Duplicate Operation ID」警告（重名会让代码生成器把两个
    接口合成一个，历史上插件通配路由踩过）；
 3. `scripts/export_openapi.py` 离线导出的是合法 OpenAPI 3.x，且路径数量覆盖真实规模
-   （兜底下限 200 路径 / 150 个 `/api` 操作）。
+   （Prune-1 之后的兜底下限：**100 条路径 / 90 条 `/api` 路径**；实测 107 / 100）。
 
 前端的 `src/api/generated/{openapi.json,schema.d.ts}` 就来自这份导出：
 `npm run gen:api` 重新生成，`src/api/client.ts` 只在其上做类型收窄，绝不另写一套 fetch。
 
 ## 7. 测试与验证
 
-- **后端（原生极速 Pytest）**：`tests/` 下 208 个 `test_*.py`。`pytest.ini` 已改成原生收集
+- **后端（原生极速 Pytest）**：`tests/` 下 170 个 `test_*.py`。`pytest.ini` 已改成原生收集
   （`python_functions = test_* suite_*`、`asyncio_mode = auto`），脚本入口一律收进
   `if __name__ == "__main__":`，收集期零 DB / 零 feature-flag 副作用；`-n auto` 走
   xdist 并行，真实网络/真实模型用例显式 ignore。架构门禁单独一组：`tests/arch/`（15 条）。
-- **前端单元**：`frontend/src/**/__tests__`，47 个文件 / **283 个用例**（vitest + happy-dom）。
-- **前端端到端**：`frontend/e2e/critical-paths.spec.ts`，**15 条**关键路径（Playwright）。
-- **视觉/Token 门禁**：`frontend/src/styles/__tests__/designTokens.test.ts` 四道门 → 见 8.2。
+- **前端单元**：`frontend/src/**/__tests__`，40 个文件 / **227 个用例**（vitest + happy-dom）。
+- **前端端到端**：`frontend/e2e/critical-paths.spec.ts`，**11 条**核心路径（Playwright）。
+- **视觉/Token 门禁**：`frontend/src/styles/__tests__/designTokens.test.ts` 四类门（9 条断言）→ 见 8.2。
 - **CI**：`.github/workflows/regression.yml` 在后端/测试/前端变更时自动跑，让「全绿」由
   机器产出，而不是靠记忆。
 
 ## 8. 前端结构
 
-### 8.1 Pinia 4 Stores（状态层收敛）
+### 8.1 Pinia 3 Stores（状态层收敛）
 
 | Store | 职责 |
 |---|---|
 | `stores/shell.ts` | 唯一活跃浮层 `activeDrawer`、侧栏、应用锁、全局 toast、**外观偏好**（按人格独立记忆） |
 | `stores/persona.ts` | 当前人格、会话键、草稿、归档/重置/动效开关 |
 | `stores/capabilities.ts` | 能力协商（功能开关 + 插件 `ui_capabilities`，缺省降级为简洁布局） |
-| `stores/focus.ts` | 专注陪伴计时 |
+
+`activeDrawer` 的取值只有 8 个：`memory` / `knowledge` / `agent` / `usage` / `settings` /
+`persona` / `command` / `reset`——老陪伴模块的 `activity` / `diary` / `corner` / `dashboard` /
+`tavern` 已随 Prune-2 一并删除，左栏核心导航收敛为 4 个入口（记忆与她 / 书架知识库 /
+任务代理 / 命令台）。
 
 `stores/piniaGuard.ts` 的 `hasAppPinia()` 是硬护栏：孤立单测（没注入 Pinia）与独立挂载
 场景下，组件必须走安全默认值而不是抛错。
@@ -183,22 +190,22 @@ styles/settings-content.css 设置弹窗内容层（Slice 3.5）：.settings 前
 `--text-secondary` / `--text-muted` / `--surface-elevated` / `--surface-canvas` 必须是
 6 位裸 hex——它们是 WCAG 对比度门禁的输入。
 
-`designTokens.test.ts` 的四道门：
+`designTokens.test.ts` 的四类门（9 条断言）：
 
 1. `src` 下所有 `var(--*)` 引用都必须有定义（零未定义变量）；
 2. 20 个组合的语义 Key 集合 **100% 对称且完整**（45 个），预设 ID 与 `themes.css` 逐一对应；
 3. 全部 20 组合按 WCAG 2.1 相对亮度算法，品牌色/正文/次级/弱化文字 **≥ 4.5**；
 4. 组件文件「行数上限 + `<style>` 零裸 `#hex` / `rgba()`」：`components/ui`（≤200）、
    `components/shell` + `App.vue`（≤280 / App ≤180）、`components/chat` 与三个对话入口、
-   三个业务抽屉及其 Tab 子组件、**`SettingsPanel` 与 `components/settings/*`（≤280，
-   壳 ≤180）**。含样式表 `panel-content.css` / `settings-content.css` 一起验——
-   防止「把色值挪到别的文件」绕过门禁。
+   **`MemoryPanel` 及其 `components/memory/*` Tab 子组件**（Prune-2 后只剩这一个业务抽屉）、
+   `SettingsPanel` 与 `components/settings/*`（≤280，壳 ≤180）。含样式表
+   `panel-content.css` / `settings-content.css` 一起验——防止「把色值挪到别的文件」绕过门禁。
 
 ### 8.3 四层景深毛玻璃壳层
 
 ```
 L1 WallpaperStage（全视口壁纸 + 遮罩 + 晕影，缺图降级为渐变网格）
-L2 SessionGlassRail（左侧悬浮岛：人格卡 / 新建 / 导航 / 历史归档 / 心情卡）
+L2 SessionGlassRail（左侧悬浮岛：人格卡 / 新建 / 4 个核心入口 / 历史归档 / 心情卡）
 L3 ChatView + PersonaCornerWidget（对话舞台与右下角无边框立绘挂件）
 L4 BaseDrawer / BaseModal（懒加载抽屉与弹窗）+ ModalHost（唯一浮层总机）
 ```
@@ -207,18 +214,18 @@ L4 BaseDrawer / BaseModal（懒加载抽屉与弹窗）+ ModalHost（唯一浮�
 `activeDrawer` 命中时 `v-if` 挂载——**包括设置弹窗**（Slice 3.5 起去掉常驻挂载）。唯一
 例外是 `PersonaSwitcher`（它的 `load()` 只听 `show` 的 false→true）。
 
-### 8.4 巨石 SFC 拆解总表（Phase 3 全量，8 个）
+### 8.4 巨石 SFC 拆解总表（Phase 3 全量 8 个，Prune-2 后仍在的是 6 个）
 
 | 文件 | 拆前 | 现在 | 拆到哪 |
 |---|---|---|---|
-| `App.vue` | 1,017 | 170 | `components/shell/*` + `stores/*`（13 个 `xxxOpen` 布尔收敛成 `activeDrawer`） |
-| `ChatView.vue` | 1,516 | 186 | `components/chat/*` + `composables/useChatSession`、`usePortraitState` |
+| `App.vue` | 1,017 | 161 | `components/shell/*` + `stores/*`（13 个 `xxxOpen` 布尔收敛成 `activeDrawer`） |
+| `ChatView.vue` | 1,516 | 164 | `components/chat/*` + `composables/useChatSession`、`usePortraitState` |
 | `MessageBubble.vue` | 668 | 192 | `chat/MessageExplainDrawer.vue` + `chat/MessageActions.vue` |
 | `ChatInput.vue` | 449 | 187 | `composables/useChatInputMedia.ts`（图片/语音输入编排） |
-| `ActivityPanel.vue` | 1,324 | 86 | `components/activities/**`（共读 / 目标 / 专注 / 共创 / 清单 / 观察） |
 | `MemoryPanel.vue` | 722 | 56 | `components/memory/**`（事实表 / 了解她 / 关系包） |
-| `CornerPanel.vue` | 1,114 | 51 | `components/corner/**`（珍藏 / 信件 / 快照 / 双视角 / 可能 / 版本） |
-| `SettingsPanel.vue` | 1,128 | 89 | `components/settings/**`（模型 / 陪伴外观 / 数据安全 / 扩展 / 诊断 5 分类） |
+| `SettingsPanel.vue` | 1,128 | 92 | `components/settings/**`（模型 / 陪伴外观 / 数据安全 / 扩展 / 诊断 5 分类） |
+| ~~`ActivityPanel.vue`~~ | ~~1,324~~ | — | Prune-2 已随「共处时光」整体删除（`components/activities/**` 一并移除） |
+| ~~`CornerPanel.vue`~~ | ~~1,114~~ | — | Prune-2 已随「我们的角落」整体删除（`components/corner/**` 一并移除） |
 
 共同套路：**壳只留 Tab 编排 + 懒挂载**，子组件按 Tab 各自拉自己的接口。这既压住了单
 文件行数，也顺手消灭了「一点开面板就并发打 6 个接口」——设置页尤其明显：打开只拉
@@ -231,12 +238,12 @@ frontend/src/
 ├── App.vue                 根壳：生命周期 / 全局快捷键 / 应用锁 / toast 通道
 ├── main.ts                 入口（Pinia + 样式表装配）
 ├── mini-main.ts / pet-main.ts   迷你速聊窗 / 桌宠独立入口
-├── api/                    后端契约层（generated/ 来自 OpenAPI，其余每域一个文件）
-├── stores/                 Pinia 4 stores + piniaGuard
+├── api/                    后端契约层（generated/ 来自 OpenAPI，其余每域一个文件，14 个）
+├── stores/                 Pinia 3 stores + piniaGuard
 ├── themes/                 themeTypes（预设元数据）/ flavorPacks（界面微文案皮肤）
 ├── styles/                 三层 Token + 玻璃工具类 + 面板内容层 + Token 门禁
 ├── composables/            useChatSession / useChatInputMedia / useConfirmAction /
-│                           useSettingsState / usePortraitState / useRecordAction
+│                           useSettingsState / usePortraitState
 ├── components/
 │   ├── shell/              WallpaperStage / SessionGlassRail / ModalHost / ResetAccountModal
 │   ├── ui/                 原子组件库（BaseModal / BaseDrawer / BaseButton / BaseTabs /
@@ -245,8 +252,8 @@ frontend/src/
 │   │                       MessageExplainDrawer / MessageActions / PersonaCornerWidget
 │   ├── settings/           ModelConfig / CompanionPrefs / AppearanceWorkshop /
 │   │                       DataSecurity / Extensions / McpServers / Diagnostics(+AuditLog)
-│   ├── activities/ memory/ corner/   三大业务抽屉的 Tab 子组件
-│   └── …                   ChatView / MessageBubble / ChatInput / 各业务面板壳
+│   ├── memory/             「记住的事」抽屉的 Tab 子组件（事实表 / 了解她 / 关系包）
+│   └── …                   ChatView / MessageBubble / ChatInput / 各核心面板壳
 ├── state/                  visualState（与 /api/meta 的 visual_state 对齐）
 └── utils/                  markdown / 图片 / 焦点管理 / TTS / STT / 通知
 ```
@@ -271,11 +278,11 @@ frontend/src/
 # 分层目录与仓储数量
 (Get-ChildItem backend\repositories -Filter *_repo.py).Count   # 应为 9
 
-# 对外契约规模（应 ≈ 211 路径 / 238 操作）
+# 对外契约规模（Prune-1 后实测 ≈ 107 路径 / 115 个 /api 操作 / 122 个总操作）
 $j = Get-Content frontend\src\api\generated\openapi.json -Raw | ConvertFrom-Json
 $j.paths.PSObject.Properties.Name.Count
 
-# 前端单元用例（应 47 文件 / 283 用例）与 Token 门禁
+# 前端单元用例（应 40 文件 / 227 用例）与 Token 门禁
 cd frontend; npm test
 
 # 前端构建（vue-tsc --noEmit + vite build）
@@ -290,5 +297,11 @@ cd frontend; npm run build
    目录（`.tmp/e2e-datadir`）；单测（`npm test`）不覆盖它。
 3. **「强模型」这类多端点路由还没有后端字段**：设置页只渲染 `/api/config` 真实支持的
    字段，不凭空造一个存不下去的下拉框——要加就得先有接口。
-4. `ConfirmPanel.vue` / `MiniChat.vue` / `SessionList.vue`（806 行）等尚未按本片口径拆解，
-   其中 `SessionList.vue` 是下一个最值得拆的对象（含心情卡、归档列表、重命名三条链路）。
+4. `ConfirmPanel.vue`（243 行）/ `MiniChat.vue`（213 行）/ `SessionList.vue`（806 行）等尚未
+   按本片口径拆解，其中 `SessionList.vue` 是下一个最值得拆的对象（含心情卡、归档列表、
+   重命名三条链路）。
+5. **`KnowledgePanel.vue`（279 行）仍是 Phase-2 遗留样式**：用 `src/style.css` 里的兼容变量
+   （`--text` / `--bg-card` / `--border` / `--bg-hover`），没并入 8.2 的设计系统门禁；行数也
+   贴着 280 上限。下一步应把它按 `.panel-tab` 口径搬进 `styles/panel-content.css` 或拆子组件。
+6. **端到端 11 条只在有真实后端的机器上跑过才算数**：`npm test` 与 `npm run build` 全绿
+   只说明单测与类型/构建通过，不代表 E2E 通过。

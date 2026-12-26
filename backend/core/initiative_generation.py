@@ -35,8 +35,9 @@
 
 1. `generate_proactive_content` **先生成图片、再用 `has_image=bool(image)` 构造 prompt**。
    顺序反了 LLM 会拿到错误提示（无图却说"我做了张图"）。
-2. `_build_proactive_prompt` 内含同步 Chroma 检索（`collect_offline_context`），
-   **必须经 `asyncio.to_thread`**，两个调用点各一处；直接调用会阻塞事件循环。
+2. `_build_proactive_prompt` 内原含同步 Chroma 检索（`collect_offline_context`）。
+   Prune-1 起离线叙事（`core.offline_narrative`）整片下线，该检索与由此而来的
+   `asyncio.to_thread` 调用点一并删除——不再有阻塞事件循环的同步检索。
 3. 图片全链失败（决策拒绝 / 生成返回空 / 文件名为空 / 任一异常）一律退化纯文字，
    不外抛、不因图片失败整条不发。
 4. 文案截断 200 字。`generate_proactive_message` 写 `text.strip()[:200] or None`，
@@ -47,7 +48,7 @@
    `_mark_proactive_variant_used` 用 `pop` 清键、空串不登记下游、登记异常吞掉。
 6. 变体冷却只在**生成成功**后登记：`chat` 抛异常或返回纯空白时都不登记。
 7. `_build_proactive_prompt` 的顺序是：`build_system_prompt` → 状态帧（try 吞异常）
-   → 时段文案 → `narrative_hint`（try；dream 模式在初识/熟悉阶段降级为 research）
+   → 时段文案 → `narrative_hint`（恒为空串，字段保留给提示词模板）
    → `image_hint` → `avoid_facts`（用户禁提记忆，取前 20 条）→ `material_hint`
    （try，受 `features.flag("greeting_material_enabled")` 控制）→ **最后**写变体键。
    三段素材的 import 都在 try 内、函数内，不要提到函数顶部——否则改变异常边界。
@@ -113,23 +114,6 @@ def _build_proactive_prompt(user_id: str, *, has_image: bool = False) -> list[di
     h = now.hour
     period = "上午" if h < 12 else "下午" if h < 18 else "晚上"
     narrative_hint = ""
-    last_chat = ini._last_chat_ts(user_id)
-    if last_chat is not None:
-        gap_hours = max(0.0, (time.time() - last_chat) / 3600)
-        try:
-            from .offline_narrative import collect_offline_context
-
-            narrative = collect_offline_context(user_id, gap_hours, now=now)
-            if narrative.mode == "dream" and ini.stage_of(affection_val) in {"初识", "熟悉"}:
-                narrative = type(narrative)(
-                    mode="research",
-                    gap_hours=narrative.gap_hours,
-                    recent_lines=narrative.recent_lines,
-                    triple_lines=narrative.triple_lines,
-                )
-            narrative_hint = "\n\n" + narrative.prompt_hint(ini.stage_of(affection_val))
-        except Exception as e:
-            logger.warning("[主动性] 离线叙事素材整理失败: {}", e)
     image_hint = (
         "\n\n你已经随手做了一张自己的图片准备一起发给对方。"
         "正文只要自然提一句让对方看看，别说提示词、模型、路径或生成过程，也别逐项描述图片。"

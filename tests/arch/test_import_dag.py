@@ -104,16 +104,19 @@ DB_CONN_AUTHORITY_FILES = frozenset({"db_gateway.py"})
 
 # Phase 1 Slice 1.2 已迁移模块：这些文件必须**零**裸连接（不是水位，是硬 0）。
 # 新增数据访问只能进 backend/repositories，或经 gateway.read()/transaction()。
+#
+# Prune-1（2026-10 极简地基）：``backend/core/watchers.py``（汇率与盯梢）与
+# ``backend/core/focus_wrapup.py``（专注收尾）两个模块已随所属功能整片物理删除，
+# 故从迁移名单移除——这是「模块整体下线」，不是「删文件变绿」：名单里其余 7 个
+# 模块仍然逐个断言存在且零裸连接。
 DB_CONN_MIGRATED_MODULES = (
     "backend/core/memory_salience.py",
     "backend/core/user_preferences.py",
     "backend/core/learning_pipeline.py",
-    "backend/core/watchers.py",
     "backend/core/cost_guard.py",
     "backend/core/persona_evolution.py",
     "backend/core/experience_metrics.py",
     "backend/core/context_registry.py",
-    "backend/core/focus_wrapup.py",
 )
 
 REPOSITORIES = BACKEND / "repositories"

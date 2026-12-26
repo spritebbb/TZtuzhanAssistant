@@ -62,7 +62,7 @@ class Ctx:
 
 def tick_patches(*, cooldown=0, last_run=0.0, now=1_000_000.0, cost_ok=True, cost_raise=False,
                  desktop=False, probe=None, users=None, active_uid="u1",
-                 user_exists=True, focus=False, claim="tok", epoch_ok=True,
+                 user_exists=True, claim="tok", epoch_ok=True,
                  gen="msg", deliver=True, enqueue=True, persist=True,
                  secondary_raise=False):
     """构造 _tick_once 的完整依赖集合；默认全成功。"""
@@ -111,7 +111,6 @@ def tick_patches(*, cooldown=0, last_run=0.0, now=1_000_000.0, cost_ok=True, cos
         patch("backend.core.cost_guard.check", new=cost_check),
         patch("backend.core.desktop_probe.probe_foreground", new=probe_fn),
         patch("backend.core.persona_profiles.active_user_id", new=lambda: active_uid),
-        patch("backend.core.focus.focus_in_progress", new=lambda uid: focus),
         patch.object(db, "get_user", new=lambda uid: user_row),
         patch("backend.core.proactive_policy.try_claim_active", new=try_claim),
         patch("backend.core.proactive_policy.finish_active_claim", new=finish),
@@ -257,7 +256,7 @@ async def test_max_three_per_tick():
 
 # ---------------------------------------------------------------- poll_message_for
 def poll_patches(*, reset_in_progress=False, cost_ok=True, cost_raise=False, user=True,
-                 affection=80, done=False, focus=False, last_chat=None, claim="tok",
+                 affection=80, done=False, last_chat=None, claim="tok",
                  epoch_ok=True, gen="msg", persist=True):
     calls = {"finish": []}
 
@@ -282,7 +281,6 @@ def poll_patches(*, reset_in_progress=False, cost_ok=True, cost_raise=False, use
         patch("backend.core.reset.epoch_is_current", new=lambda e: epoch_ok),
         patch.object(db, "get_user", new=lambda uid: ({"affection": affection} if user else None)),
         patch.object(ini, "_proactive_done_today", new=lambda uid: done),
-        patch("backend.core.focus.focus_in_progress", new=lambda uid: focus),
         patch.object(ini, "_last_chat_ts", new=lambda uid: last_chat),
         patch.object(ini, "_idle_hours_for_user", new=lambda uid: 6),
         patch("backend.core.proactive_policy.try_claim_active", new=lambda uid, src: claim),
@@ -300,7 +298,6 @@ async def test_poll_early_exits():
         ("用户不存在", {"user": False}),
         ("关系阶段不够", {"affection": 5}),
         ("今天已主动过", {"done": True}),
-        ("专注陪伴中", {"focus": True}),
         ("最近刚聊过", {"last_chat": 1_000_000.0}),
         ("拿不到 claim", {"claim": None}),
     ):

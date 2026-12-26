@@ -232,24 +232,13 @@ class GenerationRunner:
         reply_task,
     ) -> tuple[str, bool]:
         """输出卫生出口：能展示的直接放行，被拒的只在预算未用时重写一次。"""
-        from ..core.output_hygiene import RULE_VERSION, inspect_reply
+        from ..core.output_hygiene import inspect_reply
 
         hygiene_ctx = turn.hygiene_ctx
         user_id = turn.user_id
         mock = turn.mock
         assert hygiene_ctx is not None
         checked = inspect_reply(reply, context=hygiene_ctx)
-        try:
-            from ..core.telemetry import record_current
-
-            record_current(
-                "output_checked",
-                source_ids=[f"rule:{rule}" for rule in checked.rule_ids[:3]],
-                rule_version=RULE_VERSION,
-                outcome=checked.action,
-            )
-        except Exception:
-            logger.warning("[telemetry] output_checked 记录失败")
         if checked.action == "rewrite":
             # P3-05B 统计：规则失败计数（只记规则名，不记正文）
             try:

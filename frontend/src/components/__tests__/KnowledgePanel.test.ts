@@ -15,9 +15,6 @@ beforeEach(() => {
     if (url.startsWith('/api/knowledge/documents')) {
       return { ok: true, json: async () => ({ documents: [doc] }) } as Response
     }
-    if (url.startsWith('/api/knowledge/opinions')) {
-      return { ok: true, json: async () => ({ opinions: [] }) } as Response
-    }
     if (url.startsWith('/api/personas')) {
       return {
         ok: true,

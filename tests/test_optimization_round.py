@@ -84,9 +84,10 @@ def test_plugin_source_api():
     app.include_router(plugins_api.router)
     client = TestClient(app)
 
-    r = client.get("/api/plugins/currency/source")
+    # Prune-1：currency 插件已删，改用保留的 file_ops 插件验证同一端点。
+    r = client.get("/api/plugins/file_ops/source")
     assert r.status_code == 200 and r.json()["ok"]
-    assert "PLUGIN_META" in r.json()["source"], "应返回 currency.py 源码"
+    assert "PLUGIN_META" in r.json()["source"], "应返回 file_ops.py 源码"
     # 路径穿越：名字里的非法字符不应逃出 plugins/
     r2 = client.get("/api/plugins/..%2F..%2Fbackend%2Fmain/source")
     assert r2.status_code in (400, 404), f"路径穿越应被拒: {r2.status_code}"

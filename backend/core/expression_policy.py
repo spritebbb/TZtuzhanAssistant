@@ -188,9 +188,11 @@ def note_willingness_outcome(user_id: str, decision: dict) -> None:
 
 def willingness(user_id: str, *, source: str = "", now=None) -> dict:
     """她此刻想不想主动说话：p 与一次可复现的掷骰。不做 LLM 调用。"""
-    # ⚠️ 三个输入保留函数内导入：tests/test_willingness_roll.py 明确按「函数内
-    # import、运行时解析」patch 这三个模块属性（dimensions_of / _load_tension /
-    # focus_in_progress），提到模块顶部补丁就静默失效、公式断言必然错。
+    # ⚠️ 两个输入保留函数内导入：tests/test_willingness_roll.py 明确按「函数内
+    # import、运行时解析」patch 这两个模块属性（dimensions_of / _load_tension），
+    # 提到模块顶部补丁就静默失效、公式断言必然错。
+    # Prune-1：专注陪伴已下线，第三项输入（focus_in_progress → willingness_focus_penalty）
+    # 整段删除。
     moment = now or datetime.now()
     base = _STAGE_BASE.get(_stage_of(user_id), 0.30)
     try:
@@ -209,13 +211,6 @@ def willingness(user_id: str, *, source: str = "", now=None) -> dict:
 
         tension = max(0.0, min(100.0, float(_load_tension(user_id).get("level", 0) or 0)))
         suppression += tension / 100.0 * float(config.willingness_tension_weight)
-    except Exception:
-        pass
-    try:
-        from .focus import focus_in_progress
-
-        if focus_in_progress(user_id):
-            suppression += float(config.willingness_focus_penalty)
     except Exception:
         pass
     misses = _miss_streak(user_id)

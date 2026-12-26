@@ -29,7 +29,7 @@ EXPECTED = {
     "code_exec": {"run_python", "run_command"},
     "system": {"system_info", "list_process", "kill_process", "list_window", "activate_window",
                "open_app", "screenshot", "clipboard_get", "clipboard_set", "browser_open"},
-    "currency": {"currency_convert"},
+    # Prune-1：currency 插件（汇率）已物理删除。
 }
 
 
@@ -60,13 +60,14 @@ async def main():
     states = loader.plugin_states()
     assert states["file_ops"]["display_name"] == "文件操作"
     assert states["system"]["version"] == "1.0.0"
-    assert states["currency"]["loaded"] and not states["currency"]["disabled"]
+    assert states["file_ops"]["loaded"] and not states["file_ops"]["disabled"]
     print("[OK] 插件元信息/状态正确（管理面板可直接展示）")
 
-    # 4) 工具数与迁移前一致（34 个：memory 内置 + 插件工具）
+    # 4) 工具总数下限：Prune-1 删掉 6 个插件后实测 32 个（memory 内置 + 插件工具），
+    # 下限按实测值往下留一格——低于它就是「某个插件整片没装载上」。
     total = len(registry)
-    assert total >= 34, f"工具总数应≥34: {total}"
-    print(f"[OK] 工具总数 {total}（迁移前 34）")
+    assert total >= 31, f"工具总数应≥31: {total}"
+    print(f"[OK] 工具总数 {total}（Prune-1 后 32）")
 
     print("\n=== 工具插件化冒烟: 全部通过 ===")
 

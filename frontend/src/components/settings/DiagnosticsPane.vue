@@ -1,14 +1,12 @@
 <script setup lang="ts">
 // Phase 3 · Slice 3.5 —— 诊断分类面板
-// 三块：① 功能开关（Feature Flags，改动即时落盘并显示「已保存并立即生效」）；
-// ② 工具安全审计日志（DiagnosticsAuditLog 子组件）；③ 本地诊断遥测清理。
+// 两块：① 功能开关（Feature Flags，改动即时落盘并显示「已保存并立即生效」）；
+// ② 工具安全审计日志（DiagnosticsAuditLog 子组件）。
 // 开关与审计日志都只在本页签被激活时请求——旧实现打开设置就全量并发，这里不再这样。
 import { computed, onMounted, ref } from 'vue'
 
-import ConfirmDialog from '../ConfirmDialog.vue'
 import DiagnosticsAuditLog from './DiagnosticsAuditLog.vue'
 import { apiFetch } from '../../api'
-import { useConfirmAction } from '../../composables/useConfirmAction'
 
 interface FlagInfo { key: string; label: string }
 
@@ -16,9 +14,7 @@ const flags = ref<Record<string, boolean>>({})
 const flagLabels = ref<Record<string, string>>({})
 const flagBusy = ref('')
 const flagMsg = ref('')
-const telemetryClearBusy = ref(false)
 const loadError = ref('')
-const { confirmShow, confirmTitle, confirmBody, ask, settle } = useConfirmAction()
 
 // 固定顺序：与用户心智一致，未知开关排在后面（按后端返回顺序）
 const flagOrder: string[] = ['output_hygiene_enabled', 'context_registry_enabled', 'profile_enabled']
@@ -70,22 +66,6 @@ async function toggleFlag(key: string): Promise<void> {
   }
 }
 
-async function clearTelemetry(): Promise<void> {
-  if (!(await ask('清除当前人格的本地诊断统计？', '只清本机的统计数字，不动记忆与对话。'))) return
-  telemetryClearBusy.value = true
-  flagMsg.value = ''
-  try {
-    const r = await apiFetch('/api/telemetry', { method: 'DELETE' })
-    const d = await r.json()
-    if (!r.ok || !d.ok) throw new Error(d.error || '清理失败')
-    flagMsg.value = `✓ 已清除 ${d.removed || 0} 条本地诊断记录`
-  } catch (e: unknown) {
-    flagMsg.value = '✗ ' + ((e as Error).message || e)
-  } finally {
-    telemetryClearBusy.value = false
-  }
-}
-
 onMounted(() => { void loadFlags() })
 </script>
 
@@ -102,21 +82,9 @@ onMounted(() => { void loadFlags() })
       >
     </div>
 
-    <h3 class="settings-group">本地诊断数据</h3>
-    <div class="settings-row is-wide">
-      <label>诊断统计只保存在本机，可随时删除</label>
-      <button type="button" class="settings-btn" :disabled="telemetryClearBusy" @click="clearTelemetry">
-        {{ telemetryClearBusy ? '清理中…' : '清除统计' }}
-      </button>
-    </div>
     <p v-if="flagMsg" class="settings-msg" :class="{ 'is-error': flagMsg.startsWith('✗') }"
       :role="flagMsg.startsWith('✗') ? 'alert' : 'status'">{{ flagMsg }}</p>
 
     <DiagnosticsAuditLog />
-
-    <ConfirmDialog
-      :show="confirmShow" :title="confirmTitle" :body="confirmBody"
-      @confirm="settle(true)" @cancel="settle(false)"
-    />
   </div>
 </template>

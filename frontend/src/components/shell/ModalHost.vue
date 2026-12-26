@@ -20,14 +20,9 @@ const props = defineProps<{ commands: CommandEntry[] }>()
 const SettingsPanel = defineAsyncComponent(() => import('../SettingsPanel.vue'))
 const FirstRunWizard = defineAsyncComponent(() => import('../FirstRunWizard.vue'))
 const AgentPanel = defineAsyncComponent(() => import('../AgentPanel.vue'))
-const DiaryPanel = defineAsyncComponent(() => import('../DiaryPanel.vue'))
 const KnowledgePanel = defineAsyncComponent(() => import('../KnowledgePanel.vue'))
 const MemoryPanel = defineAsyncComponent(() => import('../MemoryPanel.vue'))
-const CornerPanel = defineAsyncComponent(() => import('../CornerPanel.vue'))
 const UsagePanel = defineAsyncComponent(() => import('../UsagePanel.vue'))
-const TavernPanel = defineAsyncComponent(() => import('../TavernPanel.vue'))
-const DashboardPanel = defineAsyncComponent(() => import('../DashboardPanel.vue'))
-const ActivityPanel = defineAsyncComponent(() => import('../ActivityPanel.vue'))
 const PersonaSwitcher = defineAsyncComponent(() => import('../PersonaSwitcher.vue'))
 
 const shell = useShellStore()
@@ -92,17 +87,11 @@ function onPaletteClose(): void {
   <FirstRunWizard v-if="shell.wizardOpen" :show="shell.wizardOpen" :persona-name="persona.activePersona.name"
     @close="shell.wizardOpen = false" />
   <AgentPanel v-if="shell.activeDrawer === 'agent'" :show="true" :persona-name="persona.activePersona.name" @close="shell.closeDrawer()" />
-  <DiaryPanel v-if="shell.activeDrawer === 'diary'" :show="true" :persona-name="persona.activePersona.name" @close="shell.closeDrawer()" />
   <KnowledgePanel v-if="shell.activeDrawer === 'knowledge'" :show="true" :persona-name="persona.activePersona.name" @close="shell.closeDrawer()" />
   <MemoryPanel v-if="shell.activeDrawer === 'memory'" :show="true" :persona-name="persona.activePersona.name" @close="shell.closeDrawer()" />
-  <CornerPanel v-if="shell.activeDrawer === 'corner'" :show="true" :persona-name="persona.activePersona.name" @close="shell.closeDrawer()" />
   <UsagePanel v-if="shell.activeDrawer === 'usage'" :show="true" :persona-name="persona.activePersona.name" @close="shell.closeDrawer()" />
-  <TavernPanel v-if="shell.activeDrawer === 'tavern'" :show="true" :persona-name="persona.activePersona.name" @close="shell.closeDrawer()" />
-  <DashboardPanel v-if="shell.activeDrawer === 'dashboard'" :show="true" @close="shell.closeDrawer()" />
-  <ActivityPanel v-if="shell.activeDrawer === 'activity'" :show="true" :persona-name="persona.activePersona.name"
-    @close="shell.closeDrawer()" @open-bookshelf="shell.openDrawer('knowledge')" @discuss="persona.discuss" />
 
-  <CommandPalette :open="paletteOpen" :items="paletteItems" aria-label="更多功能" placeholder="日记、书架、设置…"
+  <CommandPalette :open="paletteOpen" :items="paletteItems" aria-label="更多功能" placeholder="书架、设置…"
     empty-text="没有匹配的功能" @select="runCommand" @close="onPaletteClose" />
 
   <ResetAccountModal />

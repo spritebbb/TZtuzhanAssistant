@@ -36,7 +36,8 @@ _GENERIC_FALLBACK_GREETINGS = [
     "又见面了。",
 ]
 
-_REUNION_FALLBACK = "回来啦。好久不见。"
+# 久别归来（gap_hours 有值）时的兜底句；重逢弧机制已下线，这里只是兜底文案。
+_GAP_FALLBACK = "回来啦。好久不见。"
 
 # 每个 user 上一次抽到的兜底索引，避免连续两次抽到同一句
 _last_fallback_idx: dict[str, int] = {}
@@ -96,7 +97,6 @@ async def _greeting_text(
     user_id: str,
     *,
     gap_hours: float | None = None,
-    reunion_hint: str = "",
     material: list | None = None,
     variant=None,
 ) -> str:
@@ -133,39 +133,18 @@ async def _greeting_text(
     narrative_hint = ""
     material_hint = ""
     variant_hint = ""
-    if reunion_hint:
-        narrative_hint = "\n\n" + reunion_hint
-    elif gap_hours is not None and gap_hours >= config.proactive_greeting_idle_hours:
-        try:
-            from .offline_narrative import collect_offline_context
+    # Prune-1：重逢弧（core.reunion）与离线叙事（core.offline_narrative）整片下线，
+    # 久别归来只剩「真实素材 + 变体方向」这一支——
+    # F01：真实素材 + 变体方向。
+    try:
+        from .greeting_material import build_material_hint, build_variant_hint
 
-            # collect_offline_context 内部含同步 Chroma 检索（query_triples），
-            # 放线程池执行，避免慢查询阻塞事件循环
-            narrative = await asyncio.to_thread(
-                collect_offline_context, user_id, gap_hours, now=now
-            )
-            # 梦境只在亲密/恋人采用；关系未到时降为研究碎片，避免借梦越级。
-            if narrative.mode == "dream" and affection.stage_of(affection_val) in {"初识", "熟悉"}:
-                narrative = type(narrative)(
-                    mode="research",
-                    gap_hours=narrative.gap_hours,
-                    recent_lines=narrative.recent_lines,
-                    triple_lines=narrative.triple_lines,
-                )
-            narrative_hint = "\n\n" + narrative.prompt_hint(affection.stage_of(affection_val))
-        except Exception as e:
-            logger.warning(f"[问候] 离线叙事素材整理失败: {e}")
-    if not reunion_hint:
-        # F01：真实素材 + 变体方向（久别重逢走 P2-06 三段式，不归本池）。
-        try:
-            from .greeting_material import build_material_hint, build_variant_hint
-
-            material_hint = build_material_hint(list(material or []))
-            variant_hint = build_variant_hint(
-                variant, address=address or "", period=period
-            )
-        except Exception as e:
-            logger.warning(f"[问候] 变体提示组装失败: {e}")
+        material_hint = build_material_hint(list(material or []))
+        variant_hint = build_variant_hint(
+            variant, address=address or "", period=period
+        )
+    except Exception as e:
+        logger.warning(f"[问候] 变体提示组装失败: {e}")
     messages = [
         {"role": "system", "content": sys_prompt},
         {
@@ -189,7 +168,7 @@ async def _greeting_text(
     except Exception as e:
         logger.warning(f"[问候] LLM 生成失败: {e}")
         _generation_source[user_id] = "fallback"
-        return _REUNION_FALLBACK if gap_hours is not None else _fallback_greeting(user_id)
+        return _GAP_FALLBACK if gap_hours is not None else _fallback_greeting(user_id)
 
 
 async def greeting_for(
@@ -212,14 +191,12 @@ async def greeting_for(
     baseline_message_count = await message_count(session_id)
     now = time.time()
     gap_hours: float | None = None
-    absent_since: datetime.datetime | None = None
     claim_token: str | None = None
     with _greet_lock:
         last_ts = _last_seen_ts(user_id)
         if not force and last_ts is not None:
             gap = now - last_ts
             gap_hours = max(0.0, gap / 3600)
-            absent_since = datetime.datetime.fromtimestamp(last_ts)
             if gap < config.proactive_greeting_idle_hours * 3600:
                 _set_last_seen(user_id, now)
                 return None  # 间隔短，不问候
@@ -236,56 +213,36 @@ async def greeting_for(
             kv_del(user_id, _GREET_PENDING_KEY)
             return None
 
-    reunion_arc = None
-    reunion_hint = ""
     material: list = []
     variant = None
-    if gap_hours is not None and absent_since is not None:
+    # F01：取授权真实素材并选一个未冷却的变体（失败静默退回旧逻辑）。
+    from .features import flag
+
+    if flag("greeting_material_enabled"):
         try:
-            from .reunion import prepare_reunion, prompt_hint
-
-            reunion_arc = prepare_reunion(
-                user_id, gap_hours, absent_since=absent_since,
-                now=datetime.datetime.fromtimestamp(now),
+            from .greeting_material import (
+                choose_greeting_variant,
+                collect_greeting_material,
+                user_just_finished_focus,
             )
-            if reunion_arc is not None:
-                reunion_hint = prompt_hint(user_id, int(reunion_arc["id"]))
-            else:
-                reunion_hint = (
-                    "这次久别期间没有可追溯的离线生活记录。只自然打招呼，"
-                    "不要声称自己离线时做过什么，也不要追问对方去哪了或为什么没来。"
-                )
+
+            moment = datetime.datetime.fromtimestamp(now)
+            material = await asyncio.to_thread(collect_greeting_material, user_id, moment)
+            busy_return = await asyncio.to_thread(
+                user_just_finished_focus, user_id, moment
+            )
+            variant = await asyncio.to_thread(
+                choose_greeting_variant, user_id,
+                {"material": material, "busy_return": busy_return},
+                now=moment,
+            )
         except Exception as e:
-            logger.warning(f"[问候] 重逢候选整理失败: {e}")
-    if not reunion_hint:
-        # F01：取授权真实素材并选一个未冷却的变体（失败静默退回旧逻辑）。
-        from .features import flag
-
-        if flag("greeting_material_enabled"):
-            try:
-                from .greeting_material import (
-                    choose_greeting_variant,
-                    collect_greeting_material,
-                    user_just_finished_focus,
-                )
-
-                moment = datetime.datetime.fromtimestamp(now)
-                material = await asyncio.to_thread(collect_greeting_material, user_id, moment)
-                busy_return = await asyncio.to_thread(
-                    user_just_finished_focus, user_id, moment
-                )
-                variant = await asyncio.to_thread(
-                    choose_greeting_variant, user_id,
-                    {"material": material, "busy_return": busy_return},
-                    now=moment,
-                )
-            except Exception as e:
-                logger.warning(f"[问候] 素材/变体准备失败: {e}")
-                material, variant = [], None
+            logger.warning(f"[问候] 素材/变体准备失败: {e}")
+            material, variant = [], None
     try:
         # 生成问候并持久化到会话
         text = await _greeting_text(
-            user_id, gap_hours=gap_hours, reunion_hint=reunion_hint,
+            user_id, gap_hours=gap_hours,
             material=material, variant=variant,
         )
     except Exception as e:
@@ -293,10 +250,6 @@ async def greeting_for(
         from .proactive_policy import finish_active_claim
 
         finish_active_claim(user_id, claim_token, success=False, source="greeting")
-        if reunion_arc is not None:
-            from .reunion import close_arc
-
-            close_arc(user_id, int(reunion_arc["id"]))
         return None
     finally:
         # 无论成功失败都释放占位，避免一次失败后永久卡住问候
@@ -305,20 +258,14 @@ async def greeting_for(
         from .proactive_policy import finish_active_claim
 
         finish_active_claim(user_id, claim_token, success=False, source="greeting")
-        if reunion_arc is not None:
-            from .reunion import close_arc
-
-            close_arc(user_id, int(reunion_arc["id"]))
         return None
     from .output_hygiene import HygieneContext, protect_visible_text
 
     text = protect_visible_text(
         text,
         context=HygieneContext(kind="greeting", source_namespace="greeting"),
-        fallback=_REUNION_FALLBACK if gap_hours is not None else _fallback_greeting(user_id),
+        fallback=_GAP_FALLBACK if gap_hours is not None else _fallback_greeting(user_id),
     ).text
-    if reunion_arc is not None:
-        text = text[:180]
     if not text:
         from .proactive_policy import finish_active_claim
 
@@ -328,10 +275,6 @@ async def greeting_for(
         from .proactive_policy import finish_active_claim
 
         finish_active_claim(user_id, claim_token, success=False, source="greeting")
-        if reunion_arc is not None:
-            from .reunion import close_arc
-
-            close_arc(user_id, int(reunion_arc["id"]))
         logger.info("[问候] 生成期间会话已活跃，丢弃过时问候")
         return None
     from .reset import ResetSuperseded, epoch_is_current, user_write_guard
@@ -339,10 +282,6 @@ async def greeting_for(
         from .proactive_policy import finish_active_claim
 
         finish_active_claim(user_id, claim_token, success=False, source="greeting")
-        if reunion_arc is not None:
-            from .reunion import close_arc
-
-            close_arc(user_id, int(reunion_arc["id"]))
         return None
 
     # 持久化到会话存储
@@ -360,27 +299,13 @@ async def greeting_for(
         from .proactive_policy import finish_active_claim
 
         finish_active_claim(user_id, claim_token, success=False, source="greeting")
-        if reunion_arc is not None:
-            from .reunion import close_arc
-
-            close_arc(user_id, int(reunion_arc["id"]))
         return None
     except Exception as e:
         logger.warning(f"[问候] 持久化失败: {e}")
         from .proactive_policy import finish_active_claim
 
         finish_active_claim(user_id, claim_token, success=False, source="greeting")
-        if reunion_arc is not None:
-            from .reunion import close_arc
-
-            close_arc(user_id, int(reunion_arc["id"]))
         return None
-
-    if reunion_arc is not None:
-        from .reunion import mark_offered
-
-        if mark_offered(user_id, int(reunion_arc["id"]), text) is None:
-            logger.warning("[问候] 重逢弧落账失败，已保留普通问候")
 
     from .proactive_policy import finish_active_claim
 

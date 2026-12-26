@@ -46,7 +46,7 @@ const session = useChatSession({
 })
 const {
   messages, input, ephemeralMode, busy, initializing, streaming, toolStatus, pendingConfirm,
-  actionError, recapReplaying, searchOpen, searchQuery, groupPositions, canRegenerate,
+  actionError, searchOpen, searchQuery, groupPositions, canRegenerate,
   canEditLastUser, showArchiveHint, matchSummary, dismissArchiveHint, isGenerating,
 } = session
 
@@ -68,9 +68,6 @@ function prefill(draft: string): void {
 }
 function dismissArchive(): void {
   dismissArchiveHint.value = true
-}
-function openActivity(): void {
-  shell?.openDrawer('activity')
 }
 
 onMounted(() => {
@@ -131,18 +128,11 @@ onUnmounted(() => {
       @stop="session.stop"
       @file="session.handleImageFile"
     />
-    <transition name="fade">
-      <div v-if="recapReplaying" class="recap-skip glass-island" role="status" aria-label="离线补算回放中">
-        <span>她正在讲你不在的这段时间……</span>
-        <button class="recap-btn" @click="session.skipRecap()">跳过</button>
-      </div>
-    </transition>
     <PersonaCornerWidget
       :mood="portraitMood"
       :mood-label="portraitMoodLabel"
       :persona-name="personaName"
       :quiet="visualQuiet"
-      @open-activity="openActivity"
     />
   </div>
 </template>
@@ -168,19 +158,7 @@ onUnmounted(() => {
 }
 /* visualQuiet：跟手切换不许有过渡动画（0ms） */
 .quiet-view .stage, .quiet-view .composer { transition: none; }
-.recap-skip {
-  position: absolute; top: var(--space-4); right: var(--space-5); z-index: var(--z-popover);
-  display: inline-flex; align-items: center; gap: var(--space-2); padding: 7px 12px;
-  border-radius: var(--radius-full); font-size: var(--font-xs); color: var(--text-secondary);
-}
-.recap-btn {
-  border: 1px solid var(--border-glass); background: transparent; color: var(--text-secondary);
-  border-radius: var(--radius-full); padding: 2px 10px; font: inherit; font-size: var(--font-xs); cursor: pointer;
-}
-.recap-btn:hover { color: var(--text-brand); border-color: var(--ring-focus); }
-.fade-enter-active, .fade-leave-active { transition: opacity 250ms var(--ease-out-expo); }
-.fade-enter-from, .fade-leave-to { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
-  .stage, .composer, .fade-enter-active, .fade-leave-active { transition: none; }
+  .stage, .composer { transition: none; }
 }
 </style>

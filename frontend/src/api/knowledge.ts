@@ -52,54 +52,6 @@ export async function deleteKnowledgeDocument(id: number): Promise<boolean> {
   }
 }
 
-export interface KnowledgeOpinion {
-  id: number
-  document_id: number
-  filename: string
-  stance: string
-  origin: string
-  confidence: number
-  version: number
-  created_at: string
-  source_spans: Array<{ chunk_id: number; start_offset: number; end_offset: number }>
-}
-
-/** `GET /api/knowledge/opinions`：生成 schema 的外壳 + 视图收窄。 */
-type KnowledgeOpinionListEnvelope = ApiEnvelope<'KnowledgeOpinionListResponse', {
-  opinions?: KnowledgeOpinion[]
-}>
-/** `POST /api/knowledge/documents/{id}/extract-opinions`：生成 schema 的外壳 + 视图收窄。 */
-type KnowledgeOpinionExtractEnvelope = ApiEnvelope<'KnowledgeOpinionExtractResponse', {
-  opinions?: KnowledgeOpinion[]
-  note?: string
-}>
-
-export async function listKnowledgeOpinions(): Promise<KnowledgeOpinion[]> {
-  const data = await apiGet<KnowledgeOpinionListEnvelope>('/api/knowledge/opinions')
-    .catch(reraise('观点读取失败'))
-  return data.opinions ?? []
-}
-
-export async function extractKnowledgeOpinions(docId: number): Promise<{ ok: boolean; opinions?: KnowledgeOpinion[]; note?: string; error?: string }> {
-  try {
-    const data = await apiPost<KnowledgeOpinionExtractEnvelope>(
-      `/api/knowledge/documents/${docId}/extract-opinions`,
-    )
-    return { ok: Boolean(data.ok), opinions: data.opinions, note: data.note }
-  } catch (error) {
-    return { ok: false, error: apiMessage(error, '她还没读出什么观点，过会儿再试') }
-  }
-}
-
-export async function revokeKnowledgeOpinion(id: number): Promise<boolean> {
-  try {
-    const data = await apiDelete<ApiEnvelope<'OkResponse'>>(`/api/knowledge/opinions/${id}`)
-    return Boolean(data.ok)
-  } catch {
-    return false
-  }
-}
-
 /** L01 网页导入：返回 job_id（worker 抓取解析，可查询与取消）。 */
 type KnowledgeImportEnvelope = ApiEnvelope<'KnowledgeImportJobResponse', {
   job_id: string

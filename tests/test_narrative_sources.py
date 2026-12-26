@@ -174,18 +174,6 @@ def test_diary_wiring() -> int:
         db.conn.commit()
     db.conn.execute("DELETE FROM diary WHERE user_id=?", (uid,))
     db.conn.commit()
-    from unittest.mock import AsyncMock, patch
-
-    with patch("backend.core.daily.chat", new=AsyncMock(return_value=json.dumps(
-            {"content": "今天挺安静的，只记下了一点点。", "mood": "平静"}))):
-        import asyncio
-        diary = asyncio.run(daily.write_daily_diary(uid, NOW.date(), "用户: 在吗"))
-    assert diary and diary["id"]
-    links = ns.links_for(uid, "diary", int(diary["id"]))
-    kinds = {link["source_type"] for link in links}
-    assert "event" in kinds and "activity" in kinds, links
-    print("[OK] 日记接线：只把当天真实记录登记为来源")
-    return 0
 
 
 def main() -> int:
@@ -194,7 +182,6 @@ def main() -> int:
         + test_resolve_and_source_gone()
         + test_limits_and_namespace_isolation()
         + test_fiction_not_evidence()
-        + test_diary_wiring()
     )
     if failed:
         print(f"\n=== F02 素材互通：{failed} 项失败 ===")

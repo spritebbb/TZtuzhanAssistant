@@ -32,11 +32,11 @@ Slice 0.2 审查驳回 #1：把「换了数据目录但模块里还留着旧目�
 3. ``backend.core.persona_profiles`` 的 ``_ROOT`` 与 ``_STATE`` 是一对，且
    ``active_id()`` 有 mtime 缓存：只改 ``_ROOT`` 会继续读旧目录的 active.json
    （人格 id 在新库里不存在 → PersonaProfileError / FileNotFoundError）；
-4. ``backend.core.telemetry`` 持有常驻连接：不关就会把事件写进上一个目录，
-   并占住 tmp_path 里的 -wal/-shm 句柄，收尾时删不掉（WinError 32）。
-另外把 telemetry 之外的进程内缓存（persona 卡文本、mood_rules 规则快照、
-plugins.loader 禁用集）一并清掉，并在夹具进出各快照/回填一次 config 的
-可变属性——一个用例改过的 config（或 reload 过的 .env）不再漏进下一个用例。
+4. 其它持有常驻连接的模块（如本地遥测）同理需要在收尾关闭——Prune-1 起本地
+   遥测已删除，这条只剩「进程内缓存」一层。
+另外把进程内缓存（persona 卡文本、mood_rules 规则快照、plugins.loader 禁用集）
+一并清掉，并在夹具进出各快照/回填一次 config 的可变属性——一个用例改过的
+config（或 reload 过的 .env）不再漏进下一个用例。
 
 Slice 0.2 审查驳回 #2：两处根因收口——
 1. **速度**：金模板从「只建 bot.db」扩成「三件套（bot.db / sessions.db /
@@ -193,51 +193,6 @@ def _reset_module_caches() -> None:
     loader = sys.modules.get("backend.plugins.loader")
     if loader is not None and hasattr(loader, "_disabled_cache"):
         loader._disabled_cache = None
-
-    _close_telemetry_connection()
-
-
-def _close_telemetry_connection() -> None:
-    """关掉 telemetry 的常驻连接（仅在模块已导入时生效）。
-
-    不关会两头出问题：新用例的 telemetry_events 写进上一个目录（串数据），
-    而且 tmp_path 里的 -wal/-shm 句柄不释放，收尾删目录时报 PermissionError
-    （WinError 32）。模块自带 ``close_for_tests()``（内部持 ``_lock`` 且幂等），
-    兜底再按同一语义手工清一遍，防止模块没有该函数时留下半关闭状态。
-    """
-    telemetry = sys.modules.get("backend.core.telemetry")
-    if telemetry is None:
-        return
-    closer = getattr(telemetry, "close_for_tests", None)
-    if callable(closer):
-        try:
-            closer()
-            return
-        except Exception:  # noqa: BLE001 - 关不掉也不该让用例变红
-            pass
-    lock = getattr(telemetry, "_lock", None)
-    try:
-        if lock is not None:
-            with lock:
-                _drop_telemetry_globals(telemetry)
-        else:
-            _drop_telemetry_globals(telemetry)
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def _drop_telemetry_globals(telemetry) -> None:
-    """按 ``close_for_tests()`` 的语义清 telemetry 的进程内连接状态。"""
-    conn = getattr(telemetry, "_conn", None)
-    if conn is not None:
-        try:
-            conn.close()
-        except Exception:  # noqa: BLE001
-            pass
-    telemetry._conn = None
-    telemetry._conn_path = None
-    telemetry._last_prune_day = ""
-
 
 def _snapshot_config() -> dict:
     """快照 config 的全部可变属性（夹具进入前的那一份）。"""
@@ -463,8 +418,7 @@ def isolated_data_dir(tmp_path, _golden_template_db) -> Path:
     模板库并置 ``_initialized``。收尾把 config 属性和各模块状态还原到夹具
     进入前的样子、清 storage.runtime/key broker 进程内状态、复位
     ``backend.core.llm`` 的缓存 client（否则跨用例残留旧实例，见
-    ``_reset_llm_cached_client``）、关掉 userdb 与 telemetry 的连接（后者不关会
-    占住 tmp_path 的文件句柄），避免污染后续用例。
+    ``_reset_llm_cached_client``）、关掉 userdb 连接，避免污染后续用例。
     """
     from backend.core import features
     from backend.core import userdb as userdb_mod

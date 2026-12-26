@@ -2,7 +2,6 @@
 // 注：这里必须 mount（不能 shallowMount），因为主入口与命令面板都在 SessionGlassRail / ModalHost 里。
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { ref } from 'vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import App from '../App.vue'
@@ -36,10 +35,6 @@ vi.mock('../api/personas', () => ({
   }),
   updatePersona: vi.fn().mockResolvedValue({ id: 'default', name: '菟菚', subtitle: '助手', theme: 'dark', voice: '', active: true, created_at: 0 }),
 }))
-vi.mock('../utils/focusMode', () => ({
-  useFocusMode: () => ({ current: ref(null), remainingSec: ref(0), paused: ref(false), start: vi.fn(), stop: vi.fn() }),
-}))
-
 const archiveMock = vi.mocked(archiveCurrent)
 
 let pinia: ReturnType<typeof createPinia>
@@ -69,17 +64,18 @@ it('常驻四个核心入口，命令台收纳其余全部功能', async () => {
   const wrapper = mountApp()
   await flushPromises()
 
-  for (const title of ['一起做点什么', '记忆与她（可改写/删除）', '角落书架（投喂文档）', '更多功能']) {
+  for (const title of ['记忆与她（可改写/删除）', '书架（投喂文档）', '任务代理', '更多功能']) {
     expect(wrapper.findAll(`[title="${title}"]`).length, `缺少入口：${title}`).toBeGreaterThan(0)
   }
 
   await wrapper.get('[title="更多功能"]').trigger('click')
   await flushPromises()
   const palette = wrapper.get('[role="dialog"][aria-label="更多功能"]')
-  expect(palette.text()).toContain('成长总览')
+  expect(palette.text()).toContain('用量账本')
   expect(palette.text()).toContain('设置')
-  // tavern 入口受能力门控：本条 mock 里 tavern_enabled=true，所以应当露出
-  expect(palette.text()).toContain('酒馆同玩')
+  // 已下线的老陪伴模块不得再回到命令台
+  expect(palette.text()).not.toContain('酒馆同玩')
+  expect(palette.text()).not.toContain('成长总览')
   wrapper.unmount()
 })
 

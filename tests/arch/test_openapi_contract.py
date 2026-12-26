@@ -39,10 +39,14 @@ _NON_METHOD_KEYS = {
     "parameters", "summary", "description", "servers", "$ref", "callbacks",
 }
 
-#: 真实规模的兜底下限（当前约 210 条路径 / 190 个 /api 操作）：
+#: 真实规模的兜底下限（Prune-1 精简后实测：107 条路径 / 115 个 /api 操作 /
+#: 108 个 /api JSON 200 / 100 条 /api 路径）：
 #: 定得比实际低一点，这样「路由被整片删掉」会红，而正常增删不会假红。
-_MIN_TOTAL_PATHS = 200
-_MIN_API_OPERATIONS = 150
+#: ——历史：精简前约 210 条路径 / 190 个 /api 操作 / 150 底线；
+#: 2026-10 Prune-1 物理删除 22 个后端路由模块后按实测值重新标定。
+_MIN_TOTAL_PATHS = 100
+_MIN_API_OPERATIONS = 105
+_MIN_API_PATHS = 90
 
 
 # --------------------------------------------------------------------------
@@ -227,7 +231,9 @@ def test_export_openapi_script_produces_valid_schema(tmp_path: Path) -> None:
     assert components, "components.schemas 为空：没有任何可复用的响应模型"
 
     api_paths = [path for path in paths if path.startswith(_API_PREFIX)]
-    assert len(api_paths) >= 100, f"只导出 {len(api_paths)} 条 /api 路径，规模异常"
+    assert len(api_paths) >= _MIN_API_PATHS, (
+        f"只导出 {len(api_paths)} 条 /api 路径，规模异常（底线 {_MIN_API_PATHS}）"
+    )
 
     # 确定性：canonical 形态必须与落盘字节一致（--check 依赖这一点）
     canonical = json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False) + "\n"

@@ -1,7 +1,6 @@
 import {
-  apiDelete, apiGet, apiPost, errorDetail, reraise, type ApiEnvelope,
+  apiDelete, apiGet, apiPost, reraise, type ApiEnvelope,
 } from './client'
-import { apiFetch } from './index'
 
 export interface BundlePreview {
   ok: boolean
@@ -17,61 +16,10 @@ export function exportRelationshipUrl(): string {
   return '/api/relationship/export'
 }
 
-// ---- M8 阶段封存与告别：选定范围导出纪念包 + 告别信（只导出不删除）----
-
-export interface SealPreview {
-  categories: string[]
-  counts: Record<string, Record<string, number>>
-  exported_at: string
-}
-
-/** `POST /api/sealing/preview`：生成 schema 的外壳 + 视图收窄。 */
-type SealingPreviewEnvelope = ApiEnvelope<'SealingPreviewResponse', {
-  categories?: string[]
-  counts?: Record<string, Record<string, number>>
-  exported_at?: string
-}>
 /** `POST /api/relationship/restore/preview`：生成 schema 的外壳 + 视图收窄。 */
 type RestorePreviewEnvelope = ApiEnvelope<'RestorePreviewResponse', { preview?: BundlePreview }>
 /** `POST /api/relationship/restore`：生成 schema 的外壳 + 视图收窄。 */
 type RestoreEnvelope = ApiEnvelope<'RestoreResponse', { total: number }>
-
-export async function previewSeal(categories: string[]): Promise<SealPreview> {
-  const data = await apiPost<SealingPreviewEnvelope>('/api/sealing/preview', {
-    categories,
-    letter: false,
-  }).catch(reraise('封存预览失败'))
-  if (!data.ok) throw new Error(data.error || '封存预览失败')
-  return {
-    categories: Array.isArray(data.categories) ? data.categories : [],
-    counts: data.counts ?? {},
-    exported_at: String(data.exported_at ?? ''),
-  }
-}
-
-export async function sealMemories(categories: string[], withLetter = true): Promise<Blob> {
-  // 响应体是二进制纪念包，必须拿原始 Response；失败分支才读 JSON 取文案
-  const response = await apiFetch('/api/sealing', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ categories, letter: withLetter }),
-  })
-  if (!response.ok) {
-    let message = '封存没有成功'
-    try {
-      message = errorDetail(await response.json()) || '封存没有成功'
-    } catch {
-      // 二进制或空响应体时保留默认文案
-    }
-    throw new Error(message)
-  }
-  return await response.blob()
-}
-
-export function sealFileName(sealedAt: string): string {
-  const day = (sealedAt || '').slice(0, 10) || 'bundle'
-  return `sealing-${day}.json`
-}
 
 export async function previewRestore(bundle: unknown, targetUserId: string): Promise<BundlePreview> {
   const data = await apiPost<RestorePreviewEnvelope>('/api/relationship/restore/preview', {

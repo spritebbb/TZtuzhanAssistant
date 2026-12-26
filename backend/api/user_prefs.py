@@ -23,15 +23,12 @@ from ..core.her_profile import her_profile
 from ..core.log import logger
 from ..core.userdb import db
 from ._schemas import (
-    AddressCandidatesResponse,
     AestheticsResponse,
     DomainTrustResponse,
     ExperienceMetricsClearResponse,
     ExperienceMetricsResponse,
     HerProfileResponse,
     InteractionStyleResponse,
-    InterestFeedCreateResponse,
-    InterestFeedListResponse,
     LearningCandidateActionResponse,
     LearningCandidateListResponse,
     OkResponse,
@@ -169,19 +166,6 @@ async def api_list_preferences(include_revoked: bool = Query(False)):
     return {"ok": True, "items": items}
 
 
-@router.get("/address-candidates", response_model=AddressCandidatesResponse)
-async def api_address_candidates():
-    """可查看的称呼候选与形成来源；不展示等级或数值进度。"""
-    from ..core.affection import stage_of
-    from ..core.conversation_rhythm import address_candidates
-
-    uid = _current_user_id()
-    user = await asyncio.to_thread(db.get_user, uid)
-    stage = stage_of((user["affection"] if user else 0) or 0)
-    data = await asyncio.to_thread(address_candidates, uid, stage=stage)
-    return {"ok": True, **data}
-
-
 @router.post("/preferences", response_model=PreferenceItemResponse)
 async def api_create_preference(
     category: str = Body(...),
@@ -243,41 +227,6 @@ async def api_learning_candidates(include_revoked: bool = Query(False)):
     uid = _current_user_id()
     items = await asyncio.to_thread(list_candidates, uid, include_revoked)
     return {"ok": True, "items": items}
-
-
-# ---- 38项#22 兴趣源管理（授权域 CRUD：只有登记过的主题才会被外部检索）----
-
-
-@router.get("/interest-feeds", response_model=InterestFeedListResponse)
-async def api_interest_feeds_list():
-    uid = _current_user_id()
-    items = await asyncio.to_thread(db.list_interest_feeds, uid)
-    return {"ok": True, "items": [dict(r) for r in items]}
-
-
-@router.post("/interest-feeds", response_model=InterestFeedCreateResponse)
-async def api_interest_feeds_add(body: dict = Body(...)):
-    """登记授权兴趣源：{keywords: str, label?: str}；重复关键词 409。"""
-    keywords = str(body.get("keywords") or "").strip()
-    if not keywords or len(keywords) > 60:
-        return JSONResponse({"ok": False, "error": "keywords 必填且 ≤60 字"}, status_code=422)
-    uid = _current_user_id()
-    feed_id = await asyncio.to_thread(
-        db.add_interest_feed, uid, keywords, str(body.get("label") or "")
-    )
-    if feed_id is None:
-        return JSONResponse({"ok": False, "error": "这个兴趣源已经登记过了"}, status_code=409)
-    logger.info("[兴趣源] {} 登记授权源：{}", uid, keywords[:40])
-    return {"ok": True, "id": feed_id}
-
-
-@router.delete("/interest-feeds/{feed_id}", response_model=OkResponse)
-async def api_interest_feeds_remove(feed_id: int):
-    uid = _current_user_id()
-    removed = await asyncio.to_thread(db.remove_interest_feed, uid, feed_id)
-    if not removed:
-        return JSONResponse({"ok": False, "error": "not found"}, status_code=404)
-    return {"ok": True}
 
 
 @router.post("/learning-candidates/{candidate_id}/confirm",

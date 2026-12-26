@@ -3,8 +3,12 @@
 
 从 ``pipeline._process_locked`` 抽出的第二段。与 :mod:`turn_effects` 相对：那边是
 写副作用，这边是读上下文。共同点是**每个采集器失败都必须降级成空值**，让回复照常
-生成——搜索/知识库/共读/专注/目标/创作/酒馆/清单/关系事件/记忆任一路挂掉，都只是
-「这一轮少一点背景」，不是「这一轮没有回复」。
+生成——搜索/知识库/语境注册表/关系事件/记忆任一路挂掉，都只是「这一轮少一点背景」，
+不是「这一轮没有回复」。
+
+Prune-1（2026-10 极简地基）：共处活动（共读/专注/目标/共创/酒馆/清单）整片下线，
+对应的采集器与注入位一并删除；保留「局势档案 + 记忆 + 知识库 + 语境注册表 +
+关系事件 + 联网搜索」六路。
 
 每个采集器返回 ``(value, failure)``：``failure`` 为 ``None`` 表示成功，否则是
 ``(名称, 异常)``。调用方把 failure 记进台账、把 value 当默认值继续——这样「哪一路
@@ -15,20 +19,14 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable
 
-from .activities import active_reading_context
-from .colists import list_context
 from .config import config as _cfg
 from .context_registry import collect_context
-from .cowriting import cowriting_context
 from .experience_metrics import record as _metric
-from .focus import focus_context
-from .goals import goal_context
 from .log import logger
 from .memory import recall, recall_facts
 from .relationship_events import event_recall
 from .situation import situation_context
 from .source_verification import verify_search
-from .tavern import tavern_context
 from .userdb import db
 
 Failure = tuple[str, BaseException] | None
@@ -66,53 +64,10 @@ async def gather_knowledge(user_id: str, text: str, *, mock: bool) -> tuple[list
     return list(hits or []), None
 
 
-async def gather_reading(user_id: str, text: str) -> tuple[str, Failure]:
-    """D3 共读背景：只在用户显然在讨论阅读内容时注入。"""
-    try:
-        return await _to_thread(active_reading_context, user_id, text), None
-    except Exception as exc:  # noqa: BLE001
-        return "", ("共读上下文", exc)
-
-
-async def gather_focus(user_id: str, text: str, *, ephemeral: bool) -> tuple[str, Failure]:
-    """M3.2 专注陪伴：只在谈到专注/计时时注入当前状态。"""
-    try:
-        return (
-            await _to_thread(focus_context, user_id, text, settle=not ephemeral),
-            None,
-        )
-    except Exception as exc:  # noqa: BLE001
-        return "", ("专注上下文", exc)
-
-
-async def gather_goal(user_id: str, text: str) -> tuple[str, Failure]:
-    """M3.3 共同目标：只在目标/计划相关话题下注入真实进展。"""
-    try:
-        return await _to_thread(goal_context, user_id, text), None
-    except Exception as exc:  # noqa: BLE001
-        return "", ("共同目标上下文", exc)
-
-
-async def gather_writing(user_id: str, text: str) -> tuple[str, Failure]:
-    """M3.4 共同创作：只在创作/故事话题注入虚构素材（自带虚构声明）。"""
-    try:
-        return await _to_thread(cowriting_context, user_id, text), None
-    except Exception as exc:  # noqa: BLE001
-        return "", ("共同创作上下文", exc)
-
-
-async def gather_tavern(user_id: str, text: str) -> tuple[str, Failure]:
-    """酒馆同玩回忆：真回忆，门控在 tavern_context 内部。"""
-    try:
-        return await _to_thread(tavern_context, user_id, text), None
-    except Exception as exc:  # noqa: BLE001
-        return "", ("酒馆回忆", exc)
-
-
 async def gather_list_context(
     user_id: str, text: str, *, turn_id: int, ephemeral: bool
 ) -> tuple[dict, Failure]:
-    """M3.4 共同清单 + P1-02 语境注册表（两路互斥，不会双注入）。
+    """P1-02 语境注册表：统一管理注入 LLM 的语境来源。
 
     返回 ``{"text": str, "selection": ContextSelection | None}``；``selection``
     在注册表开启时非空，供调用方在回复提交后推进语境生命周期。
@@ -137,9 +92,9 @@ async def gather_list_context(
                     pass
             return {"text": selection.assemble(), "selection": selection}, None
 
-        return {"text": await _to_thread(list_context, user_id, text), "selection": None}, None
+        return {"text": "", "selection": None}, None
     except Exception as exc:  # noqa: BLE001
-        return {"text": "", "selection": None}, ("共同清单上下文", exc)
+        return {"text": "", "selection": None}, ("语境注册表", exc)
 
 
 async def gather_event_recall(user_id: str, text: str) -> tuple[dict, Failure]:
@@ -203,7 +158,7 @@ async def gather_search(text: str, *, mock: bool, needs_search: bool) -> tuple[d
 
 
 async def gather_situation(user_id: str, *, ephemeral: bool = False) -> tuple[str, Failure]:
-    """D9 局势档案：常驻世界快照（目标/约定/悬念/近事件/生活/焦点）。
+    """D9 局势档案：常驻世界快照（约定/悬念/近事件）。
 
     与其他采集器不同：它不做话题门控——「钩子恒定在场」正是这一层的意义
     （不靠检索命中）。flag 关闭时返回空串；临时轮只读不落盘。
@@ -235,11 +190,6 @@ async def gather_all(
         await gather_situation(user_id, ephemeral=ephemeral),
         await gather_memories(user_id, text, mock=mock),
         await gather_knowledge(user_id, text, mock=mock),
-        await gather_reading(user_id, text),
-        await gather_focus(user_id, text, ephemeral=ephemeral),
-        await gather_goal(user_id, text),
-        await gather_writing(user_id, text),
-        await gather_tavern(user_id, text),
         await gather_list_context(user_id, text, turn_id=turn_id, ephemeral=ephemeral),
         await gather_event_recall(user_id, text),
         await gather_search(text, mock=mock, needs_search=needs_search),
@@ -248,11 +198,6 @@ async def gather_all(
         situation,
         memories,
         knowledge,
-        reading,
-        focus,
-        goal,
-        writing,
-        tavern,
         lists,
         events,
         search,
@@ -265,11 +210,6 @@ async def gather_all(
         "facts": memories[0]["facts"],
         "fact_id_map": memories[0]["fact_id_map"],
         "kb_hits": knowledge[0],
-        "reading_context": reading[0],
-        "focus_ctx": focus[0],
-        "goal_ctx": goal[0],
-        "writing_ctx": writing[0],
-        "tavern_mem_ctx": tavern[0],
         "list_ctx": lists[0]["text"],
         "context_selection": lists[0]["selection"],
         "event_recall_result": events[0],

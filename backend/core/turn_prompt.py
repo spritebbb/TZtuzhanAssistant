@@ -19,7 +19,6 @@ from .context import build_topic_system
 from .conversation_rhythm import presence_line
 from .external_content import EXTERNAL_DATA_POLICY, wrap_untrusted
 from .expression_exemplars import build_block
-from .her_statements import pending_conflict_hint
 from .humor_memory import filter_injectable, is_serious_context, select_humor
 from .log import logger
 from .memory import load_compact_summary
@@ -392,30 +391,14 @@ def inject_knowledge(messages: list[dict], kb_hits: list[dict]) -> None:
 def inject_activity_contexts(
     messages: list[dict],
     *,
-    reading_context: str = "",
-    focus_ctx: str = "",
-    goal_ctx: str = "",
-    writing_ctx: str = "",
-    tavern_mem_ctx: str = "",
-    list_ctx: str = "",
     event_recall_result: dict | None = None,
 ) -> None:
-    """共读 / 专注 / 目标 / 创作 / 酒馆 / 清单 / 关系事件：各自独立成一条 system。
+    """关系事件回忆：独立成一条 system。
 
-    这些是「你们正在做的事」与「真实发生过的事」，与记忆块分开注入——来源语义不同，
-    混在一条里容易让模型把资料或虚构情节错当成现实记忆。
+    Prune-1：共读 / 专注 / 目标 / 创作 / 酒馆 / 清单六路注入位随对应功能下线，
+    这里只剩「真实发生过的事」一类——它与记忆块来源语义不同，混在一条里容易
+    让模型把虚构情节错当成现实记忆。
     """
-    for content in (
-        reading_context,
-        focus_ctx,
-        goal_ctx,
-        writing_ctx,
-        tavern_mem_ctx,
-        list_ctx,
-    ):
-        if content:
-            messages.append({"role": "system", "content": content})
-
     events = event_recall_result or {}
     if events.get("context"):
         messages.append({"role": "system", "content": events["context"]})
@@ -533,21 +516,6 @@ def inject_expression_exemplars(messages: list[dict], user_id: str, stage: str) 
             messages.append({"role": "system", "content": block})
     except Exception:  # noqa: BLE001
         logger.exception("[pipeline] 表达范文注入失败（不影响回复）")
-
-
-def inject_her_statement_conflicts(messages: list[dict], user_id: str, text: str) -> None:
-    """岗位三：她的自述矛盾提示（仅话题相关时一次交付；无矛盾零注入）。"""
-    try:
-        from .features import flag
-
-        if not flag("her_statements_enabled"):
-            return
-
-        hint = pending_conflict_hint(user_id, text)
-        if hint:
-            messages.append({"role": "system", "content": hint})
-    except Exception:  # noqa: BLE001
-        logger.exception("[pipeline] 自述矛盾提示注入失败（不影响回复）")
 
 
 def inject_stage_transition(

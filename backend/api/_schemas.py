@@ -386,16 +386,6 @@ class PreferenceItemResponse(ApiBase):
     item: PreferenceItem | None = None
 
 
-class AddressCandidatesResponse(ApiBase):
-    """``GET /api/memory/address-candidates``：称呼候选与形成来源。"""
-
-    ok: bool = True
-    forbidden: list[str] = []
-    allowed_candidates: list[str] = []
-    stage_hint: str = ""
-    sources: Rows = []
-
-
 class InteractionStyleResponse(ApiBase):
     """``GET /api/memory/interaction-style``：自动形成的互动偏好。"""
 
@@ -431,20 +421,6 @@ class LearningCandidateActionResponse(ApiBase):
 
     ok: bool = True
     routed_to: str | None = None
-
-
-class InterestFeedListResponse(ApiBase):
-    """``GET /api/memory/interest-feeds``：已授权的外部兴趣源。"""
-
-    ok: bool = True
-    items: Rows = []
-
-
-class InterestFeedCreateResponse(ApiBase):
-    """``POST /api/memory/interest-feeds``。"""
-
-    ok: bool = True
-    id: int | None = None
 
 
 class ExperienceMetricsResponse(ApiBase):
@@ -502,164 +478,8 @@ class RestoreResponse(ApiBase):
 
 
 # ==========================================================================
-# relationship_snapshots.py / relationship_versions.py
+# initiative.py
 # ==========================================================================
-
-
-class SnapshotStateResponse(ApiBase):
-    """``GET /api/relationship-snapshots``：纪念页状态 + 可创建里程碑。"""
-
-    ok: bool = True
-    start_date: str | None = None
-    today: str = ""
-    days_since: int | None = None
-    milestones: Rows = []
-    snapshots: Rows = []
-
-
-class SnapshotCreateResponse(ApiBase):
-    """``POST /api/relationship-snapshots``：显式整理某一页（幂等）。"""
-
-    ok: bool = True
-    snapshot: Row = {}
-
-
-class RelationshipVersionListResponse(ApiBase):
-    """``GET /api/relationship-versions``：检查点列表。"""
-
-    ok: bool = True
-    versions: Rows = []
-
-
-class RelationshipVersionCreateResponse(ApiBase):
-    """``POST /api/relationship-versions``：显式创建检查点。"""
-
-    ok: bool = True
-    version: Row = {}
-
-
-class RelationshipVersionCompareResponse(ApiBase):
-    """``GET /api/relationship-versions/compare``：确定性数值增减 + 分类变化。"""
-
-    ok: bool = True
-    before: Row = {}
-    after: Row = {}
-    numeric_deltas: dict[str, int] = {}
-    changes: Rows = []
-
-
-# ==========================================================================
-# dual_perspectives.py
-# ==========================================================================
-
-
-class DualPerspectiveListResponse(ApiBase):
-    """``GET /api/dual-perspectives``：双视角叙事列表。"""
-
-    ok: bool = True
-    items: Rows = []
-
-
-class AnchorCandidatesResponse(ApiBase):
-    """``GET /api/dual-perspectives/anchors``：写信表单的锚点候选。"""
-
-    ok: bool = True
-    events: Rows = []
-    diary: Rows = []
-    goals: Rows = []
-    artifacts: Rows = []
-
-
-class DualPerspectiveItemResponse(ApiBase):
-    """``POST /api/dual-perspectives`` 与 ``PUT /{id}/view``。"""
-
-    ok: bool = True
-    item: Row = {}
-
-
-class TuzhanDraftResponse(ApiBase):
-    """``POST /api/dual-perspectives/{id}/tuzhan-draft``：她的视角草稿（不落库）。"""
-
-    ok: bool = True
-    draft: str = ""
-    origin: str = ""
-
-
-# ==========================================================================
-# possibilities.py
-# ==========================================================================
-
-
-class PossibilityDraftResponse(ApiBase):
-    """``POST /api/possibilities/draft``：虚构草稿（不落库）。"""
-
-    ok: bool = True
-    draft: str = ""
-    mode: str = ""
-
-
-class PossibilityCollectResponse(ApiBase):
-    """``POST /api/possibilities/collect``：唯一持久化点。"""
-
-    ok: bool = True
-    item: Row = {}
-
-
-# ==========================================================================
-# future_letters.py
-# ==========================================================================
-
-
-class LetterListResponse(ApiBase):
-    """``GET /api/future-letters``：信件列表 + 解锁选项（选项键由 core 给出）。"""
-
-    ok: bool = True
-    letters: Rows = []
-
-
-class LetterDetailResponse(ApiBase):
-    """``POST /api/future-letters`` 与 ``POST /{letter_id}/open``。"""
-
-    ok: bool = True
-    letter: Row = {}
-
-
-# ==========================================================================
-# diary.py
-# ==========================================================================
-
-
-class DiaryListResponse(ApiBase):
-    """``GET /api/diary``：日记列表（新→旧）。"""
-
-    ok: bool = True
-    diaries: Rows = []
-
-
-class DiaryDetailResponse(ApiBase):
-    """``GET /api/diary/{day}``：某一天的日记。"""
-
-    ok: bool = True
-    diary: Row = {}
-
-
-class ResearchReportListResponse(ApiBase):
-    """``GET /api/research-reports``：《观察人类》阶段研究记录。"""
-
-    ok: bool = True
-    reports: Rows = []
-
-
-# ==========================================================================
-# dashboard.py / initiative.py / artifacts.py
-# ==========================================================================
-
-
-class DashboardResponse(ApiBase):
-    """``GET /api/dashboard``：养成仪表盘只读汇总。"""
-
-    ok: bool = True
-    dashboard: Row = {}
 
 
 class InitiativeResponse(ApiBase):
@@ -670,29 +490,8 @@ class InitiativeResponse(ApiBase):
     message: Row | None = None
 
 
-class ArtifactListResponse(ApiBase):
-    """``GET /api/artifacts``：我们的角落陈列（只列真实产物）。"""
-
-    ok: bool = True
-    artifacts: Rows = []
-
-
 # ==========================================================================
-# sealing.py
-# ==========================================================================
-
-
-class SealingPreviewResponse(ApiBase):
-    """``POST /api/sealing/preview``：封存范围与计数（不生成告别信）。"""
-
-    ok: bool = True
-    categories: list[str] | None = None
-    counts: Row = {}
-    exported_at: str = ""
-
-
-# ==========================================================================
-# situation.py / offline_recap.py
+# situation.py
 # ==========================================================================
 
 
@@ -707,23 +506,8 @@ class SituationResponse(ApiBase):
     prompt_preview: str = ""
 
 
-class OfflineRecapResponse(ApiBase):
-    """``GET /api/offline-recap``：待回放内容（无 pending 时只回 ok/pending）。"""
-
-    ok: bool = True
-    pending: bool = False
-
-
-class OfflineRecapAckResponse(ApiBase):
-    """``POST /api/offline-recap/ack``：逐条回放确认（幂等）。"""
-
-    ok: bool = True
-    pending: bool = False
-    state: str | None = None
-
-
 # ==========================================================================
-# unlocks.py / companion_requests.py / user_reset.py
+# unlocks.py / user_reset.py
 # ==========================================================================
 
 
@@ -734,20 +518,6 @@ class UnlockListResponse(ApiBase):
     slots: Rows = []
 
 
-class CompanionRequestListResponse(ApiBase):
-    """``GET /api/companion-requests``：她的请求列表（新→旧）。"""
-
-    ok: bool = True
-    requests: Rows = []
-
-
-class CompanionRespondResponse(ApiBase):
-    """``POST /api/companion-requests/{id}/respond``：回应结果（status 等由 core 给出）。"""
-
-    ok: bool = True
-    status: str | None = None
-
-
 class ResetResponse(ApiBase):
     """``POST /api/user/reset``：彻底重置的清理统计。"""
 
@@ -756,25 +526,19 @@ class ResetResponse(ApiBase):
 
 
 # ==========================================================================
-# Phase 2 Slice 2.2：Batch B（剩余 25 个模块）
-#
-# 覆盖 health / usage / lock / telemetry / config / vision / encryption /
-# backup / audit / desktop / goals / activities / activity-drafts / writings /
-# lists / focus / observations / knowledge / shared / tavern / agent / mcp /
-# plugins / remote / tts。补完这些之后 ``/api/*`` 的每个 JSON 操作都有显式
-# ``$ref`` 或带类型信息的数组 schema（``tests/arch/test_openapi_contract.py``
-# 会把这条底线钉死）。
-#
+# Phase 2 Slice 2.2：Batch B（Prune-1 精简后的实际覆盖范围）
+# 覆盖 health / usage / lock / config / vision / encryption / backup / audit /
+# desktop / knowledge / shared / agent / mcp / plugins / tts。补完这些之后
+# ``/api/*`` 的每个 JSON 操作都有显式 ``$ref`` 或带类型信息的数组 schema
+# （``tests/arch/test_openapi_contract.py`` 会把这条底线钉死）。
 # 与 Batch A 完全同一套纪律：只声明**确定存在**的键；形状不定或仅部分分支
 # 存在的键，要么给 ``X | None``，要么留给 extra。少数端点的降级分支会因此
-# 多出显式 null（例如 ``/api/telemetry/trace`` 关闭诊断时），这是「契约明确」
-# 换来的唯一代价，且只会**增加**字段、不改任何既有键名。
+# 多出显式 null，这是「契约明确」换来的唯一代价，且只会**增加**字段、
+# 不改任何既有键名。
 # ==========================================================================
 
 
-# --------------------------------------------------------------------------
 # health.py
-# --------------------------------------------------------------------------
 
 
 class HealthResponse(ApiBase):
@@ -804,9 +568,7 @@ class HealthShutdownResponse(ApiBase):
     note: str = ""
 
 
-# --------------------------------------------------------------------------
 # usage.py
-# --------------------------------------------------------------------------
 
 
 class UsageCounter(ApiBase):
@@ -853,9 +615,7 @@ class UsageSummaryResponse(ApiBase):
     usage: UsageSummary = UsageSummary()
 
 
-# --------------------------------------------------------------------------
 # lock.py
-# --------------------------------------------------------------------------
 
 
 class KeySlotsInfo(ApiBase):
@@ -906,19 +666,6 @@ class LockInitializeResponse(ApiBase):
     locked_at: float | None = None
 
 
-# --------------------------------------------------------------------------
-# telemetry.py
-# --------------------------------------------------------------------------
-
-
-class TelemetrySummaryResponse(ApiBase):
-    """``GET /api/telemetry``：本地日聚合（关闭诊断时只有 ok/enabled/items）。"""
-
-    ok: bool = True
-    enabled: bool = False
-    items: Rows = []
-
-
 class TelemetryTraceItem(ApiBase):
     """一条无正文的事件链（已翻译成人话）。"""
 
@@ -929,28 +676,7 @@ class TelemetryTraceItem(ApiBase):
     time: str = ""
 
 
-class TelemetryTraceResponse(ApiBase):
-    """``GET /api/telemetry/trace/{request_id}``。
-
-    关闭诊断时 ``request_id`` 不会回显（原样缺键，走 extra 不补 null）——
-    所以这里不声明它，避免给降级分支凭空加字段。
-    """
-
-    ok: bool = True
-    enabled: bool = False
-    events: list[TelemetryTraceItem] = []
-
-
-class TelemetryClearResponse(ApiBase):
-    """``DELETE /api/telemetry``：清理条数。"""
-
-    ok: bool = True
-    removed: int = 0
-
-
-# --------------------------------------------------------------------------
 # config_api.py（含 /api/config 与 /api/flags）
-# --------------------------------------------------------------------------
 
 
 class ConfigSnapshot(ApiBase):
@@ -1016,9 +742,7 @@ class FlagSetResponse(ApiBase):
     flags: dict[str, bool] = {}
 
 
-# --------------------------------------------------------------------------
 # vision.py
-# --------------------------------------------------------------------------
 
 
 class VisionResponse(ApiBase):
@@ -1029,9 +753,7 @@ class VisionResponse(ApiBase):
     image_url: str | None = None
 
 
-# --------------------------------------------------------------------------
 # encryption.py
-# --------------------------------------------------------------------------
 
 
 class EncryptionStatusResponse(ApiBase):
@@ -1052,9 +774,7 @@ class EncryptionJournalResponse(ApiBase):
     journal: Row | None = None
 
 
-# --------------------------------------------------------------------------
 # backup.py
-# --------------------------------------------------------------------------
 
 
 class BackupStatusResponse(ApiBase):
@@ -1083,9 +803,7 @@ class BackupRunResponse(ApiBase):
     name: str = ""
 
 
-# --------------------------------------------------------------------------
 # audit.py
-# --------------------------------------------------------------------------
 
 
 class AuditLogResponse(ApiBase):
@@ -1105,9 +823,7 @@ class AuditClearResponse(ApiBase):
     cleared: int = 0
 
 
-# --------------------------------------------------------------------------
 # desktop.py
-# --------------------------------------------------------------------------
 
 
 class DesktopFullscreenResponse(ApiBase):
@@ -1139,231 +855,7 @@ class DesktopForegroundResponse(ApiBase):
     enabled: bool = False
 
 
-# --------------------------------------------------------------------------
-# goals.py
-# --------------------------------------------------------------------------
-
-
-class GoalListResponse(ApiBase):
-    """``GET /api/goals``：共同目标列表。"""
-
-    ok: bool = True
-    goals: Rows = []
-
-
-class GoalDetailResponse(ApiBase):
-    """单个共同目标（GET/POST/PATCH/进度/暂停/续上/取消/完成共用）。"""
-
-    ok: bool = True
-    goal: Row = {}
-
-
-# --------------------------------------------------------------------------
-# activities.py（共读）
-# --------------------------------------------------------------------------
-
-
-class ActivityListResponse(ApiBase):
-    """``GET /api/activities``：共读记录列表。"""
-
-    ok: bool = True
-    activities: Rows = []
-
-
-class ActivityDetailResponse(ApiBase):
-    """单个共读记录详情。"""
-
-    ok: bool = True
-    activity: Row = {}
-
-
-class ActivityQuestionResponse(ApiBase):
-    """``POST /api/activities/{id}/question``：一个可讨论的问题草稿（不落库）。"""
-
-    ok: bool = True
-    question: str = ""
-
-
-class ActivityViewpointsResponse(ApiBase):
-    """``GET /api/activities/{id}/viewpoints``：活动外壳 + 双方感想集合。"""
-
-    ok: bool = True
-    activity_id: int = 0
-    kind: str = ""
-    title: str = ""
-    status: str = ""
-    viewpoints: Rows = []
-
-
-class ActivityViewpointSaveResponse(ApiBase):
-    """``PUT /api/activities/{id}/viewpoint``：共读回活动详情，其余回感想集合。
-
-    两种外壳共用一个模型（M8-B 泛化后的既有契约）：``activity`` 只在共读分支
-    出现，``activity_id`` / ``kind`` / ``title`` / ``status`` / ``viewpoints``
-    只在非共读分支出现，缺的那一侧显式为 null。
-    """
-
-    ok: bool = True
-    activity: Row | None = None
-    activity_id: int | None = None
-    kind: str | None = None
-    title: str | None = None
-    status: str | None = None
-    viewpoints: Rows | None = None
-
-
-class ActivityViewpointDraftResponse(ApiBase):
-    """``POST /api/activities/{id}/viewpoint-draft``：她的感想草稿（不落库）。"""
-
-    ok: bool = True
-    draft: str = ""
-    origin: str = ""
-
-
-class ReadingMapResponse(ApiBase):
-    """``GET /api/activities/{id}/reading-map`` 与 ``POST .../segments/{i}/finish``。
-
-    两者都返回 core.reading_map.get_map() 的全量地图（finish 复用同一结构）。
-    """
-
-    ok: bool = True
-    activity_id: int = 0
-    segments: Rows = []
-    total: int = 0
-    read_count: int = 0
-    confirmed_bookmarks: int = 0
-
-
-class ReadingBookmarkDraftResponse(ApiBase):
-    """``POST /api/activities/{id}/segments/{sid}/bookmark-draft``：确定性草稿。"""
-
-    ok: bool = True
-    draft: Row = {}
-
-
-class ReadingBookmarkResponse(ApiBase):
-    """``PUT /api/activities/{id}/segments/{sid}/bookmark``：用户确认后的书签。"""
-
-    ok: bool = True
-    bookmark: Row = {}
-
-
-# --------------------------------------------------------------------------
-# activity_drafts.py
-# --------------------------------------------------------------------------
-
-
-class ActivityDraftConfirmResponse(ApiBase):
-    """``POST /api/activity-drafts/confirm``：草稿 → 真实活动（同草稿幂等）。
-
-    ``idempotent`` / ``epoch`` 只在二次确认（命中回执）时出现，其余分支显式 null。
-    """
-
-    ok: bool = True
-    activity_id: int = 0
-    kind: str = ""
-    activity: Row | None = None
-    idempotent: bool | None = None
-    epoch: int | None = None
-
-
-# --------------------------------------------------------------------------
-# writings.py（共同创作）
-# --------------------------------------------------------------------------
-
-
-class WritingListResponse(ApiBase):
-    """``GET /api/writings``：共同创作列表。"""
-
-    ok: bool = True
-    writings: Rows = []
-
-
-class WritingDetailResponse(ApiBase):
-    """单个共同创作详情（含回合与版本）。"""
-
-    ok: bool = True
-    writing: Row = {}
-
-
-class WritingOutlineResponse(ApiBase):
-    """``POST /{id}/outline-draft`` 与 ``PUT /{id}/outline``：结构化大纲。"""
-
-    ok: bool = True
-    subtype: str = ""
-    fields: list[str] = []
-    draft: Row = {}
-    version: int = 0
-
-
-# --------------------------------------------------------------------------
-# colists.py（共同清单）
-# --------------------------------------------------------------------------
-
-
-class CoListListResponse(ApiBase):
-    """``GET /api/lists``：歌单/书单列表。"""
-
-    ok: bool = True
-    lists: Rows = []
-
-
-class CoListDetailResponse(ApiBase):
-    """单份清单详情（增删条目与状态流转都回整份清单）。"""
-
-    ok: bool = True
-    list: Row = {}
-
-
-# --------------------------------------------------------------------------
-# focus.py
-# --------------------------------------------------------------------------
-
-
-class FocusSessionResponse(ApiBase):
-    """专注会话详情（开始/暂停/续上/完成/取消共用，无会话时 focus 为 null）。"""
-
-    ok: bool = True
-    focus: Row | None = None
-
-
-class FocusListResponse(ApiBase):
-    """``GET /api/focus``：专注记录列表。"""
-
-    ok: bool = True
-    sessions: Rows = []
-
-
-class FocusCurrentResponse(ApiBase):
-    """``GET /api/focus/current``：当前专注 + 是否刚刚自然到点结算。"""
-
-    ok: bool = True
-    focus: Row | None = None
-    just_finished: bool = False
-
-
-# --------------------------------------------------------------------------
-# observations.py
-# --------------------------------------------------------------------------
-
-
-class ObservationListResponse(ApiBase):
-    """``GET /api/observations``：观察日志列表。"""
-
-    ok: bool = True
-    observations: Rows = []
-
-
-class ObservationDetailResponse(ApiBase):
-    """单本观察日志详情（记一条与状态流转都回整本）。"""
-
-    ok: bool = True
-    observation: Row = {}
-
-
-# --------------------------------------------------------------------------
 # knowledge.py
-# --------------------------------------------------------------------------
 
 
 class KnowledgeDocument(ApiBase):
@@ -1409,34 +901,7 @@ class KnowledgeImportJobResponse(ApiBase):
     status: str = ""
 
 
-class KnowledgeOpinionListResponse(ApiBase):
-    """``GET /api/knowledge/opinions``：带来源的观点列表。"""
-
-    ok: bool = True
-    opinions: Rows = []
-
-
-class KnowledgeOpinionExtractResponse(ApiBase):
-    """``POST /api/knowledge/documents/{doc_id}/extract-opinions``。
-
-    一条都没读出来时多一个 ``note`` 人话说明；正常分支 note 显式为 null。
-    """
-
-    ok: bool = True
-    opinions: Rows = []
-    note: str | None = None
-
-
-class KnowledgeOpinionResponse(ApiBase):
-    """``POST /api/knowledge/documents/{doc_id}/opinions``：新建的一条观点。"""
-
-    ok: bool = True
-    opinion: Row = {}
-
-
-# --------------------------------------------------------------------------
 # shared_resources.py
-# --------------------------------------------------------------------------
 
 
 class SharedResourceGrantResponse(ApiBase):
@@ -1463,44 +928,6 @@ class SharedResourceListResponse(ApiBase):
     shares: Rows = []
 
 
-# --------------------------------------------------------------------------
-# tavern.py
-# --------------------------------------------------------------------------
-
-
-class TavernTurnResponse(ApiBase):
-    """``POST /api/tavern/turn``：一轮接话（``silent`` 表示她这轮没接）。"""
-
-    ok: bool = True
-    session_id: str = ""
-    name: str = ""
-    reply: str = ""
-    silent: bool = False
-
-
-class TavernEndResponse(ApiBase):
-    """``POST /api/tavern/end``：结束一局（只清内存暂存）。"""
-
-    ok: bool = True
-    removed: bool = False
-
-
-class TavernSaveResponse(ApiBase):
-    """``POST /api/tavern/save``：收局沉淀结果。"""
-
-    ok: bool = True
-    session_id: str = ""
-    summary: str = ""
-    memory_id: int | None = None
-
-
-class TavernSessionListResponse(ApiBase):
-    """``GET /api/tavern/sessions``：内存里仍活着的对局。"""
-
-    ok: bool = True
-    sessions: Rows = []
-
-
 class TavernSessionInfo(ApiBase):
     """一局对局的元信息（不含剧情正文）。"""
 
@@ -1510,16 +937,7 @@ class TavernSessionInfo(ApiBase):
     turn_count: int = 0
 
 
-class TavernSessionResponse(ApiBase):
-    """``GET /api/tavern/session/{session_id}``：已散场时 session 为 null。"""
-
-    ok: bool = True
-    session: TavernSessionInfo | None = None
-
-
-# --------------------------------------------------------------------------
 # agent.py（长任务）
-# --------------------------------------------------------------------------
 
 
 class AgentTaskStep(ApiBase):
@@ -1580,9 +998,7 @@ class AgentRetryResponse(ApiBase):
     task: AgentTaskInfo | None = None
 
 
-# --------------------------------------------------------------------------
 # mcp_servers.py
-# --------------------------------------------------------------------------
 
 
 class McpServerListResponse(ApiBase):
@@ -1613,9 +1029,7 @@ class McpServerDeleteResponse(ApiBase):
     ok: bool = False
 
 
-# --------------------------------------------------------------------------
 # plugins.py
-# --------------------------------------------------------------------------
 
 
 class PluginListResponse(ApiBase):
@@ -1641,41 +1055,7 @@ class PluginSourceResponse(ApiBase):
     source: str = ""
 
 
-# --------------------------------------------------------------------------
-# remote.py
-# --------------------------------------------------------------------------
-
-
-class RemoteTaskCreateResponse(ApiBase):
-    """``POST /api/remote/task``：任务已受理，凭 task_id 轮询。"""
-
-    ok: bool = True
-    task_id: str = ""
-    status: str = "running"
-
-
-class RemoteTaskStatusResponse(ApiBase):
-    """``GET /api/remote/task/{task_id}``：任务状态与结果正文。"""
-
-    ok: bool = True
-    task_id: str = ""
-    status: str = ""
-    result: str = ""
-    user_id: str = ""
-    created_at: float = 0.0
-
-
-class RemoteTaskCancelResponse(ApiBase):
-    """``POST /api/remote/task/{task_id}/cancel``：取消已受理。"""
-
-    ok: bool = True
-    task_id: str = ""
-    status: str = "cancelling"
-
-
-# --------------------------------------------------------------------------
 # tts.py
-# --------------------------------------------------------------------------
 
 
 class TtsLocalCapabilities(ApiBase):
@@ -1708,13 +1088,6 @@ class TtsProviderResponse(ApiBase):
 __all__ = [
     "ApiBase",
     "OkResponse",
-    "ActivityDetailResponse",
-    "ActivityDraftConfirmResponse",
-    "ActivityListResponse",
-    "ActivityQuestionResponse",
-    "ActivityViewpointDraftResponse",
-    "ActivityViewpointSaveResponse",
-    "ActivityViewpointsResponse",
     "AgentRetryResponse",
     "AgentRunResponse",
     "AgentTaskInfo",
@@ -1725,8 +1098,6 @@ __all__ = [
     "AuditLogResponse",
     "BackupRunResponse",
     "BackupStatusResponse",
-    "CoListDetailResponse",
-    "CoListListResponse",
     "ConfigGetResponse",
     "ConfigSetResponse",
     "ConfigSnapshot",
@@ -1736,20 +1107,12 @@ __all__ = [
     "EncryptionStatusResponse",
     "FlagSetResponse",
     "FlagsResponse",
-    "FocusCurrentResponse",
-    "FocusListResponse",
-    "FocusSessionResponse",
-    "GoalDetailResponse",
-    "GoalListResponse",
     "HealthResponse",
     "HealthShutdownResponse",
     "KeySlotsInfo",
     "KnowledgeDocument",
     "KnowledgeDocumentListResponse",
     "KnowledgeImportJobResponse",
-    "KnowledgeOpinionExtractResponse",
-    "KnowledgeOpinionListResponse",
-    "KnowledgeOpinionResponse",
     "KnowledgeUploadResponse",
     "LockInitializeResponse",
     "LockNowResponse",
@@ -1759,30 +1122,14 @@ __all__ = [
     "McpServerInfo",
     "McpServerListResponse",
     "McpServerRegisterResponse",
-    "ObservationDetailResponse",
-    "ObservationListResponse",
     "PluginDetailResponse",
     "PluginListResponse",
     "PluginSourceResponse",
-    "ReadingBookmarkDraftResponse",
-    "ReadingBookmarkResponse",
-    "ReadingMapResponse",
-    "RemoteTaskCancelResponse",
-    "RemoteTaskCreateResponse",
-    "RemoteTaskStatusResponse",
     "SharedResourceGrantResponse",
     "SharedResourceListResponse",
     "SharedResourceRevokeResponse",
-    "TavernEndResponse",
-    "TavernSaveResponse",
     "TavernSessionInfo",
-    "TavernSessionListResponse",
-    "TavernSessionResponse",
-    "TavernTurnResponse",
-    "TelemetryClearResponse",
-    "TelemetrySummaryResponse",
     "TelemetryTraceItem",
-    "TelemetryTraceResponse",
     "TtsLocalCapabilities",
     "TtsProviderResponse",
     "TtsVoiceProfile",
@@ -1792,27 +1139,14 @@ __all__ = [
     "UsageSummary",
     "UsageSummaryResponse",
     "VisionResponse",
-    "WritingDetailResponse",
-    "WritingListResponse",
-    "WritingOutlineResponse",
-    "AnchorCandidatesResponse",
     "AestheticsResponse",
-    "AddressCandidatesResponse",
     "ArchiveDetailResponse",
-    "ArtifactListResponse",
     "ChatFeedbackResponse",
-    "CompanionRequestListResponse",
-    "CompanionRespondResponse",
     "ConfirmGraceListResponse",
     "ConfirmGraceRevokeResponse",
     "ConfirmPendingResponse",
     "ConfirmResponse",
-    "DashboardResponse",
-    "DiaryDetailResponse",
-    "DiaryListResponse",
     "DomainTrustResponse",
-    "DualPerspectiveItemResponse",
-    "DualPerspectiveListResponse",
     "ExperienceMetricsClearResponse",
     "ExperienceMetricsResponse",
     "FactConflictResolutionResponse",
@@ -1822,40 +1156,27 @@ __all__ = [
     "HerProfileResponse",
     "InitiativeResponse",
     "InteractionStyleResponse",
-    "InterestFeedCreateResponse",
-    "InterestFeedListResponse",
     "LearningCandidateActionResponse",
     "LearningCandidateListResponse",
-    "LetterDetailResponse",
-    "LetterListResponse",
     "MemoryEngineStatus",
     "MetaResponse",
     "MoodInfo",
     "NegativeMoodInfo",
-    "OfflineRecapAckResponse",
-    "OfflineRecapResponse",
     "PendingThoughtsResponse",
     "PersonaConvertResponse",
     "PersonaDetailResponse",
     "PersonaGenerateResponse",
     "PersonaImportResponse",
     "PersonaListResponse",
-    "PossibilityCollectResponse",
-    "PossibilityDraftResponse",
     "PreferenceItem",
     "PreferenceItemResponse",
     "PreferenceListResponse",
     "PresenceResponse",
     "RelationshipStyleBlockResponse",
     "RelationshipStyleResponse",
-    "RelationshipVersionCompareResponse",
-    "RelationshipVersionCreateResponse",
-    "RelationshipVersionListResponse",
-    "ResearchReportListResponse",
     "ResetResponse",
     "RestorePreviewResponse",
     "RestoreResponse",
-    "SealingPreviewResponse",
     "SessionArchiveResponse",
     "SessionDetailResponse",
     "SessionListResponse",
@@ -1864,8 +1185,5 @@ __all__ = [
     "SessionSearchResponse",
     "SessionTruncateResponse",
     "SituationResponse",
-    "SnapshotCreateResponse",
-    "SnapshotStateResponse",
-    "TuzhanDraftResponse",
     "UnlockListResponse",
 ]

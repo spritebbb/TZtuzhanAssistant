@@ -67,9 +67,12 @@ test('opens the application and exposes the companion controls', async ({ page }
     },
   }))
   await openApp(page)
-  await expect(page.getByTitle('一起做点什么')).toBeVisible()
+  // Prune-2 起左栏只剩 4 个核心入口：记忆与她 / 书架知识库 / 任务代理 / 命令台
+  for (const title of ['记忆与她（可改写/删除）', '书架（投喂文档）', '任务代理', '更多功能']) {
+    await expect(page.getByTitle(title)).toBeVisible()
+  }
   await page.getByTitle('更多功能').click()
-  await expect(page.getByRole('dialog', { name: '更多功能' }).getByRole('option', { name: /成长总览/ })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: '更多功能' }).getByRole('option', { name: /用量账本/ })).toBeVisible()
   await expect(page.locator('.presence').filter({ hasText: '陪伴中' })).toBeVisible()
   await expect(page.locator('.portrait-wrap[data-presence="home"]').first()).toBeVisible()
 })
@@ -89,14 +92,6 @@ test('renders a streamed chat reply without calling a real model', async ({ page
 
   await expect(page.getByText('你好，菟菚', { exact: true })).toBeVisible()
   await expect(page.getByText('测试回复', { exact: true })).toBeVisible()
-})
-
-test('opens and closes the shared-activity panel', async ({ page }) => {
-  await openApp(page)
-  await page.getByTitle('一起做点什么').click()
-  await expect(page.getByRole('dialog', { name: '一起做点什么' })).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('dialog', { name: '一起做点什么' })).toBeHidden()
 })
 
 test('keeps keyboard focus inside dialogs and returns it to the opener', async ({ page }) => {
@@ -172,56 +167,6 @@ test('keeps the settings dialog usable on a narrow screen', async ({ page }) => 
   expect(await settings.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
 })
 
-test('shows a sealed future letter without exposing its body', async ({ page, request }) => {
-  const secret = 'E2E 密封正文：在未来到来前不该出现在页面里'
-  const created = await request.post('/api/future-letters', {
-    data: {
-      title: '给 2099 年的我们',
-      body: secret,
-      unlock_type: 'date',
-      unlock_at: '2099-01-01T00:00:00',
-    },
-  })
-  expect(created.ok()).toBeTruthy()
-  const letterId = (await created.json()).letter.id as number
-
-  await openApp(page)
-  await openMoreTool(page, /我们的角落/)
-  const dialog = page.getByRole('dialog', { name: '我们的角落' })
-  // Slice 3.4：角落按 Tab 懒加载，来信要显式切到「未来信件」
-  await dialog.getByRole('tab', { name: '未来信件' }).click()
-  await expect(dialog.getByText('给 2099 年的我们')).toBeVisible()
-  await expect(dialog.getByText('封存中')).toBeVisible()
-  await expect(dialog.getByText(secret)).toHaveCount(0)
-
-  expect((await request.delete(`/api/future-letters/${letterId}`)).ok()).toBeTruthy()
-})
-
-test('shows a dual perspective page with both sides visible', async ({ page, request }) => {
-  const created = await request.post('/api/dual-perspectives', {
-    data: {
-      title: 'E2E 双视角：那场雨',
-      source_type: 'free',
-      user_view: 'E2E 用户版本：雨里我们只走了五十米。',
-      tuzhan_view: 'E2E 菟菚版本：可那五十米我记到现在。',
-      tuzhan_view_origin: 'llm',
-    },
-  })
-  expect(created.ok()).toBeTruthy()
-  const pageId = (await created.json()).item.id as number
-
-  await openApp(page)
-  await openMoreTool(page, /我们的角落/)
-  const dialog = page.getByRole('dialog', { name: '我们的角落' })
-  // Slice 3.4：双视角是独立 Tab，先切过去再断言
-  await dialog.getByRole('tab', { name: '双视角' }).click()
-  await expect(dialog.getByText('E2E 双视角：那场雨')).toBeVisible()
-  await expect(dialog.getByText('E2E 用户版本：雨里我们只走了五十米。')).toBeVisible()
-  await expect(dialog.getByText('E2E 菟菚版本：可那五十米我记到现在。')).toBeVisible()
-
-  expect((await request.delete(`/api/dual-perspectives/${pageId}`)).ok()).toBeTruthy()
-})
-
 test('imports and activates an isolated persona through the real API', async ({ page, request }) => {
   const imported = await request.post('/api/personas/import', {
     multipart: {
@@ -239,44 +184,6 @@ test('imports and activates an isolated persona through the real API', async ({ 
 
   await openApp(page)
   await expect(page.getByRole('button', { name: /Luna E2E.*PERSONA/ })).toBeVisible()
-})
-
-test('starts co-reading, saves a bookmark, and returns discussion text to chat', async ({ page, request }) => {
-  await page.route('**/api/activities/*/question', async route => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        ok: true,
-        question: '第一段说“一起读书”，你觉得两个人一起读和自己读最大的不同是什么？',
-      }),
-    })
-  })
-
-  const upload = await request.post('/api/knowledge/upload', {
-    multipart: {
-      file: {
-        name: '一起读的测试.txt',
-        mimeType: 'text/plain',
-        buffer: Buffer.from('第一段：一起读书。\n\n第二段：留下书签。'),
-      },
-    },
-  })
-  expect(upload.ok()).toBeTruthy()
-
-  await openApp(page)
-  await page.getByTitle('一起做点什么').click()
-  await page.getByRole('button', { name: /一起读的测试\.txt/ }).click()
-  await expect(page.getByText('第 1 / 1 段')).toBeVisible()
-
-  await page.getByPlaceholder('写下一句想法，下次回来还在这里').fill('这里值得慢一点读。')
-  await page.getByRole('button', { name: '收进书签' }).click()
-  await expect(page.getByText('这张书签夹好了')).toBeVisible()
-
-  await page.getByRole('button', { name: /让.*问个具体问题/ }).click()
-  await expect(page.getByPlaceholder(/和.*说点什么/)).toHaveValue(
-    /关于《一起读的测试\.txt》第 1 段，你问我：“第一段说“一起读书”/,
-  )
 })
 
 test('toggles a feature switch in settings and sees the change persisted', async ({ page }) => {
@@ -351,7 +258,7 @@ test('feeds a document to the bookshelf and removes it again', async ({ page }) 
   const shelf = page.getByRole('dialog', { name: /的书架/ })
   await expect(shelf).toBeVisible()
 
-  // 走真实上传端点（与共读用例同管道，但这里验证书架面板自身的增删链路）
+  // 走真实上传端点，验证书架面板自身的增删链路
   const fileInput = shelf.locator('input[type="file"]')
   await fileInput.setInputFiles({
     name: 'E2E 投喂笔记.md',
@@ -413,6 +320,6 @@ test('locks the app and unlocks via the local slot through the real lock screen'
 
   await lockScreen.getByRole('button', { name: '本机解锁' }).click()
   await expect(lockScreen).toHaveCount(0)
-  await expect(page.getByTitle('一起做点什么')).toBeVisible()
+  await expect(page.getByTitle('记忆与她（可改写/删除）')).toBeVisible()
   expect((await page.request.get('/api/meta')).status()).toBe(200)
 })

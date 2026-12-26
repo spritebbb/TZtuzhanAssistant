@@ -60,7 +60,7 @@ class Ctx:
 
 def arb_patches(*, reset_running=False, necessity=None, gate_pass=True, necessity_raise=False,
                 cost_ok=True, cost_raise=False, willing=True, willing_raise=False,
-                last_chat=None, focus=False, claim="tok", produce="text",
+                last_chat=None, claim="tok", produce="text",
                 enqueue_ok=True, note_raise=False, on_delivered_raise=False):
     """构造仲裁器依赖；默认全部放行、produce 返回正常文案。"""
     LOG.clear()
@@ -121,7 +121,6 @@ def arb_patches(*, reset_running=False, necessity=None, gate_pass=True, necessit
         patch("backend.core.expression_policy.note_willingness_outcome", new=note_will),
         patch.object(ini, "_last_chat_ts", new=lambda uid: last_chat),
         patch("backend.core.initiative.time.time", return_value=1_000_000.0),
-        patch("backend.core.focus.focus_in_progress", new=lambda uid: focus),
         patch("backend.core.proactive_policy.try_claim_active", new=try_claim),
         patch("backend.core.proactive_policy.finish_active_claim", new=finish),
         patch("backend.core.expression_policy.note_source_delivered", new=note_delivered),
@@ -193,11 +192,9 @@ async def test_willingness_noted_before_idle_check():
     check("发生在空闲检查之前（最近刚聊过也照记）", noted and ("produce",) not in LOG, str(LOG))
 
 
-async def test_idle_and_focus_and_done():
+async def test_idle_and_done():
     r = await call(last_chat=1_000_000.0 - 10)  # 10s < 60min
     check("最近刚聊过返回 None", r is None, str(r))
-    r = await call(focus=True)
-    check("专注陪伴中返回 None", r is None, str(r))
     r = await call(_done=lambda: True)
     check("今日已完成返回 None", r is None, str(r))
     r = await call(claim=None)
@@ -295,7 +292,7 @@ async def main():
     await test_necessity_rejected()
     await test_cost_gate()
     await test_willingness_noted_before_idle_check()
-    await test_idle_and_focus_and_done()
+    await test_idle_and_done()
     await test_produce_raises_calls_on_failed_then_finish()
     await test_empty_text_and_enqueue_failure()
     await test_success_order()

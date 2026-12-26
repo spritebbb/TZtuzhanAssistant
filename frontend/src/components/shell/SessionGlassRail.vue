@@ -8,21 +8,19 @@ import Portrait from '../Portrait.vue'
 import SessionList from '../SessionList.vue'
 import { useShellStore, type DrawerId } from '../../stores/shell'
 import { usePersonaStore } from '../../stores/persona'
-import { useFocusStore } from '../../stores/focus'
 import { visualRecentEvents } from '../../state/visualState'
 
 const shell = useShellStore()
 const persona = usePersonaStore()
-const focus = useFocusStore()
 
 /** 四个核心导航胶囊；hideOnNarrow 的三项在窄屏收进「命令台」（更多功能） */
 const NAV_ITEMS = [
-  { id: 'activity', label: '共处时光', title: '一起做点什么', hideOnNarrow: false,
-    path: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z' },
   { id: 'memory', label: '记忆与她', title: '记忆与她（可改写/删除）', hideOnNarrow: true,
     path: 'M12 3a7 7 0 0 0-7 7c0 2.4 1.2 4.5 3 5.7V19a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-3.3c1.8-1.2 3-3.3 3-5.7a7 7 0 0 0-7-7z' },
-  { id: 'knowledge', label: '角落书架', title: '角落书架（投喂文档）', hideOnNarrow: true,
+  { id: 'knowledge', label: '书架知识库', title: '书架（投喂文档）', hideOnNarrow: true,
     path: 'M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2zM22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z' },
+  { id: 'agent', label: '任务代理', title: '任务代理', hideOnNarrow: true,
+    path: 'M4 5h16v10H4zM9 19h6M12 15v4' },
   { id: 'command', label: '命令台', title: '更多功能', hideOnNarrow: false,
     path: 'M4 6h16M4 12h10M4 18h7' },
 ] as readonly { id: DrawerId; label: string; title: string; hideOnNarrow: boolean; path: string }[]
@@ -82,8 +80,6 @@ function toggleTheme(): void {
         <span class="presence" :title="presenceLabel || persona.activePersona.name + '正在陪伴你'">
           <span class="presence-dot" />{{ presenceLabel }}
         </span>
-        <button v-if="focus.current" class="rail-chip" type="button" title="专注陪伴中，点击查看"
-          @click="shell.openDrawer('activity')">⏱ {{ focus.clockText }}</button>
         <div class="rail-foot-actions">
           <button class="rail-icon rail-theme" type="button" title="切换主题（Ctrl+Shift+T）" aria-label="切换主题"
             @click="toggleTheme">{{ themeGlyph }}</button>
@@ -173,18 +169,13 @@ function toggleTheme(): void {
   color: var(--text-secondary); font-size: var(--font-xs); white-space: nowrap;
 }
 .presence-dot { width: 6px; height: 6px; border-radius: var(--radius-full); background-color: var(--status-ok); }
-.rail-chip {
-  padding: 4px 8px; border: 1px solid var(--border-subtle); border-radius: var(--radius-full);
-  background-color: transparent; color: var(--text-secondary); font: inherit; font-size: var(--font-xs);
-  font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer;
-}
 .rail-foot-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 
 /* 折叠态：只留 64px 图标条 */
 .rail-shell.is-collapsed { width: 64px; }
 .rail-shell.is-collapsed .rail-persona-copy, .rail-shell.is-collapsed .rail-nav-label,
 .rail-shell.is-collapsed .rail-new, .rail-shell.is-collapsed .rail-life,
-.rail-shell.is-collapsed .presence, .rail-shell.is-collapsed .rail-chip { display: none; }
+.rail-shell.is-collapsed .presence { display: none; }
 .rail-shell.is-collapsed .rail-body { padding: var(--space-2); }
 .rail-shell.is-collapsed .rail-nav-item, .rail-shell.is-collapsed .rail-foot-actions { justify-content: center; }
 
