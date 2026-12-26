@@ -489,96 +489,28 @@ async def _arbitrate_secondary(user_id: str) -> bool:
 
 
 
-# ---- 主动 Agent：需要「先做事」的约定，先备料再汇报 ----
+# ---- 主动 Agent：需要「先做事」的约定，先备料再汇报（实现已迁到 initiative_prepare，刀 4A）----
+from . import initiative_prepare as _prepare
 
-_PREPARE_CUE_RE = re.compile(r"查|准备|整理|调研|资料|方案|清单|对比|汇总|跟进")
-_PREPARE_TIMEOUT = 45        # 备料阶段的硬时限（秒），超时降级为普通提醒
+# ⚠️ attempt 集合所有权在本门面：实现经 ini._prepare_attempted_today 每次现取、原地 add。
+# 若在 initiative_prepare 里另建一份或导入期缓存引用，测试的 .clear() 与成员读取会与实现脱节，
+# P3-33（进仲裁前登记，防止工具轮在失败冷却周期里反复重跑）的语义静默失效。
 _prepare_attempted_today: set[str] = set()   # 每用户每天至多一次（进程内即可，够用）
 
+# 常量：本模块给出初始定义，这里留同名别名；实现运行时仍以门面当前属性为准。
+_PREPARE_CUE_RE = _prepare._PREPARE_CUE_RE
+_PREPARE_TIMEOUT = _prepare._PREPARE_TIMEOUT
+_PROMISE_FOLLOWUP_KEY = _prepare._PROMISE_FOLLOWUP_KEY
+_PROMISE_IDLE_MIN = _prepare._PROMISE_IDLE_MIN
 
-async def _prepare_material(user_id: str, promise: dict) -> str:
-    """派一个有界的工具轮次先把材料备好（查证/整理），失败返回空串。
-
-    这是「主动 Agent」与「主动说话」的分界：她不是干提醒，而是先把该做的
-    功课做掉，再带着结果来找你。所有工具调用仍走确认钩子与审计。
-    """
-    content = str(promise.get("content") or "")
-    prompt = (
-        f"[任务] 用户之前说过：「{content}」。今天到了该跟进的日子。\n"
-        "请先用工具把这件事需要的材料准备好（能查的查一下、该整理的整理一下），"
-        "然后用 2~3 句话给出你准备好的要点；查不到就如实说，不要编。"
-    )
-    try:
-        from ..tools.service import run_tool_round
-        from .llm import chat as _chat, chat_native as _chat_native
-        from .persona_profiles import persona_name_for_user_id
-
-        messages = [
-            {"role": "system", "content": (
-                f"你是{persona_name_for_user_id(user_id)}，正在为一次主动跟进做准备。"
-                "只输出要点，不要寒暄。"
-            )},
-            {"role": "user", "content": prompt},
-        ]
-        result = await asyncio.wait_for(
-            run_tool_round(
-                messages,
-                chat=lambda ms: _chat(ms),
-                chat_native=lambda ms, tools: _chat_native(ms, tools),
-                max_loops=2,
-            ),
-            timeout=_PREPARE_TIMEOUT,
-        )
-        return str(result or "").strip()[:600]
-    except Exception:
-        logger.info("[主动仲裁] 备料失败，降级为普通提醒")
-        return ""
-
-
-async def maybe_prepare_then_remind(user_id: str) -> str | None:
-    """到点且「需要准备」的约定：先派工具备料，再带着结果主动开口。
-
-    只有内容命中准备线索（查/整理/调研…）才走这条路，其余交给普通约定跟进；
-    每日至多一次，避免把主动额度耗在反复备料上。
-    """
-    from datetime import date as _date
-
-    today = _date.today().isoformat()
-    key = f"{user_id}:{today}"
-    if key in _prepare_attempted_today or _promise_followed_today(user_id):
-        return None
-    from .userdb import get_due_promises, mark_promise_done
-
-    due = get_due_promises(user_id, _date.today())
-    if not due:
-        return None
-    promise = next((p for p in due if _PREPARE_CUE_RE.search(str(p.get("content") or ""))), None)
-    if promise is None:
-        return None
-    # P3-33：进入仲裁前即登记当日 attempt——attempt 键此前只在投递成功时
-    # 写入，LLM 持续故障的日子里每个失败冷却周期都会重跑一次 45s 工具轮，
-    # 一天最多约 90 次，违背「每日至多一次」的既定意图。
-    _prepare_attempted_today.add(key)
-
-    async def produce() -> str | None:
-        material = await _prepare_material(user_id, promise)
-        if not material:
-            return await _generate_promise_followup(user_id, promise)
-        return f"你之前说「{str(promise.get('content'))[:40]}」。我先替你把功课做了：\n{material}"
-
-    def on_delivered() -> None:
-        mark_promise_done(promise["id"])
-        _mark_promise_followed(user_id)
-        _prepare_attempted_today.add(key)
-
-    return await _arbited_proactive(
-        user_id,
-        source="initiative:prepare_remind",
-        idle_minutes=_PROMISE_IDLE_MIN,
-        done_today=lambda: _promise_followed_today(user_id),
-        produce=produce,
-        on_delivered=on_delivered,
-    )
+# 7 个业务函数全部直接别名（签名已存在，包一层只会新增失配面）。
+_prepare_material = _prepare._prepare_material
+maybe_prepare_then_remind = _prepare.maybe_prepare_then_remind
+_promise_followed_today = _prepare._promise_followed_today
+_mark_promise_followed = _prepare._mark_promise_followed
+_build_promise_followup_prompt = _prepare._build_promise_followup_prompt
+maybe_follow_up_promise = _prepare.maybe_follow_up_promise
+_generate_promise_followup = _prepare._generate_promise_followup
 
 
 async def _maybe_rhythm_followup(user_id: str) -> str | None:
@@ -836,117 +768,8 @@ async def maybe_express_pending_thoughts(user_id: str) -> str | None:
     return text
 
 
-# ---- 约定跟进（C6）：到点的约定，她主动问起 ----
-_PROMISE_FOLLOWUP_KEY = "initiative:promise_followup"  # kv 去重键（每日最多一次）
-_PROMISE_IDLE_MIN = 120  # 距最后一条真实聊天 ≥ 该分钟数才跟进（别打断正聊的人）
-
-
-def _promise_followed_today(user_id: str) -> bool:
-    today = datetime.date.today().isoformat()
-    return kv_get(user_id, f"{_PROMISE_FOLLOWUP_KEY}:{today}") is not None
-
-
-def _mark_promise_followed(user_id: str) -> None:
-    today = datetime.date.today().isoformat()
-    kv_set(user_id, f"{_PROMISE_FOLLOWUP_KEY}:{today}", "1")
-
-
-def _build_promise_followup_prompt(user_id: str, promise: dict) -> list[dict] | None:
-    """拼一条「跟进约定」的菟菚风格消息。"""
-    user = db.get_user(user_id)
-    if not user:
-        return None
-    affection_val = user["affection"] or 0
-    sys_prompt = build_system_prompt(
-        stage=stage_of(affection_val),
-        address=user["nickname_pref"] or "",
-        lover_confirm=bool(user["lover_confirm"]),
-        first_chat=False,
-        affection=affection_val,
-        user_id=user_id,
-    )
-    if promise.get("owner") == "assistant":
-        # P2-03 对称约定：她自己许下的事到点了——坦白进展或已完成，
-        # 不找借口不装没事人；用户不需要为此做任何事，也不许扣用户分。
-        ask = (
-            f"你之前亲口答应过一件事：{promise['content']}。"
-            "现在到了你说好的时候。主动向对方交代这件事——做完了就自然地说结果，"
-            "没做完就坦白进度和下一步补救，别找借口、别装作忘了、更别反过来催对方；"
-            "一句到两句就够，符合当前人格卡的性格与说话方式，别加括号动作。"
-        )
-    else:
-        ask = (
-            f"你一直记着一件事：{promise['content']}。"
-            "现在到了该问问的时候了。主动开口自然地提起这件事——"
-            "像朋友随口问起，不像催债、不像提醒事项、别一板一眼；"
-            "一句到两句就够，符合当前人格卡的性格与说话方式，别加括号动作。"
-        )
-    return [
-        {"role": "system", "content": sys_prompt},
-        {"role": "user", "content": ask},
-    ]
-
-
-async def maybe_follow_up_promise(user_id: str) -> str | None:
-    """到点的约定，菟菚主动问起（每日最多一次，只在用户空闲时）。
-
-    返回投递的消息文本（None = 无需跟进或投递失败）。
-    「在乎」从话术变成行为：她记得你说过的事，并且真的会来问。
-    空闲、原子占位、共享每日额度与失败冷却统一由 _arbited_proactive 仲裁。
-    """
-    if _promise_followed_today(user_id):
-        return None
-    from .userdb import get_due_promises, mark_promise_done
-
-    due = get_due_promises(user_id, datetime.date.today())
-    if not due:
-        return None
-    promise = due[0]
-
-    async def produce() -> str | None:
-        return await _generate_promise_followup(user_id, promise)
-
-    def on_delivered() -> None:
-        mark_promise_done(promise["id"])
-        try:
-            from .relationship_events import record_promise_completed
-
-            record_promise_completed(user_id, promise)
-        except Exception:
-            logger.exception("[主动性] 约定完成事件记录失败（不影响跟进）")
-        try:
-            # P2-04 链式反应：约定跟进完成 → 建「正向回望」链实例（一次，幂等）
-            from .event_chains import on_promise_completed
-
-            on_promise_completed(user_id, promise["id"])
-        except Exception:
-            logger.exception("[主动性] 链式回望建链失败（不影响跟进）")
-        _mark_promise_followed(user_id)
-
-    text = await _arbited_proactive(
-        user_id,
-        source="initiative:promise_followup",
-        idle_minutes=_PROMISE_IDLE_MIN,
-        done_today=lambda: _promise_followed_today(user_id),
-        produce=produce,
-        on_delivered=on_delivered,
-    )
-    if text:
-        logger.info("[主动性] 已跟进约定：{}", promise["content"][:40])
-    return text
-
-
-async def _generate_promise_followup(user_id: str, promise: dict) -> str | None:
-    msgs = _build_promise_followup_prompt(user_id, promise)
-    if not msgs:
-        return None
-    try:
-        text = await chat(msgs, max_tokens=100, temperature=0.85,
-                          thinking=False)  # 小预算：思考会吃光预算
-        return text.strip()[:200] or None
-    except Exception as e:
-        logger.warning("[主动性] 约定跟进生成失败: {}", e)
-        return None
+# ---- 约定跟进（C6）：到点的约定，她主动问起（实现已迁到 initiative_prepare，刀 4A）----
+# 4 个常量与 5 个函数的门面别名统一在上面「主动 Agent / 备料」区建立，此处不再重复定义。
 
 
 # ---- SSE 长连接（实现已迁到 initiative_delivery，刀 1）----
