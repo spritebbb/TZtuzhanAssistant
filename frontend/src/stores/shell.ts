@@ -234,7 +234,13 @@ export const useShellStore = defineStore('shell', () => {
     pushToast({ message, kind })
   }
 
+  /**
+   * 打开抽屉。首启向导与设置弹窗是两套「配置引导」界面：
+   * 同屏会互相遮挡、又都要抢焦点（用户实测反馈的「两套设置窗口叠在一起」），
+   * 所以任何抽屉一打开就先收掉向导；设置弹窗另在 ModalHost 里加递归守卫。
+   */
   function openDrawer(id: DrawerId): void {
+    wizardOpen.value = false
     activeDrawer.value = id
     sidebarOpen.value = false
   }

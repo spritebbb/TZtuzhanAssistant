@@ -59,8 +59,13 @@ _COUNT_MIN, _COUNT_MAX = 1, 50
 _PROXY_BYPASS = frozenset({"off", "direct", "none", "no"})
 
 _MISSING_KEY_MESSAGE = (
-    "未配置 DEEPSEEK_API_KEY（请在环境变量或「扩展 → 联网搜索」插件配置中填写）"
+    "未配置 DEEPSEEK_API_KEY（可在「设置 → 模型」填写 DeepSeek 主 Key 自动复用，"
+    "或在「扩展 → 联网搜索」/ 环境变量 DEEPSEEK_API_KEY 单独配置）"
 )
+
+#: 主 Key 自动复用只认 DeepSeek 自家域名：第三方（硅基流动/OpenAI…）的 Key
+#: 绝不能发给 DeepSeek，否则等于把别人的凭据送到另一个服务商。
+_REUSE_HOST = "deepseek.com"
 
 # ---- 插件配置的只读快照（零 core → plugins 依赖）----
 _PLUGIN_NAME = "web_search"
@@ -169,7 +174,7 @@ def web_search(query: str, max_results: int = 5, *, force_refresh: bool = False)
 
 
 # --------------------------------------------------------------------------- #
-# 参数解析（环境变量 > 插件配置 > 默认值）
+# 参数解析（环境变量 > 插件配置 > 默认值；key 多一层「DeepSeek 域名下的主 Key 复用」）
 # --------------------------------------------------------------------------- #
 
 
@@ -209,11 +214,42 @@ def _plugin_text(values: dict, key: str) -> str:
     return raw.strip() if isinstance(raw, str) else ""
 
 
+def _llm_host(base_url: str) -> str:
+    """``config.llm_base_url`` 的主机名（小写、去尾点）；解析不了返回 ``""``。"""
+    try:
+        host = urlsplit(str(base_url or "").strip()).hostname or ""
+    except ValueError:
+        return ""
+    return host.strip().lower().rstrip(".")
+
+
+def _reusable_llm_key() -> str:
+    """主 Key 自动复用：**仅当**对话模型端点就在 DeepSeek 域名下才复用。
+
+    用户实测反馈：填好 DeepSeek 主 Key 后还要在「扩展 → 联网搜索」再抄一遍
+    才搜得动。这里把「同一家服务商的同一把 Key」接上，但仍守住一条红线——
+    域名不是 DeepSeek（硅基流动 / OpenAI / 空串…）时一律返回空，
+    绝不把第三方 Key 误发给 DeepSeek 搜索。
+    """
+    host = _llm_host(getattr(config, "llm_base_url", ""))
+    if host != _REUSE_HOST and not host.endswith("." + _REUSE_HOST):
+        return ""
+    return str(getattr(config, "llm_api_key", "") or "").strip()
+
+
 def _effective_api_key() -> str:
-    """环境变量优先，其次插件配置。刻意**不**读旧 SEARCH_API_KEY / TAVILY_API_KEY
-    / LLM_API_KEY：把它们默默当搜索 key 用，会让「换了个模型的 key」变成
-    「搜索突然开始花另一个账户的钱」。"""
-    return os.getenv("DEEPSEEK_API_KEY", "").strip() or _plugin_text(_plugin_values(), "api_key")
+    """优先级：环境变量 → 插件配置 → （仅 DeepSeek 域名时）复用主 Key。
+
+    刻意**不**读旧 SEARCH_API_KEY / TAVILY_API_KEY：把它们默默当搜索 key 用，
+    会让「换了个模型的 key」变成「搜索突然开始花另一个账户的钱」。
+    主 Key 复用是同一账户内的显式放宽，所以额外卡死了域名（见
+    :func:`_reusable_llm_key`）。
+    """
+    return (
+        os.getenv("DEEPSEEK_API_KEY", "").strip()
+        or _plugin_text(_plugin_values(), "api_key")
+        or _reusable_llm_key()
+    )
 
 
 def _timeout_setting(value: object) -> int | None:

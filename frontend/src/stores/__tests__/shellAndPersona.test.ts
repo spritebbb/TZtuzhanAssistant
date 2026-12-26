@@ -151,6 +151,18 @@ describe('useShellStore · 外观', () => {
   })
 })
 
+describe('两套设置窗口互斥', () => {
+  it('向导开着时打开设置，向导自动收起（不再叠出第二套配置界面）', () => {
+    const shell = useShellStore()
+    shell.wizardOpen = true
+
+    shell.openDrawer('settings')
+
+    expect(shell.activeDrawer).toBe('settings')
+    expect(shell.wizardOpen).toBe(false)
+  })
+})
+
 describe('usePersonaStore', () => {
   it('切人格即时换装、重置会话键并派发兼容事件', () => {
     const shell = useShellStore()

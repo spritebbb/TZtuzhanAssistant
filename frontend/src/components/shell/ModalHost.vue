@@ -84,8 +84,10 @@ function onPaletteClose(): void {
     @close="shell.closeDrawer()" @request-reset="shell.openDrawer('reset')" />
   <PersonaSwitcher :show="shell.activeDrawer === 'persona'" :disabled="persona.generating"
     @close="shell.closeDrawer()" @switched="persona.switchPersona" />
-  <FirstRunWizard v-if="shell.wizardOpen" :show="shell.wizardOpen" :persona-name="persona.activePersona.name"
-    @close="shell.wizardOpen = false" />
+  <!-- 双保险：store 的 openDrawer 已会收掉向导，这里再按 activeDrawer 守一道，
+       保证「设置」与「首次向导」永不叠显（两套设置窗口互斥）。 -->
+  <FirstRunWizard v-if="shell.wizardOpen && shell.activeDrawer !== 'settings'"
+    :show="shell.wizardOpen" :persona-name="persona.activePersona.name" @close="shell.wizardOpen = false" />
   <AgentPanel v-if="shell.activeDrawer === 'agent'" :show="true" :persona-name="persona.activePersona.name" @close="shell.closeDrawer()" />
   <KnowledgePanel v-if="shell.activeDrawer === 'knowledge'" :show="true" :persona-name="persona.activePersona.name" @close="shell.closeDrawer()" />
   <MemoryPanel v-if="shell.activeDrawer === 'memory'" :show="true" :persona-name="persona.activePersona.name" @close="shell.closeDrawer()" />

@@ -112,6 +112,10 @@ def _base_env(monkeypatch, key: str = "sk-test-route-abcdef") -> None:
     monkeypatch.setattr(s.config, "llm_proxy", "")
     monkeypatch.setattr(s.config, "search_api_key", "")
     monkeypatch.setattr(s.config, "deepseek_search_timeout", 20)
+    # 显式隔离「主 Key 自动复用」通道：本机 .env 里若有真实的 LLM_API_KEY，
+    # 会让下面「缺 key」的断言变成假红（config 在 import 时就吃进了环境变量）。
+    # 需要复用的用例自己把它设回来。
+    monkeypatch.setattr(s.config, "llm_api_key", "")
 
 
 def _write_plugin_config(values: dict) -> None:
@@ -178,8 +182,61 @@ def test_plugin_config_key_used_when_env_absent(monkeypatch) -> None:
     assert calls[0]["headers"]["Authorization"] == "Bearer sk-plugin-key-999999"
 
 
+def test_deepseek_main_key_is_reused_for_search(monkeypatch) -> None:
+    """对话模型就在 DeepSeek 官方域名下时，主 Key 自动当搜索 key 用（免二次配置）。"""
+    _base_env(monkeypatch)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(s.config, "llm_base_url", "https://api.deepseek.com/v1")
+    monkeypatch.setattr(s.config, "llm_api_key", "sk-llm-main-123456")
+    calls = _install_transport(monkeypatch)
+
+    assert s.is_search_configured() is True
+    assert s.web_search("主 Key 复用", 3)
+    assert calls[0]["headers"]["Authorization"] == "Bearer sk-llm-main-123456"
+
+
+@pytest.mark.parametrize("base_url", [
+    "https://api.siliconflow.cn/v1",
+    "https://api.openai.com/v1",
+    "",
+])
+def test_main_key_never_reused_for_non_deepseek_hosts(monkeypatch, base_url: str) -> None:
+    """第三方/空端点绝不复用主 Key：那是把别人的凭据发给 DeepSeek。"""
+    _base_env(monkeypatch)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(s.config, "llm_base_url", base_url)
+    monkeypatch.setattr(s.config, "llm_api_key", "sk-third-party-123456")
+    calls = _install_transport(monkeypatch)
+
+    assert s.is_search_configured() is False, base_url
+    assert s.web_search("不该复用", 3) == []
+    assert calls == [], f"{base_url} 下不该发出任何请求"
+    assert "未配置 DEEPSEEK_API_KEY" in s.last_error(), s.last_error()
+
+
+@pytest.mark.parametrize(("env_key", "plugin_key"), [
+    ("sk-env-wins-123456", ""),
+    ("", "sk-plugin-wins-123456"),
+])
+def test_env_and_plugin_keys_beat_main_key(monkeypatch, env_key: str, plugin_key: str) -> None:
+    """独立配置（环境变量 / 插件 api_key）优先级高于主 Key 复用。"""
+    _base_env(monkeypatch, key=env_key or "sk-test-route-abcdef")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    if env_key:
+        monkeypatch.setenv("DEEPSEEK_API_KEY", env_key)
+    if plugin_key:
+        _write_plugin_config({"api_key": plugin_key})
+    monkeypatch.setattr(s.config, "llm_base_url", "https://api.deepseek.com/v1")
+    monkeypatch.setattr(s.config, "llm_api_key", "sk-llm-main-123456")
+    calls = _install_transport(monkeypatch)
+
+    s.web_search("优先级覆盖主 Key", 3)
+    expected = env_key or plugin_key
+    assert calls[0]["headers"]["Authorization"] == f"Bearer {expected}"
+
+
 def test_legacy_keys_are_not_used(monkeypatch) -> None:
-    """旧 SEARCH_API_KEY / TAVILY_API_KEY / LLM_API_KEY 都不算数：宁可报缺 key。"""
+    """旧 SEARCH_API_KEY / TAVILY_API_KEY / 旧 search_api_key 都不算数：宁可报缺 key。"""
     _base_env(monkeypatch)
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.setenv("SEARCH_API_KEY", "sk-bocha-legacy-123456")

@@ -153,8 +153,11 @@ def suite_meta_search_status_matches_real_fallback(monkeypatch):
     # 真实判定（不 patch 中间层）：插件配置里填了 api_key 才算配好
     monkeypatch.setattr(meta.config, "search_enabled", True)
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    # 主 Key 自动复用（DeepSeek 域名下 config.llm_api_key 可直接当搜索 key）：
+    # 本机 .env 填过 LLM_API_KEY，不清掉的话「一处 key 都没配」这个前提就不成立。
+    monkeypatch.setattr(meta.config, "llm_api_key", "")
     core_search.clear_cache()
-    assert meta._tool_status()["search"] is False, "环境变量与插件配置都没有 key"
+    assert meta._tool_status()["search"] is False, "环境变量、插件配置与主 Key 都没有 key"
 
     path = Path(meta.config.data_dir) / "plugin_configs.json"
     path.write_text('{"web_search": {"api_key": "sk-plugin-only-123456"}}', encoding="utf-8")

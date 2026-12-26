@@ -190,6 +190,9 @@ def test_web_search_tool_formats_evidence(plugin_module, monkeypatch) -> None:
 
 def test_config_api_roundtrip_invalidates_search_cache(plugin_module, monkeypatch) -> None:
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    # 本机 .env 若填了 LLM_API_KEY，DeepSeek 域名下会「主 Key 自动复用」，
+    # 那样初始态就已经算配好了——显式清掉，断言才测的是插件配置这条路。
+    monkeypatch.setattr(core_search.config, "llm_api_key", "")
     core_search.clear_cache()
     assert core_search.is_search_configured() is False, "初始态不该有 key"
 

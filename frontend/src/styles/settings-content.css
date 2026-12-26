@@ -266,6 +266,73 @@
   min-width: 0;
 }
 
+/* ───────────── 服务商快捷预设 ─────────────
+   模型页首屏的三颗预设按钮：只填地址与模型名，不碰已填的 API Key。
+   行内按钮自带换行（窄屏 360px 下三颗放不下也不横向溢出弹窗）。 */
+
+.settings-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.settings-presets > .settings-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ───────────── 低频高级项折叠 ─────────────
+   模型页把温度/单价/生图/识图/记忆检索收进默认闭合的 <details>：
+   summary 当分组标题用（语义 Token，与 .settings-group 区分：这里不画分隔线，
+   避免四层折叠叠出四条横线）；展开后内容按普通表单行排。 */
+
+.settings-fold {
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-subtle);
+}
+
+.settings-fold > summary {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+  font-weight: 600;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.settings-fold > summary:hover {
+  color: var(--text-primary);
+}
+
+.settings-fold[open] > summary {
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  color: var(--text-brand);
+}
+
+.settings-fold > summary:focus-visible {
+  outline: 2px solid var(--brand-solid);
+  outline-offset: 1px;
+}
+
+/* 展开后的内容：左右缩进一层与 summary 对齐，上下用统一外边距代替 flex gap
+   （details 不能安全地变成 flex 容器，summary 会跟着错位） */
+.settings-fold > *:not(summary) {
+  margin: 0 var(--space-3) var(--space-2);
+}
+
+.settings-fold > .settings-group {
+  margin-top: var(--space-2);
+}
+
 /* ───────────── 外观与主题工坊 ───────────── */
 
 .settings-preset-grid {
