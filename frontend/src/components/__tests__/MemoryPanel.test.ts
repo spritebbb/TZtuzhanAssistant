@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -45,6 +46,14 @@ vi.mock('../../api/relationship', () => ({
   sealMemories: vi.fn(),
   sealFileName: vi.fn((at: string) => `sealing-${(at || '').slice(0, 10) || 'bundle'}.json`),
 }))
+
+/** Slice 3.4：抽屉改成按 Tab 懒挂载，非首屏内容要先切到对应 Tab 再断言 */
+async function openTab(wrapper: VueWrapper, label: string): Promise<void> {
+  const tab = wrapper.findAll('[role="tab"]').find(node => node.text().includes(label))
+  if (!tab) throw new Error(`找不到 Tab：${label}`)
+  await tab.trigger('click')
+  await flushPromises()
+}
 
 const fact: FactItem = {
   id: 7,
@@ -201,8 +210,7 @@ describe('MemoryPanel', () => {
     await flushPromises()
 
     // 反馈记录 tab（38项#32）加入后 tab 顺序变化：按文案定位「带走 / 恢复」
-    const backupTab = wrapper.findAll('.tab-row button').find((b) => b.text().includes('带走'))!
-    await backupTab.trigger('click')
+    await openTab(wrapper, '带走')
     expect(wrapper.find('a[href="/api/relationship/export"]').exists()).toBe(true)
 
     const bundle = { kind: 'tuzhan-relationship-bundle', data: {} }
@@ -233,8 +241,7 @@ describe('MemoryPanel', () => {
     const wrapper = mount(MemoryPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
-    await wrapper.get('.tab-row button:nth-child(2)').trigger('click')
-    await flushPromises()
+    await openTab(wrapper, '了解')
 
     expect(getHerProfile).toHaveBeenCalled()
     expect(wrapper.text()).toContain('她喜欢')
@@ -259,8 +266,7 @@ describe('MemoryPanel', () => {
     const wrapper = mount(MemoryPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
-    await wrapper.get('.tab-row button:nth-child(2)').trigger('click')
-    await flushPromises()
+    await openTab(wrapper, '了解')
 
     const card = wrapper.findAll('article.profile-card')
       .find((c) => c.text().includes('她观察到你说话的习惯'))!
@@ -276,9 +282,7 @@ describe('MemoryPanel', () => {
     const wrapper = mount(MemoryPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
-    const feedbackTab = wrapper.findAll('.tab-row button').find((b) => b.text().includes('反馈记录'))!
-    await feedbackTab.trigger('click')
-    await flushPromises()
+    await openTab(wrapper, '反馈记录')
 
     expect(getLearningCandidates).toHaveBeenCalled()
     expect(wrapper.text()).toContain('他：帮我看看代码｜她：没什么问题呀')
@@ -299,5 +303,35 @@ describe('MemoryPanel', () => {
     await flushPromises()
     expect(revokeLearningCandidate).toHaveBeenCalledWith(11)
     expect(wrapper.text()).toContain('还没有反馈记录')
+  })
+
+  // Slice 3.4 懒加载门禁：打开抽屉只打「她记住的」这一路接口，别的时间线一律不许提前拉。
+  it('按 Tab 懒加载：未切换到的 Tab 不会提前发请求', async () => {
+    const { previewRestore } = await import('../../api/relationship')
+    vi.mocked(previewRestore).mockClear()
+    const wrapper = mount(MemoryPanel, { props: { show: true, personaName: '菟菚' } })
+    await flushPromises()
+
+    expect(getFacts).toHaveBeenCalledTimes(1)
+    expect(getHerProfile).not.toHaveBeenCalled()
+    expect(getInteractionStyle).not.toHaveBeenCalled()
+    expect(getLearningCandidates).not.toHaveBeenCalled()
+    expect(previewRestore).not.toHaveBeenCalled()
+
+    // 了解她：只新增画像与互动偏好，反馈记录仍然安静
+    await openTab(wrapper, '了解')
+    expect(getHerProfile).toHaveBeenCalledTimes(1)
+    expect(getInteractionStyle).toHaveBeenCalledTimes(1)
+    expect(getLearningCandidates).not.toHaveBeenCalled()
+
+    // 反馈记录：这时才拉学习候选，且不再重复拉画像
+    await openTab(wrapper, '反馈记录')
+    expect(getLearningCandidates).toHaveBeenCalledTimes(1)
+    expect(getHerProfile).toHaveBeenCalledTimes(1)
+
+    // 带走 / 恢复：只渲染导出链接，恢复预览要等用户选文件才发
+    await openTab(wrapper, '带走')
+    expect(previewRestore).not.toHaveBeenCalled()
+    expect(wrapper.find('a[href="/api/relationship/export"]').exists()).toBe(true)
   })
 })

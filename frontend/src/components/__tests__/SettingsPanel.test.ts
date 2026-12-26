@@ -1,5 +1,7 @@
 // NP-06 设置面板宠物开关回显回归：此前 petOn 恒初始化 false，
 // 宠物实际开着时开关显示关闭，再点一次会误关。现在打开设置即查询真实状态。
+// Phase 3 · Slice 3.5：设置拆成双栏 5 分类后，非「模型配置」的目标控件要先切分类再断言
+// （业务意图不变：打开设置 → 目标开关回显真实状态 / 备份状态可见 / 保存提交新单价）。
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -45,6 +47,18 @@ vi.mock('../../utils/tts', () => ({
 
 import SettingsPanel from '../SettingsPanel.vue'
 
+/** 切到指定分类页签（标签里带 emoji 前缀，用包含匹配避开字形差异） */
+interface TabHost {
+  findAll: (selector: string) => { text: () => string; trigger: (event: string) => Promise<void> }[]
+}
+
+async function switchTab(wrapper: TabHost, keyword: string): Promise<void> {
+  const tab = wrapper.findAll('[role="tab"]').find(node => node.text().includes(keyword))
+  expect(tab, `找不到分类页签：${keyword}`).toBeTruthy()
+  await tab!.trigger('click')
+  await flushPromises()
+}
+
 describe('SettingsPanel 宠物开关状态回显（NP-06）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -64,6 +78,8 @@ describe('SettingsPanel 宠物开关状态回显（NP-06）', () => {
     await flushPromises()
 
     expect(petBridge.getPetState).toHaveBeenCalled()
+    // 桌面宠物开关在「陪伴与外观」分类里
+    await switchTab(wrapper, '陪伴与外观')
     const checkbox = wrapper.get('input[aria-label="桌面宠物"]')
     expect((checkbox.element as HTMLInputElement).checked).toBe(true)
   })
@@ -77,6 +93,7 @@ describe('SettingsPanel 宠物开关状态回显（NP-06）', () => {
     await wrapper.setProps({ show: true })
     await flushPromises()
 
+    await switchTab(wrapper, '陪伴与外观')
     const checkbox = wrapper.get('input[aria-label="桌面宠物"]')
     expect((checkbox.element as HTMLInputElement).checked).toBe(false)
   })
@@ -107,13 +124,14 @@ describe('SettingsPanel 宠物开关状态回显（NP-06）', () => {
     await wrapper.setProps({ show: true })
     await flushPromises()
 
+    // 默认分类就是「模型配置」，单价字段开箱可见
     const inputField = wrapper.get('input[aria-label="输入单价（元每百万token）"]')
     const outputField = wrapper.get('input[aria-label="输出单价（元每百万token）"]')
     expect((inputField.element as HTMLInputElement).value).toBe('2')
     expect((outputField.element as HTMLInputElement).value).toBe('8')
 
     await inputField.setValue('3.5')
-    // 触发保存（按文本精确定位，面板内其他区域也有 .btn 按钮）
+    // 触发保存（按文本精确定位，面板内其他区域也有按钮）
     const saveBtn = wrapper.findAll('button').find((b) => b.text() === '保存')
     expect(saveBtn).toBeTruthy()
     await saveBtn!.trigger('click')
@@ -143,6 +161,8 @@ describe('SettingsPanel 宠物开关状态回显（NP-06）', () => {
     await flushPromises()
 
     expect(getBackupStatus).toHaveBeenCalled()
+    // 备份状态在「数据与安全」分类里
+    await switchTab(wrapper, '数据与安全')
     expect(wrapper.text()).toContain('最新备份校验通过')
 
     const backupBtn = wrapper.findAll('button').find((b) => b.text() === '立即备份')
@@ -173,9 +193,12 @@ describe('SettingsPanel 宠物开关状态回显（NP-06）', () => {
     )
     await wrapper.setProps({ show: true })
     await flushPromises()
+    await switchTab(wrapper, '数据与安全')
 
-    const line = wrapper.get('[role="status"]')
-    expect(line.text()).toContain('5 天前')
-    expect(line.attributes('style')).toContain('#d9a441')
+    const line = wrapper.findAll('[role="status"]').find(node => node.text().includes('天前'))
+    expect(line, '备份状态行未渲染').toBeTruthy()
+    expect(line!.text()).toContain('5 天前')
+    // 裸 #hex 已按本片护栏清掉，改为语义 Token 下的 .is-stale 状态类
+    expect(line!.classes()).toContain('is-stale')
   })
 })

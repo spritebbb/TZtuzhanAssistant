@@ -56,10 +56,19 @@ describe('SettingsPanel 桌面四件套（NP-10）', () => {
     )
   }
 
-  it('桌面壳：桌面区渲染，置顶/自启/热键回显真实状态', async () => {
-    const wrapper = mountPanel()
+  /** Phase 3 · Slice 3.5：桌面四件套在「陪伴与外观」分类页，先切过去再断言 */
+  async function openCompanionTab(wrapper: ReturnType<typeof mountPanel>) {
     await wrapper.setProps({ show: true })
     await flushPromises()
+    const tab = wrapper.findAll('[role="tab"]').find(node => node.text().includes('陪伴与外观'))
+    expect(tab).toBeTruthy()
+    await tab!.trigger('click')
+    await flushPromises()
+  }
+
+  it('桌面壳：桌面区渲染，置顶/自启/热键回显真实状态', async () => {
+    const wrapper = mountPanel()
+    await openCompanionTab(wrapper)
 
     expect(electronBridge.getAlwaysOnTop).toHaveBeenCalled()
     expect((wrapper.get('input[aria-label="窗口置顶"]').element as HTMLInputElement).checked).toBe(true)
@@ -71,8 +80,7 @@ describe('SettingsPanel 桌面四件套（NP-10）', () => {
 
   it('切换置顶经桥并更新回显；热键保存失败提示占用回退', async () => {
     const wrapper = mountPanel()
-    await wrapper.setProps({ show: true })
-    await flushPromises()
+    await openCompanionTab(wrapper)
 
     await wrapper.get('input[aria-label="窗口置顶"]').setValue(false)
     await flushPromises()
@@ -89,8 +97,7 @@ describe('SettingsPanel 桌面四件套（NP-10）', () => {
   it('网页形态（无 electronAPI）：桌面区整体不渲染', async () => {
     delete (window as unknown as Record<string, unknown>).electronAPI
     const wrapper = mountPanel()
-    await wrapper.setProps({ show: true })
-    await flushPromises()
+    await openCompanionTab(wrapper)
 
     expect(wrapper.find('input[aria-label="窗口置顶"]').exists()).toBe(false)
     expect(wrapper.find('select[aria-label="全局召唤快捷键"]').exists()).toBe(false)

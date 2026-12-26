@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -110,6 +111,14 @@ const mockedTuzhanTurn = vi.mocked(requestTuzhanTurn)
 const mockedLists = vi.mocked(listLists)
 const mockedStartList = vi.mocked(startList)
 const mockedAddItem = vi.mocked(addListItem)
+
+/** Slice 3.4：抽屉改成按 Tab 懒挂载，非首屏内容要先切到对应 Tab 再断言 */
+async function openTab(wrapper: VueWrapper, label: string): Promise<void> {
+  const tab = wrapper.findAll('[role="tab"]').find(node => node.text().includes(label))
+  if (!tab) throw new Error(`找不到 Tab：${label}`)
+  await tab.trigger('click')
+  await flushPromises()
+}
 
 function sharedList(overrides: Partial<SharedList> = {}): SharedList {
   return {
@@ -268,6 +277,7 @@ describe('ActivityPanel', () => {
   it('starts an observation log and records one entry', async () => {
     const wrapper = mount(ActivityPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+    await openTab(wrapper, '观察日志')
 
     const inputs = wrapper.findAll('.observation-detail, .goal-create input')
     const titleInput = inputs[inputs.length - 1]
@@ -301,6 +311,7 @@ describe('ActivityPanel', () => {
   it('creates a shared goal with an explicit next small step', async () => {
     const wrapper = mount(ActivityPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+    await openTab(wrapper, '共同目标')
 
     await wrapper.get('.goal-section .open-bookshelf').trigger('click')
     const inputs = wrapper.findAll('.goal-create input[type="text"], .goal-create input:not([type])')
@@ -385,6 +396,7 @@ describe('ActivityPanel', () => {
     )
     const wrapper = mount(ActivityPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+    await openTab(wrapper, '共创')
 
     await wrapper.get('.writing-section .open-bookshelf').trigger('click')
     const titleInput = wrapper.get('.writing-section .goal-create input').element as HTMLInputElement
@@ -423,6 +435,7 @@ describe('ActivityPanel', () => {
     )
     const wrapper = mount(ActivityPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+    await openTab(wrapper, '共创')
 
     await wrapper.get('.activity-list.goal-list button').trigger('click')
     await flushPromises()
@@ -445,6 +458,7 @@ describe('ActivityPanel', () => {
     )
     const wrapper = mount(ActivityPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+    await openTab(wrapper, '共同清单')
 
     await wrapper.get('.list-section .open-bookshelf').trigger('click')
     await wrapper.get('.list-section .goal-create input').setValue('换季歌单')
@@ -478,5 +492,37 @@ describe('ActivityPanel', () => {
 
     expect(wrapper.text()).toContain('共同书摘')
     expect(wrapper.text()).toContain('这里像是一种主动的寻找')
+  })
+
+  // Slice 3.4 懒加载门禁：打开抽屉只打当前 Tab 的接口，切走前别的 Tab 一个请求都不许发。
+  it('请求只在当前激活的 Tab 发出，未切换到的 Tab 不提前打接口', async () => {
+    const wrapper = mount(ActivityPanel, { props: { show: true, personaName: '菟菚' } })
+    await flushPromises()
+
+    // 首屏 = 共读：只许共读列表 + 书架文档两个请求
+    expect(mockedList).toHaveBeenCalledTimes(1)
+    expect(mockedDocuments).toHaveBeenCalledTimes(1)
+    expect(mockedGoals).not.toHaveBeenCalled()
+    expect(mockedWritings).not.toHaveBeenCalled()
+    expect(mockedLists).not.toHaveBeenCalled()
+    expect(listObservations).not.toHaveBeenCalled()
+
+    // 切到共同目标：只新增目标这一路请求，共创/清单/观察仍然安静
+    await openTab(wrapper, '共同目标')
+    expect(mockedGoals).toHaveBeenCalledTimes(1)
+    expect(mockedWritings).not.toHaveBeenCalled()
+    expect(mockedLists).not.toHaveBeenCalled()
+    expect(listObservations).not.toHaveBeenCalled()
+
+    // 再切到观察日志：只有观察这一路被拉起
+    await openTab(wrapper, '观察日志')
+    expect(listObservations).toHaveBeenCalledTimes(1)
+    expect(mockedWritings).not.toHaveBeenCalled()
+    expect(mockedLists).not.toHaveBeenCalled()
+
+    // 切到清单：清单请求这时才发
+    await openTab(wrapper, '共同清单')
+    expect(mockedLists).toHaveBeenCalledTimes(1)
+    expect(mockedWritings).not.toHaveBeenCalled()
   })
 })

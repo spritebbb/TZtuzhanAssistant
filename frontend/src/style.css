@@ -3,6 +3,24 @@
    —— 细藤缠绕 · 温润坚韧 · 我寄生予万物，也联结着万物
 */
 
+/* ================= 设计系统三层 Token（Phase 3 · Slice 3.1） =================
+   1 primitives 原子层：原始色阶 / 间距 / 圆角 / 字号 / z-index / 缓动
+   2 themes     语义层：10 套预设 × 亮暗 = 20 组合，45 个语义 Token，WCAG AA 门禁
+   3 components 组件层：气泡 / 岛屿 Token + 历史孤儿变量兼容映射
+   4 glass      工具类：.glass-rail / .glass-island / .glass-drawer / .glass-modal / .velvet-bubble
+   下面保留的 :root / .theme-light 仍是当前业务组件的实际取值来源（Slice 3.2~3.5 逐步迁移）。
+*/
+@import './styles/primitives.css';
+@import './styles/themes.css';
+@import './styles/components.css';
+@import './styles/glass.css';
+/* 5 panel-content 抽屉内容层（Slice 3.4）：三个业务抽屉拆 Tab 后的内容样式，
+   统一收在 .panel-tab 前缀下，零裸色值 —— 组件文件里不再堆 <style> */
+@import './styles/panel-content.css';
+/* 6 settings-content 设置弹窗内容层（Slice 3.5）：双栏 5 分类设置模态窗与其面板的样式，
+   统一收在 .settings 前缀下，零裸色值 —— 面板文件里不再堆 <style> */
+@import './styles/settings-content.css';
+
 * {
   margin: 0;
   padding: 0;
@@ -143,6 +161,17 @@
   --primary-deep: #526b3f;
   --primary-soft: rgba(104, 132, 76, 0.11);
   --primary-text: #526b3f;
+
+  /* Slice 3.1：亮色补齐暗色里已有、亮色漏掉的三件套（此前亮色直接吃暗色粉紫 accent） */
+  --accent: #b56576;
+  --accent-light: #d48c9c;
+  --accent-deep: #8e4656;
+
+  /* Slice 3.1：历史孤儿变量在亮色下的显式取值（dark 由 styles/components.css 提供） */
+  --bg-main: #f8f3e7;
+  --text-muted: #65704e;
+  --surface-2: #eee8d8;
+  --room-wall: #f8f3e7;
 
   --danger: #c96a4c;
   --danger-soft: rgba(201, 106, 76, 0.08);

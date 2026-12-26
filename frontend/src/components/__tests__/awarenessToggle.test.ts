@@ -55,10 +55,19 @@ describe('桌面感知开关（NP-14）', () => {
     )
   }
 
-  it('开关渲染 + 隐私说明文案（不看窗口内容）', async () => {
-    const wrapper = mountPanel()
+  /** Phase 3 · Slice 3.5：桌面感知开关在「陪伴与外观」分类页，先切过去再断言 */
+  async function openCompanionTab(wrapper: ReturnType<typeof mountPanel>) {
     await wrapper.setProps({ show: true })
     await flushPromises()
+    const tab = wrapper.findAll('[role="tab"]').find(node => node.text().includes('陪伴与外观'))
+    expect(tab).toBeTruthy()
+    await tab!.trigger('click')
+    await flushPromises()
+  }
+
+  it('开关渲染 + 隐私说明文案（不看窗口内容）', async () => {
+    const wrapper = mountPanel()
+    await openCompanionTab(wrapper)
 
     const box = wrapper.get('input[aria-label="启用桌面感知"]')
     expect((box.element as HTMLInputElement).checked).toBe(false) // 默认关
@@ -67,10 +76,10 @@ describe('桌面感知开关（NP-14）', () => {
 
   it('开启后保存以 0/1 提交', async () => {
     const wrapper = mountPanel()
-    await wrapper.setProps({ show: true })
-    await flushPromises()
+    await openCompanionTab(wrapper)
 
     await wrapper.get('input[aria-label="启用桌面感知"]').setValue(true)
+    // 保存键在弹窗页脚，切页签后依然在场（表单状态在壳层，不会随页签丢失）
     const saveBtn = wrapper.findAll('button').find((b) => b.text() === '保存')
     await saveBtn!.trigger('click')
     await flushPromises()

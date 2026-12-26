@@ -1,0 +1,114 @@
+/* ===== Layer 1 · 原子层（Primitives）=====
+   只保存"没有语义"的原始值：色阶 / 间距 / 圆角 / 字号 / 层级 / 缓动。
+   规则：主题层与组件层不得直接写死数值，必须引用本层或语义层 Token。
+   ———— 色阶登记表 ————
+   whale-*  : 深海鲸蓝（大肥鱼 / DeepSeek 系主色阶）
+   cyan-*   : 电子青（状态与强调辅色）
+   vine-*   : 菟丝子藤蔓绿（菟菚主题主色阶，与既有 style.css 同值）
+   flower-* : 花朵暖金（菟菚主题次色阶）
+   cream*   : 米白纸张（温室晨光底色）
+   snow-*   : 冷白中性阶（浅色 UI 底板）
+   ink-*    : 墨黑中性阶（深色 UI 底板）
+   pure-white : 纯白（亮色文字/底色的唯一来源）
+*/
+
+:root {
+  /* —— 深海鲸蓝 —— */
+  --whale-50: #eff6ff;
+  --whale-100: #dbeafe;
+  --whale-200: #bfdbfe;
+  --whale-300: #93c5fd;
+  --whale-400: #60a5fa;
+  --whale-500: #3b82f6;
+  --whale-600: #2563eb;
+  --whale-700: #1d4ed8;
+  --whale-800: #1e3a8a;
+  --whale-900: #10224a;
+  --whale-950: #061024;
+
+  /* —— 电子青 —— */
+  --cyan-400: #22d3ee;
+  --cyan-600: #0891b2;
+  --cyan-700: #0e7490;
+
+  /* —— 菟丝子藤蔓绿（暗 → 亮）—— */
+  --vine-900: #141a10;
+  --vine-800: #1c2417;
+  --vine-750: #222b1c;
+  --vine-700: #2a3422;
+  --vine-650: #35412a;
+  --vine-600: #415231;
+  --vine-500: #55683f;
+  --vine-400: #6f854d;
+  --vine-300: #8ba566;
+  --vine-200: #a9c07f;
+  --vine-100: #c6d89b;
+
+  /* —— 花朵暖金 —— */
+  --flower-500: #bd8a3c;
+  --flower-400: #d9a860;
+  --flower-300: #e6bf80;
+  --flower-200: #f4e5c4;
+
+  /* —— 米白纸张 —— */
+  --cream: #f2ecdf;
+  --cream-100: #faf7ef;
+  --cream-dim: #e6dfcc;
+
+  /* —— 冷白中性阶 —— */
+  --snow-50: #fdfcfb;
+  --snow-100: #f7f6f3;
+  --snow-200: #eeede8;
+  --snow-300: #e2e0d9;
+  --snow-400: #c9c7c0;
+
+  /* —— 墨黑中性阶 —— */
+  --ink-600: #3a3f4a;
+  --ink-700: #2b2f38;
+  --ink-800: #1a1c22;
+  --ink-900: #111318;
+  --ink-950: #090a0f;
+
+  --pure-white: #ffffff;
+
+  /* —— 间距（4 的倍数，逐级放大）—— */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  /* —— 圆角 —— */
+  --radius-xs: 6px;
+  --radius-sm: 11px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --radius-xl: 28px;
+  --radius-full: 999px;
+
+  /* —— 字号 —— */
+  --font-xs: 0.72rem;
+  --font-sm: 0.82rem;
+  --font-md: 0.92rem;
+  --font-lg: 1.05rem;
+  --font-xl: 1.25rem;
+
+  /* —— Z-index 层级（自底向上，任何新层必须插进这条链，不许自造魔法数字）—— */
+  --z-wallpaper: 0;
+  --z-canvas: 10;
+  --z-rail: 100;
+  --z-island: 400;
+  --z-drawer: 800;
+  --z-modal: 1000;
+  --z-overlay: 1500;
+  --z-popover: 1800;
+  --z-toast: 2200;
+
+  /* —— 缓动曲线 —— */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}

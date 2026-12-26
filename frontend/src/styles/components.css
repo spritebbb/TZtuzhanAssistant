@@ -1,0 +1,44 @@
+/* ===== Layer 3 · 组件层（Component Tokens）=====
+   只描述"某个组件长什么样"，值必须来自语义层（themes.css），不许写死颜色。
+   同时接管历史孤儿变量（--bg-main / --text-muted / --surface-2 / --room-wall），
+   让 Slice 3.2~3.5 改造旧组件时不必一次性改名。
+*/
+
+:root {
+  /* —— 对话气泡 —— */
+  --bubble-bot-bg: var(--surface-glass-bubble);
+  --bubble-bot-text: var(--text-primary);
+  --bubble-bot-stripe: var(--brand-soft);
+  --bubble-bot-stripe-muted: var(--border-subtle);
+  --bubble-user-bg: linear-gradient(135deg, var(--brand-solid), var(--brand-solid-active));
+  --bubble-user-bg-hover: linear-gradient(135deg, var(--brand-solid-hover), var(--brand-solid));
+  --bubble-user-text: var(--text-on-brand);
+
+  /* —— 岛屿式容器（输入栏 / 悬浮面板 / 工具条）—— */
+  --island-bg: var(--surface-glass-island);
+  --island-border: var(--border-glass);
+  --island-shadow: var(--shadow-glass-md);
+
+  /* —— 右下角挂件的右侧安全区（桌面端按挂件形态让位，绝不让挂件压住气泡与发送键）—— */
+  --corner-safe-max: clamp(140px, 16vw, 260px);
+  --corner-safe-mid: clamp(96px, 11vw, 180px);
+  --corner-safe-min: 76px;
+
+  /* —— 历史孤儿变量的兼容映射（旧组件仍可直接用）—— */
+  --bg-main: var(--surface-canvas);
+  --surface-2: var(--surface-subtle);
+  --room-wall: var(--surface-canvas);
+  /* --text-muted 已升格为语义 Token（themes.css）。这里保留一份"无 data-color-mode
+     属性时的兜底"，取值与旧 --text-faint 对齐，保证未加属性的旧页面观感不变。 */
+  --text-muted: var(--text-faint);
+}
+
+/* 亮色皮肤下若没有 data-color-mode 属性，仍按旧 class 口径回落 */
+.theme-light {
+  --bubble-user-bg: linear-gradient(135deg, var(--brand-solid), var(--brand-solid-active));
+  --bubble-user-bg-hover: linear-gradient(135deg, var(--brand-solid-hover), var(--brand-solid));
+  --bubble-bot-bg: var(--surface-glass-bubble);
+  --island-bg: var(--surface-glass-island);
+  --island-border: var(--border-glass);
+  --island-shadow: var(--shadow-glass-md);
+}

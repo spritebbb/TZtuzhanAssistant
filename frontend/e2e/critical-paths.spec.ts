@@ -44,7 +44,8 @@ async function openMoreTool(page: Page, name: string | RegExp) {
   await page.getByTitle('更多功能').click()
   const menu = page.getByRole('dialog', { name: '更多功能' })
   await expect(menu).toBeVisible()
-  await menu.getByRole('button', { name }).click()
+  // Slice 3.2 起命令台是 listbox + role="option"（不再是按钮列表）
+  await menu.getByRole('option', { name }).click()
 }
 
 test.afterEach(async ({ request }) => {
@@ -68,7 +69,7 @@ test('opens the application and exposes the companion controls', async ({ page }
   await openApp(page)
   await expect(page.getByTitle('一起做点什么')).toBeVisible()
   await page.getByTitle('更多功能').click()
-  await expect(page.getByRole('dialog', { name: '更多功能' }).getByRole('button', { name: /成长总览/ })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: '更多功能' }).getByRole('option', { name: /成长总览/ })).toBeVisible()
   await expect(page.locator('.presence').filter({ hasText: '陪伴中' })).toBeVisible()
   await expect(page.locator('.portrait-wrap[data-presence="home"]').first()).toBeVisible()
 })
@@ -105,24 +106,27 @@ test('keeps keyboard focus inside dialogs and returns it to the opener', async (
   await page.keyboard.press('Enter')
   const menu = page.getByRole('dialog', { name: '更多功能' })
   await expect(menu).toBeVisible()
-  await expect(menu.getByLabel('查找功能')).toBeFocused()
-  const focusStyle = await menu.getByLabel('查找功能').evaluate(element => {
+  // Slice 3.2：命令台的搜索框 aria-label 是「搜索命令」，候选是 role="option"
+  await expect(menu.getByLabel('搜索命令')).toBeFocused()
+  const focusStyle = await menu.getByLabel('搜索命令').evaluate(element => {
     const style = getComputedStyle(element)
     return { outline: style.outlineStyle, width: Number.parseFloat(style.outlineWidth) }
   })
   expect(focusStyle.outline).not.toBe('none')
   expect(focusStyle.width).toBeGreaterThanOrEqual(2)
 
+  // 命令台里只有搜索框一个可聚焦元素：Tab / Shift+Tab 都必须被陷阱按在对话框内，
+  // 不会漏到背后的工具栏（这正是焦点陷阱要证明的事）
   await page.keyboard.press('Shift+Tab')
-  await expect(menu.getByRole('button', { name: /重新开始/ })).toBeFocused()
+  await expect(menu.getByLabel('搜索命令')).toBeFocused()
   await page.keyboard.press('Tab')
-  await expect(menu.getByLabel('查找功能')).toBeFocused()
+  await expect(menu.getByLabel('搜索命令')).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(menu).toBeHidden()
   await expect(more).toBeFocused()
 
   await more.press('Enter')
-  await menu.getByRole('button', { name: /设置/ }).click()
+  await menu.getByRole('option', { name: /设置/ }).click()
   const settings = page.getByRole('dialog', { name: '设置' })
   await expect(settings).toBeVisible()
   await expect(settings.getByRole('button', { name: '关闭设置' })).toBeFocused()
@@ -184,6 +188,8 @@ test('shows a sealed future letter without exposing its body', async ({ page, re
   await openApp(page)
   await openMoreTool(page, /我们的角落/)
   const dialog = page.getByRole('dialog', { name: '我们的角落' })
+  // Slice 3.4：角落按 Tab 懒加载，来信要显式切到「未来信件」
+  await dialog.getByRole('tab', { name: '未来信件' }).click()
   await expect(dialog.getByText('给 2099 年的我们')).toBeVisible()
   await expect(dialog.getByText('封存中')).toBeVisible()
   await expect(dialog.getByText(secret)).toHaveCount(0)
@@ -207,6 +213,8 @@ test('shows a dual perspective page with both sides visible', async ({ page, req
   await openApp(page)
   await openMoreTool(page, /我们的角落/)
   const dialog = page.getByRole('dialog', { name: '我们的角落' })
+  // Slice 3.4：双视角是独立 Tab，先切过去再断言
+  await dialog.getByRole('tab', { name: '双视角' }).click()
   await expect(dialog.getByText('E2E 双视角：那场雨')).toBeVisible()
   await expect(dialog.getByText('E2E 用户版本：雨里我们只走了五十米。')).toBeVisible()
   await expect(dialog.getByText('E2E 菟菚版本：可那五十米我记到现在。')).toBeVisible()
@@ -279,6 +287,8 @@ test('toggles a feature switch in settings and sees the change persisted', async
 
   // 功能开关面板从 /api/flags 拉取，改动即时落盘（无需点保存）。
   // 选「表达习惯观察」（style_map_enabled）：真实消费方在 pipeline 注入路径。
+  // Slice 3.5：开关收口到「诊断」分类页，先切过去（面板按分类懒挂载，切到才会拉 /api/flags）
+  await settings.getByRole('tab', { name: /诊断/ }).click()
   const flagToggle = settings.getByRole('checkbox', { name: /表达习惯观察/ })
   await expect(flagToggle).toBeVisible()
   const before = await flagToggle.isChecked()
@@ -363,7 +373,7 @@ test('shows observed expression habits and lets the user delete one', async ({ p
   await openApp(page)
   await openMoreTool(page, /记忆与了解她/)
   const memory = page.getByRole('dialog', { name: /记住的事/ })
-  await memory.getByRole('button', { name: /了解/ }).click()
+  await memory.getByRole('tab', { name: /了解/ }).click()
 
   // 「了解她」tab：场景化表达观察区展示种子数据（≥2 次的场景）
   const habitsCard = memory.locator('article.profile-card', { hasText: '她观察到你说话的习惯' })

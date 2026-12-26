@@ -1,0 +1,1037 @@
+/* ===== Layer 2 · 语义层（Semantic Themes）=====
+   基线：暗色对齐 classic-moonlit（月夜温室 v2），亮色对齐 classic-daylit（晨光温室 v2）。
+   之后为 10 套预设 × 亮/暗 = 20 个有效组合各给一份显式定义，
+   每份都与同模式的基线合并成完整的 45 个语义 Token，集合互相 100% 对称。
+   约束：--brand-solid / --text-on-brand / --text-primary / --text-secondary / --text-muted /
+        --surface-elevated / --surface-canvas 必须是 6 位裸 hex，
+        由 styles/__tests__/designTokens.test.ts 做 WCAG 2.1 AA 对比度门禁。
+*/
+
+/* ============================================================
+   基线 · 暗色（= classic-moonlit · 月夜温室 v2）
+   ============================================================ */
+:root,
+[data-color-mode="dark"] {
+  /* —— 壁纸层 —— */
+  --wallpaper-image: none;
+  --wallpaper-fallback-mesh:
+    radial-gradient(900px 520px at 80% -8%, #9f87c02e, transparent 60%),
+    radial-gradient(700px 460px at -6% 106%, #e88fa91f, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_moonlit-v1.jpg');
+  --wallpaper-blur: 18px;
+  --wallpaper-scrim-alpha: 0.52;
+  --wallpaper-scrim-color: #12111c;
+  --wallpaper-vignette:
+    radial-gradient(ellipse at 50% 45%, #12111c38 0%, #12111c85 76%);
+
+  /* —— 面板层 —— */
+  --surface-canvas: #151522;
+  --surface-glass-rail: #1b1a2a;
+  --surface-glass-island: #242236;
+  --surface-glass-bubble: #2a283d;
+  --surface-glass-drawer: #1d1c2e;
+  --surface-elevated: #2b2940;
+  --surface-subtle: #1f1e30;
+  --surface-hover: #2f2d44;
+  --surface-active: #3a3752;
+
+  /* —— 玻璃参数 —— */
+  --glass-blur: 16px;
+  --glass-saturate: 140%;
+  --glass-inner-highlight: #ffffff1f;
+
+  /* —— 文字层 —— */
+  --text-primary: #f1edf7;
+  --text-secondary: #c5bdd3;
+  --text-muted: #a49bba;
+  --text-on-brand: #191727;
+  --text-brand: #d5c4eb;
+
+  /* —— 品牌层 —— */
+  --brand-solid: #a99ac5;
+  --brand-solid-hover: #b9aad3;
+  --brand-solid-active: #978bbb;
+  --brand-soft: #a99ac529;
+  --accent: #e89bb1;
+  --accent-light: #ffd6e2;
+  --accent-deep: #c87592;
+
+  /* —— 描边与焦点 —— */
+  --border-subtle: #dcccef21;
+  --border-strong: #f4b7cb8a;
+  --border-glass: #ffffff29;
+  --ring-focus: #ffd6e2;
+
+  /* —— 投影 —— */
+  --shadow-glass-sm: 0 2px 8px #00000040;
+  --shadow-glass-md: 0 10px 32px #00000059;
+  --shadow-glass-lg: 0 24px 64px #00000073;
+  --widget-drop-shadow: 0 12px 28px #00000066;
+
+  /* —— 状态色 —— */
+  --status-ok: #a7d39c;
+  --status-ok-soft: #a7d39c24;
+  --status-warn: #e6bf80;
+  --status-warn-soft: #e6bf8024;
+  --status-danger: #e08a6d;
+  --status-danger-soft: #e08a6d1f;
+}
+
+/* ============================================================
+   基线 · 亮色（= classic-daylit · 晨光温室 v2）
+   ============================================================ */
+[data-color-mode="light"] {
+  /* —— 壁纸层 —— */
+  --wallpaper-image: none;
+  --wallpaper-fallback-mesh:
+    radial-gradient(920px 540px at 78% -10%, #83996229, transparent 60%),
+    radial-gradient(720px 470px at -6% 104%, #e0b46829, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_daylit-greenhouse-v1.png');
+  --wallpaper-blur: 14px;
+  --wallpaper-scrim-alpha: 0.58;
+  --wallpaper-scrim-color: #fffdf5;
+  --wallpaper-vignette:
+    radial-gradient(ellipse at 50% 42%, #fffdf566 0%, #fffaf094 66%, #f4ecd566 100%);
+
+  /* —— 面板层 —— */
+  --surface-canvas: #f8f3e7;
+  --surface-glass-rail: #f2ecdc;
+  --surface-glass-island: #faf5ea;
+  --surface-glass-bubble: #fffdf7;
+  --surface-glass-drawer: #f7f1e4;
+  --surface-elevated: #fffdf7;
+  --surface-subtle: #f0e9d9;
+  --surface-hover: #ece2cd;
+  --surface-active: #e4d8bf;
+
+  /* —— 玻璃参数 —— */
+  --glass-blur: 14px;
+  --glass-saturate: 120%;
+  --glass-inner-highlight: #ffffffb3;
+
+  /* —— 文字层 —— */
+  --text-primary: #2f3b26;
+  --text-secondary: #4e5f3b;
+  --text-muted: #5f6f49;
+  --text-on-brand: #ffffff;
+  --text-brand: #46603a;
+
+  /* —— 品牌层 —— */
+  --brand-solid: #526b3f;
+  --brand-solid-hover: #5f7c49;
+  --brand-solid-active: #46603a;
+  --brand-soft: #526b3f1f;
+  --accent: #b56576;
+  --accent-light: #d48c9c;
+  --accent-deep: #8e4656;
+
+  /* —— 描边与焦点 —— */
+  --border-subtle: #677c4b2e;
+  --border-strong: #c4925252;
+  --border-glass: #ffffffb3;
+  --ring-focus: #526b3f;
+
+  /* —— 投影 —— */
+  --shadow-glass-sm: 0 2px 10px #564f311a;
+  --shadow-glass-md: 0 12px 36px #564f3129;
+  --shadow-glass-lg: 0 24px 64px #564f3138;
+  --widget-drop-shadow: 0 12px 28px #564f3133;
+
+  /* —— 状态色 —— */
+  --status-ok: #3f7a2e;
+  --status-ok-soft: #3f7a2e1a;
+  --status-warn: #8a6110;
+  --status-warn-soft: #8a61101a;
+  --status-danger: #b0492f;
+  --status-danger-soft: #b0492f14;
+}
+
+/* ============================================================
+   1 · classic-moonlit（菟菚 · 月夜温室 v2）
+   ============================================================ */
+[data-theme="classic-moonlit"][data-color-mode="light"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(920px 540px at 80% -8%, #a99ac53d, transparent 60%),
+    radial-gradient(700px 460px at -6% 106%, #e89bb12e, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_moonlit-v1.jpg');
+  --wallpaper-scrim-color: #f7f2fc;
+  --surface-canvas: #f7f3fb;
+  --surface-glass-rail: #f1ecf8;
+  --surface-glass-island: #f7f2fc;
+  --surface-glass-bubble: #fffdfe;
+  --surface-glass-drawer: #f6f1fb;
+  --surface-elevated: #fffdfe;
+  --surface-subtle: #efe9f7;
+  --surface-hover: #eadff4;
+  --surface-active: #e2d5ef;
+  --text-primary: #241c2f;
+  --text-secondary: #4a3f5c;
+  --text-muted: #6a5d7d;
+  --text-on-brand: #ffffff;
+  --text-brand: #6b4f85;
+  --brand-solid: #775c91;
+  --brand-solid-hover: #85689f;
+  --brand-solid-active: #664e7e;
+  --brand-soft: #775c9124;
+  --accent: #b56576;
+  --accent-light: #d48c9c;
+  --accent-deep: #8e4656;
+  --border-subtle: #241c2f14;
+  --border-strong: #775c9155;
+  --border-glass: #ffffffb3;
+  --ring-focus: #775c91;
+  --shadow-glass-sm: 0 2px 10px #241c2f14;
+  --shadow-glass-md: 0 12px 36px #241c2f1f;
+  --shadow-glass-lg: 0 24px 64px #241c2f29;
+  --widget-drop-shadow: 0 12px 28px #241c2f26;
+  --status-ok: #2b6e3f;
+  --status-ok-soft: #2b6e3f1a;
+  --status-warn: #8a6110;
+  --status-warn-soft: #8a61101a;
+  --status-danger: #a83b45;
+  --status-danger-soft: #a83b4514;
+}
+
+[data-theme="classic-moonlit"][data-color-mode="dark"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(900px 520px at 80% -8%, #9f87c02e, transparent 60%),
+    radial-gradient(700px 460px at -6% 106%, #e88fa91f, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_moonlit-v1.jpg');
+  --wallpaper-scrim-color: #12111c;
+  --surface-canvas: #151522;
+  --surface-glass-rail: #1b1a2a;
+  --surface-glass-island: #242236;
+  --surface-glass-bubble: #2a283d;
+  --surface-glass-drawer: #1d1c2e;
+  --surface-elevated: #2b2940;
+  --surface-subtle: #1f1e30;
+  --surface-hover: #2f2d44;
+  --surface-active: #3a3752;
+  --text-primary: #f1edf7;
+  --text-secondary: #c5bdd3;
+  --text-muted: #a49bba;
+  --text-on-brand: #191727;
+  --text-brand: #d5c4eb;
+  --brand-solid: #a99ac5;
+  --brand-solid-hover: #b9aad3;
+  --brand-solid-active: #978bbb;
+  --brand-soft: #a99ac529;
+  --accent: #e89bb1;
+  --accent-light: #ffd6e2;
+  --accent-deep: #c87592;
+  --border-subtle: #dcccef21;
+  --border-strong: #f4b7cb8a;
+  --border-glass: #ffffff29;
+  --ring-focus: #ffd6e2;
+  --shadow-glass-sm: 0 2px 8px #00000040;
+  --shadow-glass-md: 0 10px 32px #00000059;
+  --shadow-glass-lg: 0 24px 64px #00000073;
+  --widget-drop-shadow: 0 12px 28px #00000066;
+  --status-ok: #a7d39c;
+  --status-ok-soft: #a7d39c24;
+  --status-warn: #e6bf80;
+  --status-warn-soft: #e6bf8024;
+  --status-danger: #e08a6d;
+  --status-danger-soft: #e08a6d1f;
+}
+
+/* ============================================================
+   2 · classic-daylit（菟菚 · 晨光温室 v2）
+   ============================================================ */
+[data-theme="classic-daylit"][data-color-mode="light"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(920px 540px at 78% -10%, #83996229, transparent 60%),
+    radial-gradient(720px 470px at -6% 104%, #e0b46829, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_daylit-greenhouse-v1.png');
+  --wallpaper-scrim-color: #fffdf5;
+  --surface-canvas: #f8f3e7;
+  --surface-glass-rail: #f2ecdc;
+  --surface-glass-island: #faf5ea;
+  --surface-glass-bubble: #fffdf7;
+  --surface-glass-drawer: #f7f1e4;
+  --surface-elevated: #fffdf7;
+  --surface-subtle: #f0e9d9;
+  --surface-hover: #ece2cd;
+  --surface-active: #e4d8bf;
+  --text-primary: #2f3b26;
+  --text-secondary: #4e5f3b;
+  --text-muted: #5f6f49;
+  --text-on-brand: #ffffff;
+  --text-brand: #46603a;
+  --brand-solid: #526b3f;
+  --brand-solid-hover: #5f7c49;
+  --brand-solid-active: #46603a;
+  --brand-soft: #526b3f1f;
+  --accent: #b56576;
+  --accent-light: #d48c9c;
+  --accent-deep: #8e4656;
+  --border-subtle: #677c4b2e;
+  --border-strong: #c4925252;
+  --border-glass: #ffffffb3;
+  --ring-focus: #526b3f;
+  --shadow-glass-sm: 0 2px 10px #564f311a;
+  --shadow-glass-md: 0 12px 36px #564f3129;
+  --shadow-glass-lg: 0 24px 64px #564f3138;
+  --widget-drop-shadow: 0 12px 28px #564f3133;
+  --status-ok: #3f7a2e;
+  --status-ok-soft: #3f7a2e1a;
+  --status-warn: #8a6110;
+  --status-warn-soft: #8a61101a;
+  --status-danger: #b0492f;
+  --status-danger-soft: #b0492f14;
+}
+
+[data-theme="classic-daylit"][data-color-mode="dark"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(900px 520px at 82% -8%, #8ba56628, transparent 60%),
+    radial-gradient(700px 460px at -6% 106%, #bd8a3c24, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_daylit-greenhouse-v1.png');
+  --wallpaper-scrim-color: #101a0e;
+  --surface-canvas: #131a12;
+  --surface-glass-rail: #1a2117;
+  --surface-glass-island: #1f2a1a;
+  --surface-glass-bubble: #232f1d;
+  --surface-glass-drawer: #1b2418;
+  --surface-elevated: #243020;
+  --surface-subtle: #1d2618;
+  --surface-hover: #27331f;
+  --surface-active: #303e26;
+  --text-primary: #eef3e6;
+  --text-secondary: #c3d0b2;
+  --text-muted: #9fae8c;
+  --text-on-brand: #141a10;
+  --text-brand: #c6d89b;
+  --brand-solid: #a9c07f;
+  --brand-solid-hover: #b8cd93;
+  --brand-solid-active: #9ab16c;
+  --brand-soft: #a9c07f29;
+  --accent: #d9a860;
+  --accent-light: #e6bf80;
+  --accent-deep: #bd8a3c;
+  --border-subtle: #c6d89b1f;
+  --border-strong: #d9a8607a;
+  --border-glass: #ffffff24;
+  --ring-focus: #e6bf80;
+  --shadow-glass-sm: 0 2px 8px #04070440;
+  --shadow-glass-md: 0 10px 32px #04070459;
+  --shadow-glass-lg: 0 24px 64px #04070473;
+  --widget-drop-shadow: 0 12px 28px #04070466;
+  --status-ok: #a9d18e;
+  --status-ok-soft: #a9d18e24;
+  --status-warn: #e6bf80;
+  --status-warn-soft: #e6bf8024;
+  --status-danger: #e59a76;
+  --status-danger-soft: #e59a761f;
+}
+
+/* ============================================================
+   3 · fatfish-whale（DeepSeek · 大肥鱼）
+   ============================================================ */
+[data-theme="fatfish-whale"][data-color-mode="light"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(920px 540px at 78% -10%, #0f62fe26, transparent 60%),
+    radial-gradient(720px 470px at -6% 104%, #22d3ee24, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_daylit-greenhouse-v1.png');
+  --wallpaper-scrim-color: #f4f8ff;
+  --surface-canvas: #f4f8ff;
+  --surface-glass-rail: #e9f0fd;
+  --surface-glass-island: #f2f7ff;
+  --surface-glass-bubble: #ffffff;
+  --surface-glass-drawer: #eff5ff;
+  --surface-elevated: #ffffff;
+  --surface-subtle: #e7eefa;
+  --surface-hover: #e0eaf9;
+  --surface-active: #d6e2f5;
+  --text-primary: #0b1626;
+  --text-secondary: #2f4059;
+  --text-muted: #56677f;
+  --text-on-brand: #ffffff;
+  --text-brand: #0b4bc4;
+  --brand-solid: #0f62fe;
+  --brand-solid-hover: #0b56df;
+  --brand-solid-active: #0a49bd;
+  --brand-soft: #0f62fe1f;
+  --accent: #0891b2;
+  --accent-light: #22d3ee;
+  --accent-deep: #0e7490;
+  --border-subtle: #0b162614;
+  --border-strong: #0f62fe4d;
+  --border-glass: #ffffffb3;
+  --ring-focus: #0f62fe;
+  --shadow-glass-sm: 0 2px 10px #0b162614;
+  --shadow-glass-md: 0 12px 36px #0b16261f;
+  --shadow-glass-lg: 0 24px 64px #0b162629;
+  --widget-drop-shadow: 0 12px 28px #0b162626;
+  --status-ok: #1c7c4a;
+  --status-ok-soft: #1c7c4a1a;
+  --status-warn: #9a6700;
+  --status-warn-soft: #9a67001a;
+  --status-danger: #c0272d;
+  --status-danger-soft: #c0272d14;
+}
+
+[data-theme="fatfish-whale"][data-color-mode="dark"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(900px 520px at 80% -8%, #3b82f62e, transparent 60%),
+    radial-gradient(700px 460px at -6% 106%, #22d3ee1f, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_moonlit-v1.jpg');
+  --wallpaper-scrim-color: #04081a;
+  --surface-canvas: #061024;
+  --surface-glass-rail: #08152c;
+  --surface-glass-island: #0a1830;
+  --surface-glass-bubble: #0d1e3d;
+  --surface-glass-drawer: #081428;
+  --surface-elevated: #0c1c3a;
+  --surface-subtle: #0a1a35;
+  --surface-hover: #0f2547;
+  --surface-active: #163055;
+  --text-primary: #e8eefc;
+  --text-secondary: #b7c6e4;
+  --text-muted: #93a5c6;
+  --text-on-brand: #061024;
+  --text-brand: #93bbfd;
+  --brand-solid: #3b82f6;
+  --brand-solid-hover: #5b96f8;
+  --brand-solid-active: #2a6fd6;
+  --brand-soft: #3b82f629;
+  --accent: #22d3ee;
+  --accent-light: #67e8f9;
+  --accent-deep: #0891b2;
+  --border-subtle: #b7c6e41f;
+  --border-strong: #3b82f67a;
+  --border-glass: #ffffff1f;
+  --ring-focus: #67e8f9;
+  --shadow-glass-sm: 0 2px 8px #00040f40;
+  --shadow-glass-md: 0 10px 32px #00040f59;
+  --shadow-glass-lg: 0 24px 64px #00040f73;
+  --widget-drop-shadow: 0 12px 28px #00040f66;
+  --status-ok: #6ee7a8;
+  --status-ok-soft: #6ee7a824;
+  --status-warn: #fbbf6b;
+  --status-warn-soft: #fbbf6b24;
+  --status-danger: #fb8a8a;
+  --status-danger-soft: #fb8a8a1f;
+}
+
+/* ============================================================
+   4 · gemini-catgirl（Gemini · 双子猫娘）
+   ============================================================ */
+[data-theme="gemini-catgirl"][data-color-mode="light"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(920px 540px at 78% -10%, #5b4ce626, transparent 60%),
+    radial-gradient(720px 470px at -6% 104%, #d6285c24, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_daylit-greenhouse-v1.png');
+  --wallpaper-scrim-color: #f6f5ff;
+  --surface-canvas: #f6f5ff;
+  --surface-glass-rail: #eeecfd;
+  --surface-glass-island: #f5f4ff;
+  --surface-glass-bubble: #ffffff;
+  --surface-glass-drawer: #f2f0ff;
+  --surface-elevated: #ffffff;
+  --surface-subtle: #eae7fb;
+  --surface-hover: #e3dffa;
+  --surface-active: #d9d3f7;
+  --text-primary: #1b1830;
+  --text-secondary: #403a63;
+  --text-muted: #625b85;
+  --text-on-brand: #ffffff;
+  --text-brand: #4a3cd0;
+  --brand-solid: #5b4ce6;
+  --brand-solid-hover: #4f41cd;
+  --brand-solid-active: #4337b0;
+  --brand-soft: #5b4ce61f;
+  --accent: #d6285c;
+  --accent-light: #f472a0;
+  --accent-deep: #a81348;
+  --border-subtle: #1b183014;
+  --border-strong: #5b4ce64d;
+  --border-glass: #ffffffb3;
+  --ring-focus: #5b4ce6;
+  --shadow-glass-sm: 0 2px 10px #1b183014;
+  --shadow-glass-md: 0 12px 36px #1b18301f;
+  --shadow-glass-lg: 0 24px 64px #1b183029;
+  --widget-drop-shadow: 0 12px 28px #1b183026;
+  --status-ok: #1f7a52;
+  --status-ok-soft: #1f7a521a;
+  --status-warn: #8f6308;
+  --status-warn-soft: #8f63081a;
+  --status-danger: #bd2f36;
+  --status-danger-soft: #bd2f3614;
+}
+
+[data-theme="gemini-catgirl"][data-color-mode="dark"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(900px 520px at 80% -8%, #8b7bff2e, transparent 60%),
+    radial-gradient(700px 460px at -6% 110%, #ff709624, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_moonlit-v1.jpg');
+  --wallpaper-scrim-color: #070618;
+  --surface-canvas: #0b0a1f;
+  --surface-glass-rail: #0f0d26;
+  --surface-glass-island: #12102b;
+  --surface-glass-bubble: #171534;
+  --surface-glass-drawer: #0d0b22;
+  --surface-elevated: #16142f;
+  --surface-subtle: #121026;
+  --surface-hover: #1c1938;
+  --surface-active: #241f45;
+  --text-primary: #ecebff;
+  --text-secondary: #c2bff0;
+  --text-muted: #9c98c9;
+  --text-on-brand: #0b0a1f;
+  --text-brand: #c9c2ff;
+  --brand-solid: #8b7bff;
+  --brand-solid-hover: #a294ff;
+  --brand-solid-active: #7462f0;
+  --brand-soft: #8b7bff29;
+  --accent: #ff7096;
+  --accent-light: #ffa3bb;
+  --accent-deep: #d94570;
+  --border-subtle: #c2bff01f;
+  --border-strong: #8b7bff7a;
+  --border-glass: #ffffff1f;
+  --ring-focus: #ffa3bb;
+  --shadow-glass-sm: 0 2px 8px #03020c40;
+  --shadow-glass-md: 0 10px 32px #03020c59;
+  --shadow-glass-lg: 0 24px 64px #03020c73;
+  --widget-drop-shadow: 0 12px 28px #03020c66;
+  --status-ok: #7ee0a8;
+  --status-ok-soft: #7ee0a824;
+  --status-warn: #f3c46b;
+  --status-warn-soft: #f3c46b24;
+  --status-danger: #ff8f9e;
+  --status-danger-soft: #ff8f9e1f;
+}
+
+/* ============================================================
+   5 · gpt-dragongirl（GPT · 龙娘）
+   ============================================================ */
+[data-theme="gpt-dragongirl"][data-color-mode="light"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(920px 540px at 78% -10%, #56509e26, transparent 60%),
+    radial-gradient(720px 470px at -6% 104%, #8a6fd124, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_daylit-greenhouse-v1.png');
+  --wallpaper-scrim-color: #f5f4fb;
+  --surface-canvas: #f5f4fb;
+  --surface-glass-rail: #ece9f7;
+  --surface-glass-island: #f4f3fb;
+  --surface-glass-bubble: #ffffff;
+  --surface-glass-drawer: #f1eff9;
+  --surface-elevated: #ffffff;
+  --surface-subtle: #eae8f6;
+  --surface-hover: #e3e0f3;
+  --surface-active: #d9d5ee;
+  --text-primary: #171531;
+  --text-secondary: #3c3966;
+  --text-muted: #5e5b86;
+  --text-on-brand: #ffffff;
+  --text-brand: #4b4589;
+  --brand-solid: #56509e;
+  --brand-solid-hover: #4b4589;
+  --brand-solid-active: #403b75;
+  --brand-soft: #56509e1f;
+  --accent: #8a6fd1;
+  --accent-light: #b49cf0;
+  --accent-deep: #6b52ae;
+  --border-subtle: #17153114;
+  --border-strong: #56509e4d;
+  --border-glass: #ffffffb3;
+  --ring-focus: #56509e;
+  --shadow-glass-sm: 0 2px 10px #17153114;
+  --shadow-glass-md: 0 12px 36px #1715311f;
+  --shadow-glass-lg: 0 24px 64px #17153129;
+  --widget-drop-shadow: 0 12px 28px #17153126;
+  --status-ok: #1f7a52;
+  --status-ok-soft: #1f7a521a;
+  --status-warn: #8f6308;
+  --status-warn-soft: #8f63081a;
+  --status-danger: #bd2f36;
+  --status-danger-soft: #bd2f3614;
+}
+
+[data-theme="gpt-dragongirl"][data-color-mode="dark"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(900px 520px at 80% -8%, #9e99e82e, transparent 60%),
+    radial-gradient(700px 460px at -6% 110%, #8a6fd124, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_moonlit-v1.jpg');
+  --wallpaper-scrim-color: #090819;
+  --surface-canvas: #0e0d22;
+  --surface-glass-rail: #12102a;
+  --surface-glass-island: #151330;
+  --surface-glass-bubble: #1a1838;
+  --surface-glass-drawer: #100e26;
+  --surface-elevated: #1b1935;
+  --surface-subtle: #14122c;
+  --surface-hover: #201d3e;
+  --surface-active: #2a2650;
+  --text-primary: #edecff;
+  --text-secondary: #c4c1ec;
+  --text-muted: #9e9ac9;
+  --text-on-brand: #0e0d22;
+  --text-brand: #cfcbf8;
+  --brand-solid: #9e99e8;
+  --brand-solid-hover: #b3aef2;
+  --brand-solid-active: #8a83dd;
+  --brand-soft: #9e99e829;
+  --accent: #b9a6f0;
+  --accent-light: #d7cbfa;
+  --accent-deep: #8f78c9;
+  --border-subtle: #c4c1ec1f;
+  --border-strong: #9e99e87a;
+  --border-glass: #ffffff1f;
+  --ring-focus: #d7cbfa;
+  --shadow-glass-sm: 0 2px 8px #04030d40;
+  --shadow-glass-md: 0 10px 32px #04030d59;
+  --shadow-glass-lg: 0 24px 64px #04030d73;
+  --widget-drop-shadow: 0 12px 28px #04030d66;
+  --status-ok: #7ee0a8;
+  --status-ok-soft: #7ee0a824;
+  --status-warn: #f3c46b;
+  --status-warn-soft: #f3c46b24;
+  --status-danger: #ff8f9e;
+  --status-danger-soft: #ff8f9e1f;
+}
+
+/* ============================================================
+   6 · claude-literary（Claude · 文学少女）
+   ============================================================ */
+[data-theme="claude-literary"][data-color-mode="light"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(920px 540px at 78% -10%, #c4481926, transparent 60%),
+    radial-gradient(720px 470px at -6% 104%, #a8703c24, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_daylit-greenhouse-v1.png');
+  --wallpaper-scrim-color: #faf5f1;
+  --surface-canvas: #faf5f1;
+  --surface-glass-rail: #f7ede7;
+  --surface-glass-island: #fcf7f4;
+  --surface-glass-bubble: #ffffff;
+  --surface-glass-drawer: #f8f1ec;
+  --surface-elevated: #ffffff;
+  --surface-subtle: #f4e9e2;
+  --surface-hover: #f0e0d6;
+  --surface-active: #e8d3c5;
+  --text-primary: #2a1a12;
+  --text-secondary: #563728;
+  --text-muted: #7a5a48;
+  --text-on-brand: #ffffff;
+  --text-brand: #a03a12;
+  --brand-solid: #c44819;
+  --brand-solid-hover: #ad3f16;
+  --brand-solid-active: #953614;
+  --brand-soft: #c448191f;
+  --accent: #a8703c;
+  --accent-light: #c99a6c;
+  --accent-deep: #84552a;
+  --border-subtle: #2a1a1214;
+  --border-strong: #c448194d;
+  --border-glass: #ffffffb3;
+  --ring-focus: #c44819;
+  --shadow-glass-sm: 0 2px 10px #2a1a1214;
+  --shadow-glass-md: 0 12px 36px #2a1a121f;
+  --shadow-glass-lg: 0 24px 64px #2a1a1229;
+  --widget-drop-shadow: 0 12px 28px #2a1a1226;
+  --status-ok: #2b6e3f;
+  --status-ok-soft: #2b6e3f1a;
+  --status-warn: #8a6110;
+  --status-warn-soft: #8a61101a;
+  --status-danger: #a83b45;
+  --status-danger-soft: #a83b4514;
+}
+
+[data-theme="claude-literary"][data-color-mode="dark"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(900px 520px at 80% -8%, #e86f3e2e, transparent 60%),
+    radial-gradient(700px 460px at -6% 110%, #d9a15f24, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_moonlit-v1.jpg');
+  --wallpaper-scrim-color: #140803;
+  --surface-canvas: #1c0e08;
+  --surface-glass-rail: #221109;
+  --surface-glass-island: #291609;
+  --surface-glass-bubble: #2e1a0f;
+  --surface-glass-drawer: #1f1008;
+  --surface-elevated: #2f1a10;
+  --surface-subtle: #25130b;
+  --surface-hover: #362014;
+  --surface-active: #43281a;
+  --text-primary: #f8ece4;
+  --text-secondary: #dcc0ad;
+  --text-muted: #c09e87;
+  --text-on-brand: #1c0e08;
+  --text-brand: #ffb08a;
+  --brand-solid: #e86f3e;
+  --brand-solid-hover: #f08559;
+  --brand-solid-active: #d1602f;
+  --brand-soft: #e86f3e29;
+  --accent: #d9a15f;
+  --accent-light: #eec494;
+  --accent-deep: #b37f3f;
+  --border-subtle: #dcc0ad1f;
+  --border-strong: #e86f3e7a;
+  --border-glass: #ffffff1f;
+  --ring-focus: #ffb08a;
+  --shadow-glass-sm: 0 2px 8px #0a040240;
+  --shadow-glass-md: 0 10px 32px #0a040259;
+  --shadow-glass-lg: 0 24px 64px #0a040273;
+  --widget-drop-shadow: 0 12px 28px #0a040266;
+  --status-ok: #9ed4a0;
+  --status-ok-soft: #9ed4a024;
+  --status-warn: #ecc06f;
+  --status-warn-soft: #ecc06f24;
+  --status-danger: #f2938a;
+  --status-danger-soft: #f2938a1f;
+}
+
+/* ============================================================
+   7 · crimson-white（绯红 × 纯白）
+   ============================================================ */
+[data-theme="crimson-white"][data-color-mode="light"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(920px 540px at 78% -10%, #c81e3a26, transparent 60%),
+    radial-gradient(720px 470px at -6% 104%, #e0576f24, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_daylit-greenhouse-v1.png');
+  --wallpaper-scrim-color: #fdf5f6;
+  --surface-canvas: #fdf5f6;
+  --surface-glass-rail: #fbeef0;
+  --surface-glass-island: #fdf4f5;
+  --surface-glass-bubble: #ffffff;
+  --surface-glass-drawer: #fbf0f2;
+  --surface-elevated: #ffffff;
+  --surface-subtle: #f9e9ec;
+  --surface-hover: #f6e0e4;
+  --surface-active: #f1d2d9;
+  --text-primary: #26141a;
+  --text-secondary: #54242f;
+  --text-muted: #77444f;
+  --text-on-brand: #ffffff;
+  --text-brand: #a8152e;
+  --brand-solid: #c81e3a;
+  --brand-solid-hover: #b0192f;
+  --brand-solid-active: #991527;
+  --brand-soft: #c81e3a1f;
+  --accent: #e0576f;
+  --accent-light: #f0909f;
+  --accent-deep: #b03a4e;
+  --border-subtle: #26141a14;
+  --border-strong: #c81e3a4d;
+  --border-glass: #ffffffb3;
+  --ring-focus: #c81e3a;
+  --shadow-glass-sm: 0 2px 10px #26141a14;
+  --shadow-glass-md: 0 12px 36px #26141a1f;
+  --shadow-glass-lg: 0 24px 64px #26141a29;
+  --widget-drop-shadow: 0 12px 28px #26141a26;
+  --status-ok: #2b6e3f;
+  --status-ok-soft: #2b6e3f1a;
+  --status-warn: #8a6110;
+  --status-warn-soft: #8a61101a;
+  --status-danger: #a83b45;
+  --status-danger-soft: #a83b4514;
+}
+
+[data-theme="crimson-white"][data-color-mode="dark"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(900px 520px at 80% -8%, #fb71852e, transparent 60%),
+    radial-gradient(700px 460px at -6% 110%, #e0576f24, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_moonlit-v1.jpg');
+  --wallpaper-scrim-color: #18040a;
+  --surface-canvas: #23060c;
+  --surface-glass-rail: #2a080f;
+  --surface-glass-island: #300b12;
+  --surface-glass-bubble: #360d15;
+  --surface-glass-drawer: #27070e;
+  --surface-elevated: #3a1019;
+  --surface-subtle: #2b0910;
+  --surface-hover: #40111c;
+  --surface-active: #4e1723;
+  --text-primary: #ffeef2;
+  --text-secondary: #f0c3cd;
+  --text-muted: #d59aa8;
+  --text-on-brand: #23060c;
+  --text-brand: #ffb3bf;
+  --brand-solid: #fb7185;
+  --brand-solid-hover: #ff8fa0;
+  --brand-solid-active: #ea5f74;
+  --brand-soft: #fb718529;
+  --accent: #ff9db1;
+  --accent-light: #ffc4d0;
+  --accent-deep: #d9526b;
+  --border-subtle: #f0c3cd1f;
+  --border-strong: #fb71857a;
+  --border-glass: #ffffff1f;
+  --ring-focus: #ffb3bf;
+  --shadow-glass-sm: 0 2px 8px #0b020340;
+  --shadow-glass-md: 0 10px 32px #0b020359;
+  --shadow-glass-lg: 0 24px 64px #0b020373;
+  --widget-drop-shadow: 0 12px 28px #0b020366;
+  --status-ok: #8fdc9e;
+  --status-ok-soft: #8fdc9e24;
+  --status-warn: #f0c46b;
+  --status-warn-soft: #f0c46b24;
+  --status-danger: #ff9494;
+  --status-danger-soft: #ff94941f;
+}
+
+/* ============================================================
+   8 · mono-noir（极简黑 × 纯白）
+   ============================================================ */
+[data-theme="mono-noir"][data-color-mode="light"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(920px 540px at 78% -10%, #1113181a, transparent 60%),
+    radial-gradient(720px 470px at -6% 104%, #11131814, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_daylit-greenhouse-v1.png');
+  --wallpaper-scrim-color: #f6f7f9;
+  --surface-canvas: #f6f7f9;
+  --surface-glass-rail: #eef0f3;
+  --surface-glass-island: #f4f5f7;
+  --surface-glass-bubble: #ffffff;
+  --surface-glass-drawer: #f1f2f5;
+  --surface-elevated: #ffffff;
+  --surface-subtle: #eaecf0;
+  --surface-hover: #e3e5ea;
+  --surface-active: #d8dbe1;
+  --text-primary: #111318;
+  --text-secondary: #3a3f4a;
+  --text-muted: #5d636e;
+  --text-on-brand: #ffffff;
+  --text-brand: #111318;
+  --brand-solid: #111318;
+  --brand-solid-hover: #262a33;
+  --brand-solid-active: #000000;
+  --brand-soft: #11131814;
+  --accent: #5b6472;
+  --accent-light: #8b93a1;
+  --accent-deep: #3f4652;
+  --border-subtle: #11131814;
+  --border-strong: #1113183d;
+  --border-glass: #ffffffb3;
+  --ring-focus: #111318;
+  --shadow-glass-sm: 0 2px 10px #11131814;
+  --shadow-glass-md: 0 12px 36px #1113181f;
+  --shadow-glass-lg: 0 24px 64px #11131829;
+  --widget-drop-shadow: 0 12px 28px #11131826;
+  --status-ok: #2b6e3f;
+  --status-ok-soft: #2b6e3f1a;
+  --status-warn: #8a6110;
+  --status-warn-soft: #8a61101a;
+  --status-danger: #a83b45;
+  --status-danger-soft: #a83b4514;
+}
+
+[data-theme="mono-noir"][data-color-mode="dark"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(900px 520px at 80% -8%, #f8fafc14, transparent 60%),
+    radial-gradient(700px 460px at -6% 110%, #f8fafc0f, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_moonlit-v1.jpg');
+  --wallpaper-scrim-color: #05060a;
+  --surface-canvas: #090a0f;
+  --surface-glass-rail: #0d0e14;
+  --surface-glass-island: #12141a;
+  --surface-glass-bubble: #15171e;
+  --surface-glass-drawer: #0b0c11;
+  --surface-elevated: #1a1c22;
+  --surface-subtle: #101218;
+  --surface-hover: #1e2129;
+  --surface-active: #262a34;
+  --text-primary: #f8fafc;
+  --text-secondary: #c8cdd7;
+  --text-muted: #9ba3b0;
+  --text-on-brand: #090a0f;
+  --text-brand: #e2e8f0;
+  --brand-solid: #f8fafc;
+  --brand-solid-hover: #ffffff;
+  --brand-solid-active: #e2e8f0;
+  --brand-soft: #f8fafc1f;
+  --accent: #94a3b8;
+  --accent-light: #cbd5e1;
+  --accent-deep: #64748b;
+  --border-subtle: #c8cdd71f;
+  --border-strong: #f8fafc66;
+  --border-glass: #ffffff1f;
+  --ring-focus: #cbd5e1;
+  --shadow-glass-sm: 0 2px 8px #00000059;
+  --shadow-glass-md: 0 10px 32px #00000073;
+  --shadow-glass-lg: 0 24px 64px #0000008c;
+  --widget-drop-shadow: 0 12px 28px #00000080;
+  --status-ok: #86e0a3;
+  --status-ok-soft: #86e0a324;
+  --status-warn: #f0c46b;
+  --status-warn-soft: #f0c46b24;
+  --status-danger: #ff8f8f;
+  --status-danger-soft: #ff8f8f1f;
+}
+
+/* ============================================================
+   9 · sunset-amber（落日橙 × 纯白）
+   ============================================================ */
+[data-theme="sunset-amber"][data-color-mode="light"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(920px 540px at 78% -10%, #b83b0826, transparent 60%),
+    radial-gradient(720px 470px at -6% 104%, #d97a1f24, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_daylit-greenhouse-v1.png');
+  --wallpaper-scrim-color: #fdf6f0;
+  --surface-canvas: #fdf6f0;
+  --surface-glass-rail: #faece1;
+  --surface-glass-island: #fcf4ec;
+  --surface-glass-bubble: #ffffff;
+  --surface-glass-drawer: #fbf1e8;
+  --surface-elevated: #ffffff;
+  --surface-subtle: #f8eadd;
+  --surface-hover: #f5e1cf;
+  --surface-active: #efd3ba;
+  --text-primary: #2b1608;
+  --text-secondary: #5a3115;
+  --text-muted: #7d5232;
+  --text-on-brand: #ffffff;
+  --text-brand: #9c3207;
+  --brand-solid: #b83b08;
+  --brand-solid-hover: #a13307;
+  --brand-solid-active: #892b05;
+  --brand-soft: #b83b081f;
+  --accent: #d97a1f;
+  --accent-light: #f0a55e;
+  --accent-deep: #a95a12;
+  --border-subtle: #2b160814;
+  --border-strong: #b83b084d;
+  --border-glass: #ffffffb3;
+  --ring-focus: #b83b08;
+  --shadow-glass-sm: 0 2px 10px #2b160814;
+  --shadow-glass-md: 0 12px 36px #2b16081f;
+  --shadow-glass-lg: 0 24px 64px #2b160829;
+  --widget-drop-shadow: 0 12px 28px #2b160826;
+  --status-ok: #2b6e3f;
+  --status-ok-soft: #2b6e3f1a;
+  --status-warn: #8a6110;
+  --status-warn-soft: #8a61101a;
+  --status-danger: #a83b45;
+  --status-danger-soft: #a83b4514;
+}
+
+[data-theme="sunset-amber"][data-color-mode="dark"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(900px 520px at 80% -8%, #fb923c2e, transparent 60%),
+    radial-gradient(700px 460px at -6% 110%, #f7b95524, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_moonlit-v1.jpg');
+  --wallpaper-scrim-color: #180901;
+  --surface-canvas: #240e04;
+  --surface-glass-rail: #2b1106;
+  --surface-glass-island: #31150a;
+  --surface-glass-bubble: #38190c;
+  --surface-glass-drawer: #281005;
+  --surface-elevated: #3a1a0a;
+  --surface-subtle: #2d1207;
+  --surface-hover: #40200f;
+  --surface-active: #4e2a16;
+  --text-primary: #fff0e6;
+  --text-secondary: #ecc9ae;
+  --text-muted: #d3a184;
+  --text-on-brand: #240e04;
+  --text-brand: #ffc79a;
+  --brand-solid: #fb923c;
+  --brand-solid-hover: #fda55f;
+  --brand-solid-active: #ee8230;
+  --brand-soft: #fb923c29;
+  --accent: #f7b955;
+  --accent-light: #ffd39a;
+  --accent-deep: #cf9536;
+  --border-subtle: #ecc9ae1f;
+  --border-strong: #fb923c7a;
+  --border-glass: #ffffff1f;
+  --ring-focus: #ffc79a;
+  --shadow-glass-sm: 0 2px 8px #0c040240;
+  --shadow-glass-md: 0 10px 32px #0c040259;
+  --shadow-glass-lg: 0 24px 64px #0c040273;
+  --widget-drop-shadow: 0 12px 28px #0c040266;
+  --status-ok: #a3dda2;
+  --status-ok-soft: #a3dda224;
+  --status-warn: #f6c96f;
+  --status-warn-soft: #f6c96f24;
+  --status-danger: #ff9b8a;
+  --status-danger-soft: #ff9b8a1f;
+}
+
+/* ============================================================
+   10 · sakura-milk（樱粉 × 柔白）
+   ============================================================ */
+[data-theme="sakura-milk"][data-color-mode="light"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(920px 540px at 78% -10%, #b8326026, transparent 60%),
+    radial-gradient(720px 470px at -6% 104%, #e06c9424, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_daylit-greenhouse-v1.png');
+  --wallpaper-scrim-color: #fdf4f7;
+  --surface-canvas: #fdf4f7;
+  --surface-glass-rail: #fbeef3;
+  --surface-glass-island: #fdf3f6;
+  --surface-glass-bubble: #ffffff;
+  --surface-glass-drawer: #fbf0f4;
+  --surface-elevated: #ffffff;
+  --surface-subtle: #f9e8ef;
+  --surface-hover: #f6dfe9;
+  --surface-active: #f1d1e0;
+  --text-primary: #2b1020;
+  --text-secondary: #5c2340;
+  --text-muted: #85445f;
+  --text-on-brand: #ffffff;
+  --text-brand: #a02a55;
+  --brand-solid: #b83260;
+  --brand-solid-hover: #a72c57;
+  --brand-solid-active: #91254a;
+  --brand-soft: #b832601f;
+  --accent: #e06c94;
+  --accent-light: #f2a2bd;
+  --accent-deep: #b24a6e;
+  --border-subtle: #2b102014;
+  --border-strong: #b832604d;
+  --border-glass: #ffffffb3;
+  --ring-focus: #b83260;
+  --shadow-glass-sm: 0 2px 10px #2b102014;
+  --shadow-glass-md: 0 12px 36px #2b10201f;
+  --shadow-glass-lg: 0 24px 64px #2b102029;
+  --widget-drop-shadow: 0 12px 28px #2b102026;
+  --status-ok: #2b6e3f;
+  --status-ok-soft: #2b6e3f1a;
+  --status-warn: #8a6110;
+  --status-warn-soft: #8a61101a;
+  --status-danger: #a83b45;
+  --status-danger-soft: #a83b4514;
+}
+
+[data-theme="sakura-milk"][data-color-mode="dark"] {
+  --wallpaper-fallback-mesh:
+    radial-gradient(900px 520px at 80% -8%, #f472b62e, transparent 60%),
+    radial-gradient(700px 460px at -6% 110%, #ff9ec424, transparent 58%);
+  --wallpaper-focus: url('/bg/bg_moonlit-v1.jpg');
+  --wallpaper-scrim-color: #1a0510;
+  --surface-canvas: #260816;
+  --surface-glass-rail: #2d0a1a;
+  --surface-glass-island: #330d1f;
+  --surface-glass-bubble: #3a1024;
+  --surface-glass-drawer: #2a0917;
+  --surface-elevated: #3c0f24;
+  --surface-subtle: #2f0918;
+  --surface-hover: #431229;
+  --surface-active: #521737;
+  --text-primary: #ffeaf2;
+  --text-secondary: #f2c2d6;
+  --text-muted: #d69cb6;
+  --text-on-brand: #260816;
+  --text-brand: #ffb3d6;
+  --brand-solid: #f472b6;
+  --brand-solid-hover: #f98fc7;
+  --brand-solid-active: #e35da2;
+  --brand-soft: #f472b629;
+  --accent: #ff9ec4;
+  --accent-light: #ffc6dd;
+  --accent-deep: #d96a9c;
+  --border-subtle: #f2c2d61f;
+  --border-strong: #f472b67a;
+  --border-glass: #ffffff1f;
+  --ring-focus: #ffb3d6;
+  --shadow-glass-sm: 0 2px 8px #0c020640;
+  --shadow-glass-md: 0 10px 32px #0c020659;
+  --shadow-glass-lg: 0 24px 64px #0c020673;
+  --widget-drop-shadow: 0 12px 28px #0c020666;
+  --status-ok: #8fdcb0;
+  --status-ok-soft: #8fdcb024;
+  --status-warn: #f0c46b;
+  --status-warn-soft: #f0c46b24;
+  --status-danger: #ff97ad;
+  --status-danger-soft: #ff97ad1f;
+}

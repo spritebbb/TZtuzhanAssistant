@@ -1,0 +1,618 @@
+/* ===== 设置弹窗内容层（Phase 3 · Slice 3.5）=====
+   1,128 行的 SettingsPanel.vue 拆成「壳 + 5 个分类面板」后，内容样式统一收在这一层：
+   组件文件里只剩结构与行为，单文件行数门与「<style> 零裸 #hex / rgba()」门都能稳定通过。
+
+   约定：
+   1. 全部规则以 `.settings` 前缀隔离（弹窗根节点带这个类），既不污染既有全局样式，
+      也不依赖组件 scoped 作用域；
+   2. 取值只走语义层 Token（themes.css 的 10 套预设 × 亮/暗 = 20 组合），
+      因此这里不允许出现任何裸色值，主题切换自动跟随；
+   3. 分类导航用同一份 DOM：宽屏（>= 680px）左侧竖排导轨，窄屏自动折成顶部横向
+      分段导航（overflow-x: auto 自己滚，绝不把弹窗撑出横向溢出）。
+*/
+
+.settings {
+  --settings-nav-width: 168px;
+}
+
+/* ───────────── 双栏骨架 ───────────── */
+
+.settings-shell {
+  display: grid;
+  grid-template-columns: minmax(0, var(--settings-nav-width, 168px)) minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+  min-width: 0;
+}
+
+/* 页脚提示：允许收缩换行，窄屏下不会把「保存 / 取消」挤出弹窗 */
+.settings-foot-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-nav {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background-color: var(--surface-subtle);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.settings-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.settings-tab {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--font-sm);
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out-expo), color 160ms var(--ease-out-expo);
+}
+
+.settings-tab:hover {
+  background-color: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.settings-tab.is-active {
+  background-color: var(--brand-solid);
+  border-color: var(--brand-solid);
+  color: var(--text-on-brand);
+}
+
+.settings-tab-glyph {
+  flex: none;
+  font-size: var(--font-md);
+  line-height: 1;
+}
+
+.settings-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 两字简称只在窄屏（< 480px）出现，宽屏一律用全称 */
+.settings-tab-short {
+  display: none;
+}
+
+.settings-panes {
+  min-width: 0;
+}
+
+.settings-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text-primary);
+}
+
+/* ───────────── 分组 / 说明 / 表单行 ───────────── */
+
+.settings-group {
+  margin: var(--space-3) 0 0;
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-brand);
+  font-size: var(--font-xs);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.settings-pane > .settings-group:first-child {
+  margin-top: 0;
+}
+
+.settings-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+  line-height: 1.6;
+}
+
+.settings-hint.is-stale {
+  color: var(--status-warn);
+}
+
+.settings-hint.is-error,
+.settings-hint[role='alert'] {
+  color: var(--status-danger);
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.settings-row > label,
+.settings-row > .settings-row-label {
+  flex: 0 0 auto;
+  width: 148px;
+  color: var(--text-secondary);
+  font-size: var(--font-sm);
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.settings-row.is-wide > label,
+.settings-row.is-wide > .settings-row-label {
+  flex: 1;
+  width: auto;
+}
+
+.settings-row input[type='text'],
+.settings-row input[type='password'],
+.settings-row input[type='number'],
+.settings-row select {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  outline: none;
+  background-color: var(--surface-subtle);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--font-sm);
+}
+
+.settings-row input[type='checkbox'] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--brand-solid);
+  cursor: pointer;
+}
+
+/* 文件选择框：浏览器给的固有宽度较大，必须允许收缩，否则窄屏会顶出横向滚动 */
+.settings-row input[type='file'] {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+}
+
+.settings-row input:focus-visible,
+.settings-row select:focus-visible {
+  border-color: var(--brand-solid);
+  box-shadow: 0 0 0 2px var(--brand-soft);
+}
+
+.settings-msg {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background-color: var(--brand-soft);
+  color: var(--text-brand);
+  font-size: var(--font-xs);
+  line-height: 1.6;
+}
+
+.settings-msg.is-error {
+  background-color: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+/* ───────────── 按钮家族 ───────────── */
+
+.settings-btn {
+  flex: none;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background-color: var(--surface-subtle);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--font-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out-expo), color 160ms var(--ease-out-expo);
+}
+
+.settings-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.settings-btn.is-active {
+  background-color: var(--brand-solid);
+  border-color: var(--brand-solid);
+  color: var(--text-on-brand);
+}
+
+.settings-btn.is-danger {
+  background-color: var(--status-danger-soft);
+  border-color: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.settings-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.settings-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* ───────────── 外观与主题工坊 ───────────── */
+
+.settings-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.settings-preset {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-subtle);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-preset:hover {
+  border-color: var(--border-strong);
+}
+
+.settings-preset.is-active {
+  border-color: var(--brand-solid);
+  box-shadow: 0 0 0 2px var(--brand-soft);
+}
+
+.settings-preset-name {
+  overflow: hidden;
+  font-size: var(--font-xs);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-preset-swatches {
+  display: flex;
+  gap: 2px;
+}
+
+.settings-preset-swatch {
+  flex: 1;
+  height: 14px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+}
+
+.settings-slider {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.settings-slider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--font-sm);
+}
+
+.settings-slider-head > output {
+  color: var(--text-brand);
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-slider input[type='range'] {
+  width: 100%;
+  min-width: 0;
+  accent-color: var(--brand-solid);
+}
+
+.settings-wallpaper-preview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.settings-wallpaper-thumb {
+  flex: none;
+  width: 56px;
+  height: 36px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background-color: var(--surface-hover);
+  object-fit: cover;
+}
+
+/* ───────────── 插件 / MCP 卡片 ───────────── */
+
+.settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-subtle);
+}
+
+.settings-card.is-off {
+  opacity: 0.6;
+}
+
+.settings-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.settings-card-name {
+  font-size: var(--font-sm);
+  font-weight: 600;
+  color: var(--text-brand);
+}
+
+.settings-card-meta {
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+  overflow-wrap: anywhere;
+}
+
+.settings-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+
+.settings-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.settings-chip {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-xs);
+  background-color: var(--surface-hover);
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-status {
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-full);
+  background-color: var(--surface-hover);
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+}
+
+.settings-status.is-ok {
+  background-color: var(--status-ok-soft);
+  color: var(--status-ok);
+}
+
+.settings-status.is-fail {
+  background-color: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.settings-empty {
+  padding: var(--space-3) 0;
+  color: var(--text-muted);
+  font-size: var(--font-sm);
+  text-align: center;
+}
+
+/* 插件源码预览：压在整个弹窗之上的一层 */
+.settings-source-mask {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  background-color: var(--wallpaper-scrim-color);
+}
+
+.settings-source-box {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, 94vw);
+  max-height: 78vh;
+  border: 1px solid var(--border-glass);
+  border-radius: var(--radius-lg);
+  background-color: var(--surface-glass-drawer);
+  box-shadow: var(--shadow-glass-lg);
+  overflow: hidden;
+}
+
+.settings-source-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-brand);
+  font-size: var(--font-sm);
+  font-weight: 700;
+}
+
+.settings-source-body {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  overflow: auto;
+  color: var(--text-primary);
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: var(--font-xs);
+  line-height: 1.55;
+  white-space: pre;
+  tab-size: 4;
+}
+
+/* ───────────── 审计日志 ───────────── */
+
+.settings-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 320px;
+  overflow-y: auto;
+  min-width: 0;
+}
+
+.settings-audit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  min-width: 0;
+}
+
+.settings-audit-time {
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-audit-tool {
+  color: var(--text-primary);
+  font-size: var(--font-xs);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.settings-audit-result {
+  flex: 1 1 100%;
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+  overflow-wrap: anywhere;
+}
+
+/* ───────────── 危险操作区 ───────────── */
+
+.settings-danger {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--status-danger-soft);
+  border-radius: var(--radius-md);
+  background-color: var(--status-danger-soft);
+}
+
+.settings-danger > strong {
+  color: var(--status-danger);
+  font-size: var(--font-sm);
+}
+
+/* ───────────── 窄屏：折成顶部横向分段导航 ───────────── */
+
+@media (max-width: 679px) {
+  .settings-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+
+  .settings-nav {
+    flex-direction: row;
+    gap: var(--space-1);
+    top: 0;
+    padding: var(--space-1);
+  }
+
+  .settings-tab {
+    padding: var(--space-1) var(--space-2);
+    font-size: var(--font-xs);
+  }
+
+  .settings-row {
+    flex-wrap: wrap;
+  }
+  .settings-row > label,
+  .settings-row > .settings-row-label {
+    width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .settings-row.is-wide > label,
+  .settings-row.is-wide > .settings-row-label {
+    flex: 1 1 100%;
+  }
+}
+
+/* 极窄（< 480px，含 360×640 的手机档）：全称放不下，改用两字简称 + 收起图标，
+   五个分段仍能一眼看全，不靠横向滚动去猜。 */
+@media (max-width: 479px) {
+  .settings-tab-glyph,
+  .settings-tab-label {
+    display: none;
+  }
+
+  .settings-tab-short {
+    display: inline;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-tab,
+  .settings-btn {
+    transition: none;
+  }
+}

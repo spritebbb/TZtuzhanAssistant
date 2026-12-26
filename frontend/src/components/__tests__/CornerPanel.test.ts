@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { listArtifacts, type ArtifactItem } from '../../api/artifacts'
@@ -97,6 +98,14 @@ const mockedVersionsList = vi.mocked(listRelationshipVersions)
 const mockedVersionCapture = vi.mocked(captureRelationshipVersion)
 const mockedVersionCompare = vi.mocked(compareRelationshipVersions)
 const mockedVersionDelete = vi.mocked(deleteRelationshipVersion)
+
+/** Slice 3.4：抽屉改成按 Tab 懒挂载，非首屏内容要先切到对应 Tab 再断言 */
+async function openTab(wrapper: VueWrapper, label: string): Promise<void> {
+  const tab = wrapper.findAll('[role="tab"]').find(node => node.text().includes(label))
+  if (!tab) throw new Error(`找不到 Tab：${label}`)
+  await tab.trigger('click')
+  await flushPromises()
+}
 
 const possibilityItem: PossibilityArtifact = {
   id: 71,
@@ -303,6 +312,7 @@ describe('CornerPanel', () => {
     }))
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+    await openTab(wrapper, '未来信件')
 
     expect(wrapper.text()).toContain('写给未来的我们')
     expect(wrapper.text()).toContain('一年后的我们')
@@ -344,6 +354,7 @@ describe('CornerPanel', () => {
     }))
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+    await openTab(wrapper, '未来信件')
 
     expect(wrapper.text()).toContain('可拆')
     expect(wrapper.text()).toContain('等「一起整理完相册」完成的那天')
@@ -373,6 +384,8 @@ describe('CornerPanel', () => {
     })
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+
+    await openTab(wrapper, '未来信件')
 
     await wrapper.findAll('button').find((b) => b.text() === '写一封')!.trigger('click')
     const form = wrapper.find('form.compose')
@@ -407,6 +420,7 @@ describe('CornerPanel', () => {
     }))
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+    await openTab(wrapper, '未来信件')
 
     const deleteButton = wrapper.find('button.delete')
     await deleteButton.trigger('click')
@@ -432,6 +446,7 @@ describe('CornerPanel', () => {
     })
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+    await openTab(wrapper, '纪念页')
 
     // 已有 30 天快照 → 显示那一页；100/365 未到 → 不出现空占位
     expect(wrapper.find('section.pages').exists()).toBe(true)
@@ -466,6 +481,8 @@ describe('CornerPanel', () => {
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
+    await openTab(wrapper, '纪念页')
+
     expect(wrapper.text()).toContain('第 30 天')
     expect(wrapper.text()).toContain('整理这一页')
     await wrapper.findAll('button').find((b) => b.text() === '整理这一页')!.trigger('click')
@@ -492,11 +509,13 @@ describe('CornerPanel', () => {
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
+    // 快照 artifact 由纪念页一节承担，不再在「一起做成的事」重复陈列
+    expect(wrapper.findAll('article.artifact-card').length).toBe(0)
+
+    await openTab(wrapper, '纪念页')
     expect(wrapper.text()).toContain('我们的纪念页')
     expect(wrapper.text()).toContain('日记 2')
     expect(wrapper.find('pre.page-body').text()).toContain('一起晨跑')
-    // 快照 artifact 由纪念页一节承担，不再在「一起做成的事」重复陈列
-    expect(wrapper.findAll('article.artifact-card').length).toBe(0)
   })
 
   it('deletes a page only after an explicit confirmation click', async () => {
@@ -514,6 +533,7 @@ describe('CornerPanel', () => {
     })
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+    await openTab(wrapper, '纪念页')
 
     const deleteButton = wrapper.findAll('button.delete')[0]
     await deleteButton.trigger('click')
@@ -530,9 +550,16 @@ describe('CornerPanel', () => {
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
-    expect(wrapper.find('section.pages').exists()).toBe(false)
-    expect(wrapper.find('section.letters').exists()).toBe(true)
+    // 共同产物不受牵连
     expect(wrapper.text()).toContain(artifact.title)
+
+    // 未来信件照常可用
+    await openTab(wrapper, '未来信件')
+    expect(wrapper.find('section.letters').exists()).toBe(true)
+
+    // 纪念页独立降级：切过去也没有这一节
+    await openTab(wrapper, '纪念页')
+    expect(wrapper.find('section.pages').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('角落暂时打不开')
   })
 
@@ -543,6 +570,9 @@ describe('CornerPanel', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain(artifact.title)
+
+    // 未来信件不可用时只隐藏自己
+    await openTab(wrapper, '未来信件')
     expect(wrapper.find('section.letters').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('角落暂时打不开')
   })
@@ -553,6 +583,8 @@ describe('CornerPanel', () => {
     mockedDuals.mockResolvedValueOnce([]).mockResolvedValueOnce([dualFixture])
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+
+    await openTab(wrapper, '双视角')
 
     await wrapper.findAll('button').find((b) => b.text() === '新建一页')!.trigger('click')
     const form = wrapper.find('form.compose')
@@ -583,6 +615,7 @@ describe('CornerPanel', () => {
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
+    await openTab(wrapper, '双视角')
     await wrapper.findAll('button').find((b) => b.text() === '新建一页')!.trigger('click')
     await flushPromises()
     const form = wrapper.find('form.compose')
@@ -607,6 +640,8 @@ describe('CornerPanel', () => {
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
+    await openTab(wrapper, '双视角')
+
     await wrapper.findAll('button').find((b) => b.text() === '请她想一想')!.trigger('click')
     await flushPromises()
     expect(mockedDualDraft).toHaveBeenCalledWith(31)
@@ -624,8 +659,11 @@ describe('CornerPanel', () => {
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
-    expect(wrapper.find('section.duals').exists()).toBe(false)
     expect(wrapper.text()).toContain(artifact.title)
+
+    // 双视角叙事不可用时只隐藏自己
+    await openTab(wrapper, '双视角')
+    expect(wrapper.find('section.duals').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('角落暂时打不开')
   })
 
@@ -635,8 +673,11 @@ describe('CornerPanel', () => {
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
-    expect(wrapper.find('section.possibilities').exists()).toBe(false)
     expect(wrapper.text()).toContain(artifact.title)
+
+    // 虚构创作区不可用时只隐藏自己
+    await openTab(wrapper, '平行可能')
+    expect(wrapper.find('section.possibilities').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('角落暂时打不开')
   })
 
@@ -646,6 +687,8 @@ describe('CornerPanel', () => {
     mockedPossCollect.mockResolvedValue(possibilityItem)
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+
+    await openTab(wrapper, '平行可能')
 
     await wrapper.findAll('button').find((b) => b.text() === '编一段')!.trigger('click')
     const compose = wrapper.find('section.possibilities .compose')
@@ -657,9 +700,10 @@ describe('CornerPanel', () => {
     // 草稿阶段绝不触发收藏
     expect(mockedPossGenerate).toHaveBeenCalledWith('dream', '站台之梦', '梦见我们坐上了一班不存在的地铁')
     expect(mockedPossCollect).not.toHaveBeenCalled()
-    const draftsBefore = mockedArtifacts.mock.calls.length
+    // 注意：Tab 懒挂载后，产物列表由「共同产物」Tab 自己持有；这里记下切回前的拉取次数
+    const artifactCallsBeforeCollect = mockedArtifacts.mock.calls.length
 
-    // 用户编辑正文后，显式点击收藏才落库并重新 load
+    // 用户编辑正文后，显式点击收藏才落库
     const editor = wrapper.find('textarea[aria-label="虚构片段正文"]')
     expect((editor.element as HTMLTextAreaElement).value).toContain('谁都不会迟到')
     await editor.setValue('她编辑过的心愿：这班车谁都不会迟到。')
@@ -667,8 +711,13 @@ describe('CornerPanel', () => {
     await flushPromises()
 
     expect(mockedPossCollect).toHaveBeenCalledWith('dream', '站台之梦', '她编辑过的心愿：这班车谁都不会迟到。')
-    expect(mockedArtifacts.mock.calls.length).toBeGreaterThan(draftsBefore)
     expect(wrapper.text()).toContain('编一段')
+
+    // 收藏后回到「共同产物」：列表重新拉取，新收藏的虚构片段就在里面
+    mockedArtifacts.mockResolvedValue([possibilityItem])
+    await openTab(wrapper, '共同产物')
+    expect(mockedArtifacts.mock.calls.length).toBeGreaterThan(artifactCallsBeforeCollect)
+    expect(wrapper.text()).toContain('站台之梦')
   })
 
   it('gives fiction cards a type badge and two-step delete, real artifacts none', async () => {
@@ -700,8 +749,11 @@ describe('CornerPanel', () => {
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
-    expect(wrapper.find('section.versions').exists()).toBe(false)
     expect(wrapper.text()).toContain(artifact.title)
+
+    // 关系版本不可用时只隐藏自己
+    await openTab(wrapper, '不同版本')
+    expect(wrapper.find('section.versions').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('角落暂时打不开')
   })
 
@@ -712,6 +764,8 @@ describe('CornerPanel', () => {
     mockedVersionsList.mockResolvedValueOnce([]).mockResolvedValueOnce([saved])
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
+
+    await openTab(wrapper, '不同版本')
 
     const input = wrapper.find('section.versions input.line')
     await input.setValue('升级前')
@@ -741,6 +795,8 @@ describe('CornerPanel', () => {
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
+    await openTab(wrapper, '不同版本')
+
     const picks = wrapper.find('section.versions .compare-picks')
     await picks.find('select[aria-label="较早版本"]').setValue('5')
     await picks.find('select[aria-label="较晚版本"]').setValue('9')
@@ -762,6 +818,8 @@ describe('CornerPanel', () => {
     const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
     await flushPromises()
 
+    await openTab(wrapper, '不同版本')
+
     // 同 id 前端拦截：按钮禁用，点击也不会发出 compare 请求
     const picks = wrapper.find('section.versions .compare-picks')
     await picks.find('select[aria-label="较早版本"]').setValue('5')
@@ -779,5 +837,38 @@ describe('CornerPanel', () => {
     expect(wrapper.text()).toContain('确认删除')
     await wrapper.find('section.versions button.delete').trigger('click')
     expect(mockedVersionDelete).toHaveBeenCalledWith(5)
+  })
+
+  // Slice 3.4 懒加载门禁：打开抽屉只打「共同产物」这一路，其余五个区块一律不许提前拉。
+  it('按 Tab 懒加载：打开抽屉只发当前区块的请求', async () => {
+    mockedArtifacts.mockResolvedValue([])
+    const wrapper = mount(CornerPanel, { props: { show: true, personaName: '菟菚' } })
+    await flushPromises()
+
+    // 首屏 = 共同产物：只拉产物列表；虚构能力探针要等真的存在虚构片段才发
+    expect(mockedArtifacts).toHaveBeenCalledTimes(1)
+    expect(mockedProbePossibilities).not.toHaveBeenCalled()
+    expect(mockedLetters).not.toHaveBeenCalled()
+    expect(mockedSnapshots).not.toHaveBeenCalled()
+    expect(mockedDuals).not.toHaveBeenCalled()
+    expect(mockedVersionsList).not.toHaveBeenCalled()
+
+    await openTab(wrapper, '未来信件')
+    expect(mockedLetters).toHaveBeenCalledTimes(1)
+    expect(mockedSnapshots).not.toHaveBeenCalled()
+    expect(mockedDuals).not.toHaveBeenCalled()
+    expect(mockedVersionsList).not.toHaveBeenCalled()
+
+    await openTab(wrapper, '纪念页')
+    expect(mockedSnapshots).toHaveBeenCalledTimes(1)
+    expect(mockedDuals).not.toHaveBeenCalled()
+    expect(mockedVersionsList).not.toHaveBeenCalled()
+
+    await openTab(wrapper, '双视角')
+    expect(mockedDuals).toHaveBeenCalledTimes(1)
+    expect(mockedVersionsList).not.toHaveBeenCalled()
+
+    await openTab(wrapper, '不同版本')
+    expect(mockedVersionsList).toHaveBeenCalledTimes(1)
   })
 })

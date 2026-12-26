@@ -1,141 +1,294 @@
 # 菟菚桌面助手（TZtuzhanAssistant）架构
 
-> 更新日期：2026-09-18（schema v42）。本文档描述**当前实际结构**。
-> 历史上这里曾是一份「重构计划」，写着「core 精简后 20 个模块」「移除日程/口头禅/
-> 表情收藏等 6 个模块」——那些模块后来全部按需复活，文档却一直没跟着改，
-> 于是架构文档描述的是一个不存在的系统。重写时以代码为准，并加上「如何自查」一节。
+> 更新日期：**2026-11-25**（Phase 0 → Phase 3 重构完成态）。
+> 本文档描述**当前实际结构**，每一条关键结论都在「## 9 如何自查」里给了可复现的
+> 命令或门禁用例——数字和结构如果对不上，以命令输出为准，并顺手改这里。
+>
+> 历史上的教训：这份文档曾经描述一个不存在的系统（写着「core 精简后 20 个模块」
+> 「移除日程/口头禅/表情收藏」，而那些模块后来全部按需复活）。所以现在的规矩是
+> **先有门禁断言，再写进文档**：能断言的写成 `tests/arch/*`，断言不了的标注为「未验证」。
 
 ## 1. 整体架构
 
 ```
 frontend/ (Electron + Vue 3 + TS / 也可纯浏览器)
-    │
-    │ HTTP API + SSE (默认 127.0.0.1:8801，局域网需 token)
+    │  HTTP API + SSE（默认 127.0.0.1:8801；局域网访问需 token）
     ▼
 backend/ (Python FastAPI + SQLite + Chroma)
     │
-    ├── api/          路由层：只做参数校验 + 转发（48 个模块 / 224 条路由）
-    ├── core/         对话核心（122 个模块）
-    ├── tools/        工具层：MCP 客户端/服务端 + 工具循环 + 加固
-    ├── plugins/      插件加载器（热加载）
-    ├── session/      会话存储
-    ├── storage/      数据目录、加密容器、迁移引擎
-    └── maintenance/  后台维护（周期任务/时间滴答/备份/快照）
-plugins/            工具插件（web_search / file_ops / code_exec / watch 等）
+    ├── foundation/       L0 原语：时钟 / 事件总线 / 文本 / reset 登记
+    ├── storage/          L1 存储底座：DatabaseGateway（唯一持连接者）/ 迁移 / 加密容器
+    ├── repositories/     L1 仓储：9 个「表 ↔ SQL」翻译层
+    ├── core/             L2 业务域（历史叫法，即「domains」）：147 个模块，内部零导入环
+    ├── orchestration/    L3 轮级编排：TurnOrchestrator + 四个阶段组件
+    ├── api/              L4 接口层：53 个路由模块，只做参数校验 + 转发
+    ├── plugins/          L4 插件加载器 + PluginContext v3
+    ├── tools/            工具层：MCP 客户端/服务端 + 工具循环 + 加固
+    ├── maintenance/      后台维护：周期任务 / 时间滴答 / 备份 / 快照
+    └── agent/ session/ models/ local_stt/ resources/ skills/
+plugins/            工具插件（web_search / file_ops / code_exec / watch …）
 skills/             技能目录（按 trigger 匹配，命中即注入「干活姿势」）
 ```
 
-## 2. 一轮对话的数据流
+规模实测（2026-11-25）：`backend/` 274 个 `.py` / 约 5.3 万行；导出 OpenAPI
+**211 条路径 / 238 个操作**。
 
-这是全项目最核心的路径，也是历史上最脆弱的地方——它曾是一个 1560 行的单函数
-（``pipeline._process_locked``），内部平铺 90 个内联 ``try/except``。现在按职责拆成
-「编排 + 四个专职模块」：
+## 2. 后端分层：严格 DAG（门禁可断言，不靠人工审查）
+
+```
+L0 foundation          纯原语，不认识任何上层
+        ▲
+L1 storage/repositories 只做存储与「表 ↔ SQL」
+        ▲
+L2 core（业务域）       业务规则；不 import api
+        ▲
+L3 orchestration        一轮对话的定序者
+        ▲
+L4 api / plugins        接口与扩展入口：只做校验、转发、注册
+```
+
+箭头方向 = 允许的依赖方向。**下层不许认识上层**，函数内 import 同样算违反
+（运行期依赖一样强）。三条结构性断言写在 `tests/arch/test_import_dag.py`：
+
+| 断言 | 现状 | 含义 |
+|---|---|---|
+| `test_layer_dag_no_reverse_dependencies` | 0 违规 | L0/L1/L2 无反向依赖；唯一例外是 `core/reset.py` 函数内取 api 的后台任务表（单独登记） |
+| `test_core_has_zero_sccs` | **SCC = 0** | 对 `backend/core` 全量建导入图跑 Tarjan，size > 1 的强连通分量为 0，也没有自引用 |
+| `test_raw_db_conn_watermark` | **硬 0** | 全仓零裸 `db.conn`，只豁免连接持有者 `storage/db_gateway.py` |
+| `test_repositories_cover_nine_and_never_import_core` | 9/9 齐全 | L1 只依赖 `foundation` + `storage.db_gateway`，零 `backend.core` |
+| `test_userdb_stays_thin_facade` | 180 ≤ 185 行 | `core/userdb.py` 已退化成网关门面，业务 SQL 一行都不许回流 |
+| `test_pipeline_stays_slim` | 171 ≤ 260 行 | `core/pipeline.py` 只留「同用户串行锁 + 转交编排层」 |
+| `test_in_function_import_watermark` | 全仓 836 / core 542 | 函数内导入只许下降（水位 880 / 550）：它涨 = 又有环靠它绕过去了 |
+
+**为什么锁「裸 db.conn」**：裸连接绕过网关的写锁、迁移门（未迁移时不许写）与加密
+态，也不在事务深度计数里。归零之后数据访问只剩两条权威路径——
+`backend/repositories/*.py`（L1）或 `gateway.read()` / `gateway.transaction()`。
+
+### 2.1 DatabaseGateway 与 9 个领域 Repository
+
+- `storage/db_gateway.py`：**唯一**持连接者。提供 `read()`（只读快照/连接）与
+  `transaction()`（写锁 + 提交/回滚），加密态、迁移门、事务深度都在这里收口。
+- `repositories/`（9 个）：`activity` / `conversation` / `initiative` / `keepsake` /
+  `knowledge` / `memory` / `ops` / `relationship` / `user_state`。
+  约定：仓储只做「表 ↔ SQL」，业务判定留在 L2；需要上层策略时用注入
+  （如 `MemoryRepo.expiry_gate`）而不是反向 import。
+
+## 3. 一轮对话的数据流
 
 ```
 POST /api/chat (SSE)
         │
         ▼
-backend/core/pipeline.py          ← 只负责编排：定序、分支、调用 LLM
+core/pipeline.py（L4 薄入口，171 行）
+        │  只做：同用户串行锁 → TurnOrchestrator.process(...)
+        ▼
+orchestration/turn_orchestrator.py（L3 定序者，唯一决定「下一步是什么」的地方）
         │
-        ├─► core/turn_effects.py          写副作用（关系入账/教学/惰性提炼/派活）
-        ├─► core/turn_context_gather.py   读上下文（记忆/知识/活动/事件/搜索）
-        ├─► core/turn_prompt.py           组装 system 注入
-        └─► core/effect_ledger.py         旁路失败登记 + 进程级统计
+        ├─► TurnPreProcessor        休息门控 / 用户消息落库 / 称呼解析 / 本轮确定性副作用
+        ├─► UnifiedContextAssembler 只读上下文采集 + system 注入 + 插件语境 provider
+        ├─► GenerationRunner        模型调用 + 工具循环 + 输出卫生 + 唯一一次重写预算
+        └─► PostTurnCommitter       回复落库 / 表情包与可解释性结算 / 后台向量化 / 发布事件
         │
         ▼
-core/llm.py (流式 / 非流式 / 原生 Function Calling)
+core/llm.py（流式 / 非流式 / 原生 Function Calling）
         │
-        ├─► tools/tool_loop.py + tools/service.py   工具循环（熔断/预算/确认钩子）
-        └─► core/output_hygiene.py + stream_hygiene.py   输出卫生（防内部协议外泄）
-        │
-        ▼
-core/userdb.py (SQLite, schema v42)  ← 权威数据
-core/memory/ (Chroma 向量 + TF-IDF + Mem0)  ← 派生缓存，可重建
+        ├─► tools/tool_loop.py + tools/service.py   熔断 / 预算 / 确认钩子
+        └─► core/output_hygiene.py + stream_hygiene.py   防内部协议外泄
 ```
 
-### 2.1 为什么这样拆
+阶段之间的数据只经 `orchestration/turn_preprocessor.TurnContext` 传递，组件之间互不
+回读对方模块属性——这样任何一段都能单独测，不必起整条链路。旁路事件（`TurnStarted`
+/ `TurnCommitted`）发布失败不影响回复。
 
-- **`pipeline.py` 只编排**：新增能力落在 `turn_prompt` 的一个具名函数里，而不是往
-  `_process_locked` 追加第 91 个 `try/except`。这是「阻止函数继续膨胀」的机制，
-  不是审美偏好。
-- **写副作用与读上下文分开**：前者改变状态（失败必须记账），后者只影响本轮背景
-  （失败降级成空值）。两类失败的处理方式不同，混在一起会两边都做不好。
-- **失败必须可观测**：`EffectLedger` 保留「不抛出」的降级行为，但把失败计入
-  `effect_stats()`，挂在 `GET /api/meta` 的 `effect_stats` 字段上。
-  没有这一步，「回复照常」和「某路静默降级」在外部完全无法区分。
-
-## 3. 分层与依赖纪律
-
-| 层 | 允许依赖 | 禁止 |
-|---|---|---|
-| `api/` | `core/`、`tools/` | 直接读写 SQLite、内联业务逻辑 |
-| `core/` | `core/`、`storage/` | 依赖 `api/` |
-| `tools/` | `core/`（只读）、`plugins/` | 绕过确认钩子执行高危动作 |
-| `plugins/` | `backend.tools.base` | 直接写 `data/` |
-
-**已知债务**：`core/` 122 个模块之间有大量函数内 import（全后端 879 处），
-是系统性回避循环依赖的结果。这不是风格选择，而是依赖图失控的症状；
-新增模块时应优先把共享逻辑下沉到独立模块，而不是继续加函数内 import。
+**为什么这样拆**：拆分前 `_process_locked` 是 1562 行的单函数，90 个内联
+`try/except` 平铺在同一层；每加一个能力就在中间插一个分支。现在的规则只有一条：
+**新增能力先回答「它属于哪个阶段」**，然后进对应组件，`pipeline.py` 只允许出现锁与转交。
 
 ## 4. 数据与状态
 
-- **权威**：`data/bot.db`（SQLite，schema v42）。所有关系、记忆、活动、事件都在这。
+- **权威**：`data/bot.db`（SQLite）。关系、记忆、活动、事件都在这。
 - **派生**：`data/chroma/`（向量索引）。可随时重建，**不是**真相来源。
-- **加密**：P3-04 支持整库加密（SQLCipher + HKDF 分域派生 + AES-GCM 文件容器）。
-  迁移是显式状态机（`storage/migration.py`），明文目录的删除必须由用户确认，
-  且找不到明文目录时**报错而不是假装成功**。
+- **加密**：支持整库加密（SQLCipher + HKDF 分域派生 + AES-GCM 文件容器）。迁移是显式
+  状态机（`storage/migration.py`），明文目录删除必须由用户确认，找不到明文目录时
+  **报错而不是假装成功**。
 - **隔离**：`TZTUZHAN_DATA_DIR` 可把整套数据目录挪走，测试与多实例都靠它。
+- **重置**：销毁链路统一走 `core/reset.py` 的登记表（`foundation/reset_registry.py`），
+  前端入口在「设置 → 数据与安全 → 危险操作」（确认弹窗 `shell/ResetAccountModal.vue`）。
 
-## 5. 测试与验证
+## 5. 插件能力面：PluginContext v3
 
-- 后端：`tests/` 下 148 个可独立运行的脚本，由 `tests/test_suite_runner.py` 接入
-  pytest（`pytest tests/` → 172 个用例）。每个脚本独占 `TZTUZHAN_DATA_DIR`。
-- 前端：`frontend/src/**/__tests__`（25 个文件 / 115 个用例，vitest）+ 15 个
-  Playwright 关键路径用例。
-- CI：`.github/workflows/regression.yml` 在后端/测试/前端变更时自动跑，
-  让「全绿」由机器产出，而不是靠记忆。
+`backend/plugins/context.py` 给每个插件发一个属于自己的 `PluginContext`，所有注册都
+记进**按插件名分组的模块级注册表**，卸载/重载时 `cleanup_plugin(name)` 统一撤销。
 
-### 5.1 已知的测试债务
+- v2：`schedule`（周期任务）/ `on_system_prompt` / `on_user_message` / `on_reply` / `route`
+- v3：`storage`（插件私有 kv，键前缀 `plugin:<名>:`，落在 `user_state_repo` 的 `kv_store`
+  上，**不新增核心表**，所以换机导出/reset/加密态照旧覆盖它）、`events` + `on_event`、
+  `register_context_provider`、`include_router`
 
-`test_suite_runner` 把每个脚本当子进程跑、只看退出码，因此：
+设计契约只有一句：**谁注册的，就由谁清理**。少一个注册表，卸载就会漏一块能力
+（上一版 system 提示钩子就是这么漏的）。契约用例：`tests/test_plugin_context_v3.py`。
 
-- 一个脚本里 40 条断言挂掉，只报「这个文件没过」，没有细粒度报告；
-- 每个脚本都要重新解释器启动 + 重新加载 embedding，全量一轮约 6 分钟；
-- 没有 fixture 生命周期，测试之间靠数据目录隔离而非事务回滚。
+## 6. 对外契约：OpenAPI 100% 显式响应模型
 
-新写测试时优先用 pytest 原生风格（`test_*.py` 里的独立函数 + fixture），
-只有需要真实 pipeline 端到端时才继续用脚本风格。
+`tests/arch/test_openapi_contract.py` 守三件事（跑一次 ~2 秒，纯静态）：
 
-## 6. 如何自查（防止文档再次漂移）
+1. `/api/*` 每个返回 JSON 的操作，200 响应必须有**显式** schema（`$ref` 或带 items 的
+   类型化数组）——否则前端只能看到 `{}`，等于后端对外宣称「我不知道我返回什么」；
+2. `app.openapi()` 构建期**零**「Duplicate Operation ID」警告（重名会让代码生成器把两个
+   接口合成一个，历史上插件通配路由踩过）；
+3. `scripts/export_openapi.py` 离线导出的是合法 OpenAPI 3.x，且路径数量覆盖真实规模
+   （兜底下限 200 路径 / 150 个 `/api` 操作）。
 
-```powershell
-# schema 版本：文档应与此一致
-Select-String -Path backend\core\userdb.py -Pattern '_SCHEMA_VERSION'
+前端的 `src/api/generated/{openapi.json,schema.d.ts}` 就来自这份导出：
+`npm run gen:api` 重新生成，`src/api/client.ts` 只在其上做类型收窄，绝不另写一套 fetch。
 
-# 后端用例数
-python -m pytest tests/ --collect-only -q | Select-Object -Last 1
+## 7. 测试与验证
 
-# 前端用例数
-cd frontend; npm test
+- **后端（原生极速 Pytest）**：`tests/` 下 208 个 `test_*.py`。`pytest.ini` 已改成原生收集
+  （`python_functions = test_* suite_*`、`asyncio_mode = auto`），脚本入口一律收进
+  `if __name__ == "__main__":`，收集期零 DB / 零 feature-flag 副作用；`-n auto` 走
+  xdist 并行，真实网络/真实模型用例显式 ignore。架构门禁单独一组：`tests/arch/`（15 条）。
+- **前端单元**：`frontend/src/**/__tests__`，47 个文件 / **283 个用例**（vitest + happy-dom）。
+- **前端端到端**：`frontend/e2e/critical-paths.spec.ts`，**15 条**关键路径（Playwright）。
+- **视觉/Token 门禁**：`frontend/src/styles/__tests__/designTokens.test.ts` 四道门 → 见 8.2。
+- **CI**：`.github/workflows/regression.yml` 在后端/测试/前端变更时自动跑，让「全绿」由
+  机器产出，而不是靠记忆。
 
-# core 模块数
-(Get-ChildItem backend\core -Recurse -Filter *.py -File |
-  Where-Object { $_.FullName -notmatch '__pycache__' }).Count
+## 8. 前端结构
 
-# pipeline 里还剩多少静默降级
-Select-String -Path backend\core\pipeline.py -Pattern 'except Exception' | Measure-Object
+### 8.1 Pinia 4 Stores（状态层收敛）
+
+| Store | 职责 |
+|---|---|
+| `stores/shell.ts` | 唯一活跃浮层 `activeDrawer`、侧栏、应用锁、全局 toast、**外观偏好**（按人格独立记忆） |
+| `stores/persona.ts` | 当前人格、会话键、草稿、归档/重置/动效开关 |
+| `stores/capabilities.ts` | 能力协商（功能开关 + 插件 `ui_capabilities`，缺省降级为简洁布局） |
+| `stores/focus.ts` | 专注陪伴计时 |
+
+`stores/piniaGuard.ts` 的 `hasAppPinia()` 是硬护栏：孤立单测（没注入 Pinia）与独立挂载
+场景下，组件必须走安全默认值而不是抛错。
+
+### 8.2 三层对称 CSS Token（10 套预设 × 亮暗 = 20 组合，WCAG AA）
+
+```
+styles/primitives.css  原子层：色阶 / 间距 / 圆角 / 字号 / z-index / 缓动
+styles/themes.css      语义层：45 个语义 Token × 20 个组合，逐组合显式定义
+styles/components.css  组件层：气泡 / 岛屿 Token + 历史孤儿变量兼容映射
+styles/glass.css       工具类：.glass-rail / .glass-island / .glass-drawer / .glass-modal / .velvet-bubble
+styles/panel-content.css    抽屉内容层（Slice 3.4）：.panel-tab 前缀，零裸色值
+styles/settings-content.css 设置弹窗内容层（Slice 3.5）：.settings 前缀，零裸色值
 ```
 
-## 7. 前端结构
+`themes.css` 的约束：`--brand-solid` / `--text-on-brand` / `--text-primary` /
+`--text-secondary` / `--text-muted` / `--surface-elevated` / `--surface-canvas` 必须是
+6 位裸 hex——它们是 WCAG 对比度门禁的输入。
+
+`designTokens.test.ts` 的四道门：
+
+1. `src` 下所有 `var(--*)` 引用都必须有定义（零未定义变量）；
+2. 20 个组合的语义 Key 集合 **100% 对称且完整**（45 个），预设 ID 与 `themes.css` 逐一对应；
+3. 全部 20 组合按 WCAG 2.1 相对亮度算法，品牌色/正文/次级/弱化文字 **≥ 4.5**；
+4. 组件文件「行数上限 + `<style>` 零裸 `#hex` / `rgba()`」：`components/ui`（≤200）、
+   `components/shell` + `App.vue`（≤280 / App ≤180）、`components/chat` 与三个对话入口、
+   三个业务抽屉及其 Tab 子组件、**`SettingsPanel` 与 `components/settings/*`（≤280，
+   壳 ≤180）**。含样式表 `panel-content.css` / `settings-content.css` 一起验——
+   防止「把色值挪到别的文件」绕过门禁。
+
+### 8.3 四层景深毛玻璃壳层
+
+```
+L1 WallpaperStage（全视口壁纸 + 遮罩 + 晕影，缺图降级为渐变网格）
+L2 SessionGlassRail（左侧悬浮岛：人格卡 / 新建 / 导航 / 历史归档 / 心情卡）
+L3 ChatView + PersonaCornerWidget（对话舞台与右下角无边框立绘挂件）
+L4 BaseDrawer / BaseModal（懒加载抽屉与弹窗）+ ModalHost（唯一浮层总机）
+```
+
+`ModalHost.vue` 是浮层总机：重型面板全部 `defineAsyncComponent` 懒加载，且只在
+`activeDrawer` 命中时 `v-if` 挂载——**包括设置弹窗**（Slice 3.5 起去掉常驻挂载）。唯一
+例外是 `PersonaSwitcher`（它的 `load()` 只听 `show` 的 false→true）。
+
+### 8.4 巨石 SFC 拆解总表（Phase 3 全量，8 个）
+
+| 文件 | 拆前 | 现在 | 拆到哪 |
+|---|---|---|---|
+| `App.vue` | 1,017 | 170 | `components/shell/*` + `stores/*`（13 个 `xxxOpen` 布尔收敛成 `activeDrawer`） |
+| `ChatView.vue` | 1,516 | 186 | `components/chat/*` + `composables/useChatSession`、`usePortraitState` |
+| `MessageBubble.vue` | 668 | 192 | `chat/MessageExplainDrawer.vue` + `chat/MessageActions.vue` |
+| `ChatInput.vue` | 449 | 187 | `composables/useChatInputMedia.ts`（图片/语音输入编排） |
+| `ActivityPanel.vue` | 1,324 | 86 | `components/activities/**`（共读 / 目标 / 专注 / 共创 / 清单 / 观察） |
+| `MemoryPanel.vue` | 722 | 56 | `components/memory/**`（事实表 / 了解她 / 关系包） |
+| `CornerPanel.vue` | 1,114 | 51 | `components/corner/**`（珍藏 / 信件 / 快照 / 双视角 / 可能 / 版本） |
+| `SettingsPanel.vue` | 1,128 | 89 | `components/settings/**`（模型 / 陪伴外观 / 数据安全 / 扩展 / 诊断 5 分类） |
+
+共同套路：**壳只留 Tab 编排 + 懒挂载**，子组件按 Tab 各自拉自己的接口。这既压住了单
+文件行数，也顺手消灭了「一点开面板就并发打 6 个接口」——设置页尤其明显：打开只拉
+配置 / 备份 / 加密状态三件事，插件轮询只在「扩展」页签激活时存在（切走即 `clearInterval`）。
+
+### 8.5 目录结构
 
 ```
 frontend/src/
-├── App.vue                 根组件：面板开关、应用锁、专注模式
-├── components/             ChatView / MessageBubble / SettingsPanel /
-│                           ActivityPanel / CornerPanel / AgentPanel / ...
-├── api/                    后端接口封装（每域一个文件）
+├── App.vue                 根壳：生命周期 / 全局快捷键 / 应用锁 / toast 通道
+├── main.ts                 入口（Pinia + 样式表装配）
+├── mini-main.ts / pet-main.ts   迷你速聊窗 / 桌宠独立入口
+├── api/                    后端契约层（generated/ 来自 OpenAPI，其余每域一个文件）
+├── stores/                 Pinia 4 stores + piniaGuard
+├── themes/                 themeTypes（预设元数据）/ flavorPacks（界面微文案皮肤）
+├── styles/                 三层 Token + 玻璃工具类 + 面板内容层 + Token 门禁
+├── composables/            useChatSession / useChatInputMedia / useConfirmAction /
+│                           useSettingsState / usePortraitState / useRecordAction
+├── components/
+│   ├── shell/              WallpaperStage / SessionGlassRail / ModalHost / ResetAccountModal
+│   ├── ui/                 原子组件库（BaseModal / BaseDrawer / BaseButton / BaseTabs /
+│   │                       BaseSwitch / BaseBadge / BaseEmpty / CommandPalette）
+│   ├── chat/               ChatMessageList / ChatSearchBar / ChatWelcomeHero /
+│   │                       MessageExplainDrawer / MessageActions / PersonaCornerWidget
+│   ├── settings/           ModelConfig / CompanionPrefs / AppearanceWorkshop /
+│   │                       DataSecurity / Extensions / McpServers / Diagnostics(+AuditLog)
+│   ├── activities/ memory/ corner/   三大业务抽屉的 Tab 子组件
+│   └── …                   ChatView / MessageBubble / ChatInput / 各业务面板壳
 ├── state/                  visualState（与 /api/meta 的 visual_state 对齐）
-└── utils/                  markdown / 图片 / 焦点管理
+└── utils/                  markdown / 图片 / 焦点管理 / TTS / STT / 通知
 ```
 
-前端是**瘦客户端**：人格、记忆、关系、活动状态只在后端保存，前端不持有真相。
+前端仍是**瘦客户端**：人格、记忆、关系、活动状态只在后端保存，前端不持有真相。
+唯一「前端持有并持久化」的是外观偏好（主题/壁纸/遮罩/模糊/挂件/文案包），它按人格
+存本机 `localStorage`，因为它是纯皮肤、不需要也不应该进数据库。
+
+## 9. 如何自查（防止文档再次漂移）
+
+```powershell
+# 后端架构门禁（分层 DAG / 零 SCC / 零裸 db.conn / 薄门面 / OpenAPI 契约）
+.\.venv\Scripts\python.exe -m pytest tests/arch -q
+
+# 全量后端用例
+.\.venv\Scripts\python.exe -m pytest tests/ -q      # pytest.ini 已开 -n auto
+
+# 薄门面与薄入口的行数（对应 2 节的 185 / 260 上限）
+(Get-Content backend\core\userdb.py).Count
+(Get-Content backend\core\pipeline.py).Count
+
+# 分层目录与仓储数量
+(Get-ChildItem backend\repositories -Filter *_repo.py).Count   # 应为 9
+
+# 对外契约规模（应 ≈ 211 路径 / 238 操作）
+$j = Get-Content frontend\src\api\generated\openapi.json -Raw | ConvertFrom-Json
+$j.paths.PSObject.Properties.Name.Count
+
+# 前端单元用例（应 47 文件 / 283 用例）与 Token 门禁
+cd frontend; npm test
+
+# 前端构建（vue-tsc --noEmit + vite build）
+cd frontend; npm run build
+```
+
+## 10. 已知债务（写在这里，别假装没有）
+
+1. **函数内导入水位不是 0**（全仓 836 / core 542）。SCC = 0 是硬约束，但存量函数内
+   导入仍是「模块边界不够干净」的疤痕；新代码不许再加，只许往下削。
+2. **端到端用例需要真实后端**，本机跑 `npm run test:e2e` 前要先起服务并准备隔离数据
+   目录（`.tmp/e2e-datadir`）；单测（`npm test`）不覆盖它。
+3. **「强模型」这类多端点路由还没有后端字段**：设置页只渲染 `/api/config` 真实支持的
+   字段，不凭空造一个存不下去的下拉框——要加就得先有接口。
+4. `ConfirmPanel.vue` / `MiniChat.vue` / `SessionList.vue`（806 行）等尚未按本片口径拆解，
+   其中 `SessionList.vue` 是下一个最值得拆的对象（含心情卡、归档列表、重命名三条链路）。

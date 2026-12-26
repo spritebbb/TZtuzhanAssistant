@@ -1,0 +1,109 @@
+/* ===== Layer 4 · 毛玻璃工具类（Glass Utilities）=====
+   性能口径（保帧率的三条硬规则）：
+   1. 只在"大面板壳"上用 backdrop-filter：rail / island / drawer / modal 四类；
+   2. 对话气泡（.velvet-bubble）不做逐条 backdrop-filter——每条气泡一模糊，
+      长会话就是几十个离屏层，直接掉帧；改用「高净度微透底 + 内高光边 + 外投影」假装玻璃；
+   3. 减动效（prefers-reduced-motion）/ 专注模式（body.focus-mode）/ 安静模式
+      （.visual-quiet）下，统一降级为不透明底 + 无模糊，减少合成开销。
+*/
+
+.glass-rail,
+.glass-island,
+.glass-drawer,
+.glass-modal {
+  background: var(--surface-glass-island);
+  border: 1px solid var(--border-glass);
+  box-shadow: inset 0 1px 0 var(--glass-inner-highlight), var(--shadow-glass-md);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  transition: box-shadow 220ms var(--ease-out-expo), background-color 220ms var(--ease-out-expo);
+}
+
+.glass-rail {
+  background: var(--surface-glass-rail);
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 1px 0 var(--glass-inner-highlight), var(--shadow-glass-sm);
+}
+
+.glass-island {
+  background: var(--surface-glass-island);
+  border-radius: var(--radius-xl);
+  box-shadow: inset 0 1px 0 var(--glass-inner-highlight), var(--shadow-glass-md);
+}
+
+.glass-drawer {
+  background: var(--surface-glass-drawer);
+  border-radius: var(--radius-lg) 0 0 var(--radius-lg);
+  box-shadow: inset 0 1px 0 var(--glass-inner-highlight), var(--shadow-glass-lg);
+}
+
+.glass-modal {
+  background: var(--surface-glass-drawer);
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 1px 0 var(--glass-inner-highlight), var(--shadow-glass-lg);
+}
+
+/* 对话气泡：不模糊，靠三层薄壳造出"丝绒玻璃"观感 */
+.velvet-bubble {
+  position: relative;
+  background: var(--surface-glass-bubble);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow:
+    inset 0 1px 0 var(--glass-inner-highlight),
+    inset 0 -1px 0 var(--border-subtle),
+    var(--shadow-glass-sm);
+  transition: background-color 180ms var(--ease-out-expo), box-shadow 180ms var(--ease-out-expo);
+}
+
+.velvet-bubble:hover {
+  background: var(--surface-hover);
+}
+
+.velvet-bubble--user {
+  background-image: var(--bubble-user-bg);
+  color: var(--bubble-user-text);
+  border-color: var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 var(--glass-inner-highlight),
+    var(--shadow-glass-md);
+}
+
+.velvet-bubble--user:hover {
+  background-image: var(--bubble-user-bg-hover);
+}
+
+/* —— 降级：减动效 / 专注模式 / 安静模式 —— */
+@media (prefers-reduced-motion: reduce) {
+  .glass-rail,
+  .glass-island,
+  .glass-drawer,
+  .glass-modal,
+  .velvet-bubble {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    transition: none;
+  }
+}
+
+body.focus-mode .glass-rail,
+body.focus-mode .glass-island,
+body.focus-mode .glass-drawer,
+body.focus-mode .glass-modal,
+body.focus-mode .velvet-bubble,
+.visual-quiet .glass-rail,
+.visual-quiet .glass-island,
+.visual-quiet .glass-drawer,
+.visual-quiet .glass-modal,
+.visual-quiet .velvet-bubble {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+body.focus-mode .glass-island,
+body.focus-mode .glass-modal,
+.visual-quiet .glass-island,
+.visual-quiet .glass-modal {
+  background: var(--surface-elevated);
+}
