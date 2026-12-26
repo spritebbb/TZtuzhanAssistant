@@ -181,108 +181,17 @@ generate_proactive_content = _generation.generate_proactive_content
 _last_global_run = 0.0
 
 
-async def _tick_once() -> int:
-    """执行一轮主动检查，返回实际主动的消息条数。"""
-    global _last_global_run, _soft_focus_active
-    _soft_focus_active = False  # 38项#31：软勿扰标志随每轮 tick 刷新，不跨 tick 残留
-    now = time.time()
-    if now - _last_global_run < config.proactive_global_cooldown_sec:
-        return 0
-    _last_global_run = now
+# ---- 主动运行时（主 tick / 后台循环 / 拉模式）：实现已迁到 initiative_runtime，刀 5 ----
+from . import initiative_runtime as _runtime
 
-    # D10 成本闸：hard/extreme 档自主主动整体暂停（次级源在 _arbited_proactive
-    # 另有一道；此处拦主循环与通用主动，叙事面走行为帧 cost_line）
-    try:
-        from .cost_guard import check as _cost_ok
-
-        if not _cost_ok("initiative"):
-            return 0
-    except Exception:
-        logger.exception("[主动性] 成本闸异常，按放行处理")
-
-    # NP-14 桌面感知：用户前台全屏（游戏/视频/演示）时本轮主动整体静默——
-    # 分寸感是人格的一部分；开关默认关闭，关闭时不探测（隐私默认）。
-    # 38项#31 软勿扰：前台是 IDE 且输入密集（< 60s）时不硬静默，改软降级——
-    # 置 _soft_focus_active，_arbited_proactive 的 necessity 阈值 +0.15；
-    # 开着 IDE 但没动（idle 高）/ browse / other 不降级。
-    try:
-        if config.desktop_awareness:
-            from .desktop_probe import probe_foreground
-
-            probe = probe_foreground()
-            if probe.get("category") == "fullscreen":
-                return 0
-            if (probe.get("category") == "code"
-                    and float(probe.get("idle_seconds") or 0.0) < _SOFT_FOCUS_IDLE_SEC):
-                _soft_focus_active = True
-                logger.info("[主动性] 检测到写代码且输入密集，本轮软勿扰：次级源阈值抬升 {:.2f}",
-                            _SOFT_FOCUS_BUMP)
-    except Exception:
-        logger.exception("[主动性] 桌面感知门异常，按放行处理")
-
-    # 归档建议、约定跟进与心事：统一仲裁点出牌，一轮至多一条；
-    # 与通用主动共享每日额度（额度用尽时下方 _eligible_users 自然全跳过）。
-    try:
-        from .persona_profiles import active_user_id
-
-        uid = active_user_id()
-        from .focus import focus_in_progress
-
-        if db.get_user(uid) and not focus_in_progress(uid):
-            await _arbitrate_secondary(uid)
-    except Exception as e:
-        logger.warning("[主动性] 次级主动源仲裁失败: {}", e)
-
-    users = _eligible_users()
-    if not users:
-        return 0
-
-    count = 0
-    for u in users:
-        uid = u["user_id"]
-        from .proactive_policy import finish_active_claim, try_claim_active
-
-        claim_token = try_claim_active(uid, "initiative-loop", now=now)
-        if not claim_token:
-            continue
-        from .reset import reset_epoch
-        epoch = reset_epoch()
-        message = await generate_proactive_content(uid)
-        if not message:
-            finish_active_claim(uid, claim_token, success=False, source="initiative-loop")
-            continue
-        text, image = message["text"], message["image"]
-        from .reset import epoch_is_current
-        if not epoch_is_current(epoch):
-            finish_active_claim(uid, claim_token, success=False, source="initiative-loop")
-            continue
-        # 投递：优先走 delivery hook（若注册，实时推给前端）；否则入队，
-        # 等前端轮询 /api/initiative 时取走（离线也不丢失）。
-        delivered = False
-        try:
-            delivered = await _deliver(uid, message)
-        except Exception as e:
-            logger.warning("[主动性] 投递失败: {}", e)
-        if not delivered:
-            if not await enqueue_proactive(uid, text, image=image, epoch=epoch):
-                finish_active_claim(uid, claim_token, success=False, source="initiative-loop")
-                continue
-        else:
-            # 实时投递成功（不经 enqueue），仍需落库，避免刷新后丢失
-            if not await _persist_proactive(uid, text, image=image, epoch=epoch):
-                # 已实时送到用户，虽然落库失败也必须消耗额度，避免下一轮再发一遍。
-                finish_active_claim(uid, claim_token, success=True, source="initiative-loop")
-                count += 1
-                continue
-        if not epoch_is_current(epoch):
-            finish_active_claim(uid, claim_token, success=False, source="initiative-loop")
-            continue
-        finish_active_claim(uid, claim_token, success=True, source="initiative-loop")
-        logger.info("[主动性] 已主动联系 {}（{}）: {}", uid, "实时投递" if delivered else "入队待取", text[:40])
-        count += 1
-        if count >= 3:
-            break
-    return count
+# 直接别名：四个都是协程函数，签名不变；生产入口 app.py 仍调 ini.initiative_loop()、
+# api/initiative.py 仍从门面导入 poll_message_for。
+# ⚠️ _last_global_run 与 _soft_focus_active 两个标量**仍定义在本门面**（见上方 56 行与 181 行
+# 与 56 行），实现经 ini.xxx 显式回写——不能搬进 runtime，否则测试直接赋值与 patch 都会脱节。
+_tick_once = _runtime._tick_once
+initiative_loop = _runtime.initiative_loop
+poll_message_for = _runtime.poll_message_for
+poll_for = _runtime.poll_for
 
 
 # ---- 投递通道（可注入）----
@@ -341,94 +250,8 @@ def _notify_subscribers(user_id: str, message: ProactiveMessage) -> None:
     _delivery._notify_subscribers(user_id, message, _SUBSCRIBERS)
 
 
-async def initiative_loop() -> None:
-    """后台主动性循环：每 _CHECK_INTERVAL_SEC 检查一轮。
-
-    异常全捕获，绝不因主动引擎故障拖垮服务。
-    """
-    logger.info("[主动性] 引擎启动，轮询间隔 {}s", config.proactive_check_interval_sec)
-    while True:
-        try:
-            from ..storage import runtime as _rt
-
-            if not _rt.migration_gate_engaged():
-                n = await _tick_once()
-                if n:
-                    logger.info("[主动性] 本轮主动联系 {} 人", n)
-        except Exception as e:
-            logger.warning("[主动性] 循环异常: {}", e)
-        await asyncio.sleep(config.proactive_check_interval_sec)
-
-
-async def poll_message_for(user_id: str) -> ProactiveMessage | None:
-    """供前端轮询：检查该用户是否「值得被主动联系」，是则生成并返回一条消息。
-
-    与后台 loop 的区别：这是「拉」模式，由前端在打开窗口/定时轮询时调用，
-    适合 Electron 桌面端这种有明确前台窗口的场景。返回消息文本或 None。
-    """
-    from .reset import reset_epoch, reset_in_progress
-    if reset_in_progress():
-        return None
-    # D10 成本闸：拉模式主动同样受熔断（用户聊天不经过本函数）
-    try:
-        from .cost_guard import check as _cost_ok
-
-        if not _cost_ok("initiative"):
-            return None
-    except Exception:
-        pass
-    epoch = reset_epoch()
-    user = db.get_user(user_id)
-    if not user:
-        return None
-    # 关系够近才主动
-    if _STAGE_ORDER.get(stage_of(user["affection"] or 0), 0) < _STAGE_ORDER[_MIN_STAGE]:
-        return None
-    # 今天已主动过
-    if _proactive_done_today(user_id):
-        return None
-    # 专注陪伴进行中 → 静默（M3.2）
-    try:
-        from .focus import focus_in_progress
-
-        if focus_in_progress(user_id):
-            return None
-    except Exception:
-        pass
-    # 最近在聊则不打扰。P3-37：与 push 通道同口径使用 _idle_hours_for_user——
-    # 拉模式此前恒用 config 默认 6h，新用户前 3 天的 2h 档在桌面端主路径不生效
-    last = _last_chat_ts(user_id)
-    if last is not None and time.time() - last < _idle_hours_for_user(user_id) * 3600:
-        return None
-    from .proactive_policy import finish_active_claim, try_claim_active
-
-    claim_token = try_claim_active(user_id, "initiative-poll")
-    if not claim_token:
-        return None
-    message = await generate_proactive_content(user_id)
-    from .reset import epoch_is_current
-    if not epoch_is_current(epoch):
-        finish_active_claim(user_id, claim_token, success=False, source="initiative-poll")
-        return None
-    if message:
-        if not await _persist_proactive(
-            user_id, message["text"], image=message["image"], epoch=epoch
-        ):
-            finish_active_claim(user_id, claim_token, success=False, source="initiative-poll")
-            return None
-        if not epoch_is_current(epoch):
-            finish_active_claim(user_id, claim_token, success=False, source="initiative-poll")
-            return None
-        finish_active_claim(user_id, claim_token, success=True, source="initiative-poll")
-    else:
-        finish_active_claim(user_id, claim_token, success=False, source="initiative-poll")
-    return message
-
-
-async def poll_for(user_id: str) -> str | None:
-    """兼容旧调用：执行轮询主动，但只返回文字。"""
-    message = await poll_message_for(user_id)
-    return message["text"] if message else None
+# ---- 后台循环与拉模式（实现已迁到 initiative_runtime，刀 5）----
+# initiative_loop / poll_message_for / poll_for 的门面别名统一在上面「主动运行时」区建立。
 
 
 # ---- 统一主动仲裁器（路线图原则 3，短名单债务 #2）----
