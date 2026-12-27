@@ -1,0 +1,529 @@
+{
+  "date": "2026-12-28",
+  "base": "49252597b251935347e70a993ba05d0c62ab19a5",
+  "source": "local working tree",
+  "synthetic_only": true,
+  "verified_source_files": 629,
+  "readback_cases": {
+    "F01": [
+      {
+        "杉木乙R95每周日练琴": [
+          true,
+          true
+        ],
+        "杉木甲Q47每周六练琴": [
+          true,
+          true
+        ]
+      },
+      {
+        "switched": false,
+        "reset": {
+          "ok": true,
+          "deep": false,
+          "clear_shared": false,
+          "voice_profiles": 0,
+          "voice_manifests": 0,
+          "userdb_tables": 81,
+          "vector": 0,
+          "documents": 0,
+          "cleanup": {
+            "backups": "retained",
+            "tts_cache": "retained",
+            "mem0": "retained",
+            "documents": "empty",
+            "vector": "empty",
+            "media": "empty"
+          },
+          "mem0": 0,
+          "media": 0,
+          "archives": 0,
+          "backups": 0,
+          "tts_cache": 0,
+          "compact": "bot.db=ok,sessions.db=ok",
+          "session_msgs": 1,
+          "agent_tasks": 0,
+          "failures": [],
+          "documents_retained": 0,
+          "media_retained": 0
+        },
+        "second_waiting": false,
+        "first_ok": true,
+        "second_status": 409
+      },
+      {
+        "杉木乙R95每周日练琴": [
+          true,
+          true
+        ],
+        "杉木甲Q47每周六练琴": [
+          false,
+          false
+        ]
+      },
+      {
+        "杉木乙R95每周日练琴": [
+          true,
+          true
+        ],
+        "杉木甲Q47每周六练琴": [
+          false,
+          false
+        ]
+      }
+    ],
+    "F02": {
+      "shared": false,
+      "deleted": true,
+      "A_file": true,
+      "A_rows": 1,
+      "control": 0,
+      "preserved_after_error": true
+    },
+    "F03": [
+      {
+        "ok": false,
+        "deep": true,
+        "clear_shared": true,
+        "voice_profiles": 0,
+        "voice_manifests": 0,
+        "userdb_tables": 81,
+        "vector": 0,
+        "documents": 0,
+        "cleanup": {
+          "backups": "failed",
+          "tts_cache": "failed",
+          "mem0": "empty",
+          "documents": "failed",
+          "vector": "failed",
+          "media": "failed"
+        },
+        "mem0": 0,
+        "media": 0,
+        "archives": 0,
+        "backups": 0,
+        "tts_cache": 0,
+        "compact": "bot.db=ok,sessions.db=ok",
+        "session_msgs": 1,
+        "agent_tasks": 0,
+        "failures": [
+          "知识原件清理未完成",
+          "向量库清理未完成",
+          "语音缓存清理未完成",
+          "备份清理未完成",
+          "图片清理未完成"
+        ],
+        "documents_retained": 0,
+        "injected_vector_failures": 10
+      },
+      [
+        "1_doc.txt",
+        "a.wav",
+        "old.zip"
+      ],
+      1,
+      [
+        true,
+        true,
+        true,
+        true
+      ],
+      0
+    ],
+    "F04": {
+      "summary_in_prompt_after_reopen": false,
+      "deleted": true,
+      "recent": false,
+      "summary": false,
+      "long": false,
+      "archives": true,
+      "B": true,
+      "relearned": []
+    },
+    "F05": {
+      "status": [
+        {
+          "status": "forgotten"
+        }
+      ],
+      "events": [
+        false,
+        false,
+        [],
+        true,
+        false
+      ],
+      "memory": [
+        false,
+        false,
+        [],
+        true,
+        false
+      ],
+      "conversations": [
+        false,
+        false,
+        [],
+        true,
+        false
+      ],
+      "all": [
+        false,
+        false,
+        [],
+        true,
+        true
+      ]
+    },
+    "F06": {
+      "edited": true,
+      "removed": [],
+      "present": true,
+      "pinned": [
+        {
+          "pinned": 1
+        }
+      ],
+      "decay": []
+    },
+    "F07": [
+      true,
+      1,
+      1,
+      [
+        "杉木乙R95每周日练琴"
+      ],
+      [
+        "杉木乙R95每周日练琴"
+      ],
+      {
+        "old_prompt": false,
+        "new_prompt": true
+      },
+      [],
+      []
+    ],
+    "F08": {
+      "ok": {
+        "calls": 1,
+        "cache": false,
+        "log": false,
+        "sink": false,
+        "errors": "[]"
+      },
+      "fail": {
+        "calls": 1,
+        "cache": false,
+        "log": false,
+        "sink": false,
+        "errors": "[]"
+      },
+      "normal_update": {
+        "ok": true
+      },
+      "normal_log": false
+    },
+    "F09": {
+      "before": [
+        "independent",
+        "derived",
+        "direct"
+      ],
+      "direct_event": [
+        "independent",
+        "derived"
+      ],
+      "other": [
+        "independent",
+        "derived",
+        "direct"
+      ],
+      "unloaded_event_only": [
+        "independent",
+        "derived",
+        "direct"
+      ],
+      "loaded": {
+        "kept": [
+          "independent",
+          "derived"
+        ],
+        "review": [
+          "independent",
+          "derived"
+        ],
+        "hits": 0,
+        "other": [
+          "independent",
+          "derived",
+          "direct"
+        ]
+      },
+      "unloaded": {
+        "kept": [
+          "independent",
+          "derived"
+        ],
+        "review": [
+          "independent",
+          "derived"
+        ],
+        "hits": 0,
+        "other": [
+          "independent",
+          "derived",
+          "direct"
+        ]
+      }
+    },
+    "F10": {
+      "ids": [
+        1,
+        1
+      ],
+      "after_truncate": [
+        0,
+        0
+      ],
+      "deleted": true,
+      "late": [],
+      "recallable": false,
+      "extractor": [
+        1,
+        false
+      ]
+    },
+    "F11": [
+      [
+        1,
+        1,
+        true,
+        [
+          {
+            "resource_id": 11
+          },
+          {
+            "resource_id": 12
+          }
+        ]
+      ],
+      {
+        "ok": true,
+        "deep": false,
+        "clear_shared": false,
+        "voice_profiles": 0,
+        "voice_manifests": 0,
+        "userdb_tables": 81,
+        "vector": 0,
+        "documents": 0,
+        "cleanup": {
+          "backups": "retained",
+          "tts_cache": "retained",
+          "mem0": "retained",
+          "documents": "empty",
+          "vector": "empty",
+          "media": "empty"
+        },
+        "mem0": 0,
+        "media": 0,
+        "archives": 0,
+        "backups": 0,
+        "tts_cache": 0,
+        "compact": "bot.db=ok,sessions.db=ok",
+        "session_msgs": 0,
+        "agent_tasks": 0,
+        "failures": [],
+        "documents_retained": 0,
+        "media_retained": 0
+      },
+      [
+        1,
+        1,
+        true,
+        [
+          {
+            "resource_id": 12
+          }
+        ]
+      ],
+      {
+        "ok": true,
+        "deep": true,
+        "clear_shared": false,
+        "voice_profiles": 1,
+        "voice_manifests": 0,
+        "userdb_tables": 81,
+        "vector": 0,
+        "documents": 0,
+        "cleanup": {
+          "backups": "retained",
+          "tts_cache": "retained",
+          "mem0": "retained",
+          "documents": "empty",
+          "vector": "empty",
+          "media": "empty"
+        },
+        "mem0": 0,
+        "media": 0,
+        "archives": 1,
+        "backups": 0,
+        "tts_cache": 0,
+        "compact": "bot.db=ok,sessions.db=ok",
+        "session_msgs": 0,
+        "agent_tasks": 0,
+        "failures": [],
+        "documents_retained": 0,
+        "media_retained": 0
+      },
+      [
+        1,
+        1,
+        true,
+        [
+          {
+            "resource_id": 12
+          }
+        ]
+      ]
+    ],
+    "F12": {
+      "before": {
+        "blocked": "备份已过期或来源无法核实，不能恢复。请使用撤销后的新备份",
+        "exists": false
+      },
+      "after": [
+        16,
+        [
+          0,
+          0,
+          "nonempty blocked"
+        ],
+        0,
+        false
+      ],
+      "bundle_blocked": "此关系包的撤销记录已变化或无法独立核实。请在来源设备重新导出并核对最新撤销记录",
+      "B_restored": false
+    }
+  },
+  "isolated_groups_with_overlap": [
+    {
+      "source": "verified",
+      "passed": 100,
+      "modules": [
+        "ephemeral_search",
+        "search_routing",
+        "search_parse",
+        "source_verification",
+        "ephemeral_privacy",
+        "web_search_plugin",
+        "session_turns",
+        "session_truncate",
+        "session_rename",
+        "stream_incremental",
+        "tool_interim_stream"
+      ]
+    },
+    {
+      "source": "verified",
+      "passed": 17,
+      "modules": [
+        "restore_revocation",
+        "periodic_backup",
+        "backup_endpoints",
+        "schema_backup"
+      ]
+    },
+    {
+      "source": "verified",
+      "passed": 6,
+      "modules": [
+        "encrypted_backup"
+      ]
+    },
+    {
+      "source": "stage",
+      "passed": 24,
+      "modules": [
+        "reset_shared",
+        "reset_target",
+        "reset_clear",
+        "reset_receipts",
+        "reset_ownership",
+        "reset_registry_coverage"
+      ]
+    },
+    {
+      "source": "stage",
+      "passed": 28,
+      "modules": [
+        "shared_lore_plugin",
+        "restore_whitelist",
+        "relationship_bundle",
+        "old_database_upgrade",
+        "session_truncate",
+        "session_turns"
+      ]
+    },
+    {
+      "source": "stage",
+      "passed": 48,
+      "modules": [
+        "session_turns",
+        "shared_lore_plugin",
+        "fact_mutation_guards",
+        "fact_forgetting"
+      ]
+    }
+  ],
+  "combined_backend": "blocked_by_environment_telemetry_review",
+  "frontend": {
+    "vitest_passed": 245,
+    "files": 41,
+    "vue_tsc": "pass",
+    "vite": "pass"
+  },
+  "modified_source_sha256": {
+    "backend/api/backup.py": "e22d0ad96c95e3989146b7eefbe46f46c69d15baf101d49d865afc30faa51438",
+    "backend/api/chat.py": "5185d7141208e5030dd67d7bf31808ca96b48778bf4d836536fac0c0d6eb6c38",
+    "backend/api/user_reset.py": "6d9c83044a1aa130d2fba6ade285b4e3223e2da9c2e594dc54741d1f1edc8064",
+    "backend/core/current_user.py": "775ba8c8afeefc9dc3808ec32926f54f65ffdc564de173bca94491d08eb930b0",
+    "backend/core/fact_sources.py": "5f872c729cc66a6232c988d24844de2977f9971d3027cda5fd6d25ddd6358f4a",
+    "backend/core/memory/migration.py": "2f33f781d6acae32c6abdcba0a57e1746866af74f459e018e9e2373e0ca64511",
+    "backend/core/memory/realtime_facts.py": "7431c9ac3769c1e9c2f979b5bf73506aa58e9a1c287a01eff2b7e8989238f7e2",
+    "backend/core/memory/vector_store.py": "9a7f443f81ffee429c2ba6237e64331f25d0d7e885dd1924c4f3a69b3a0c6804",
+    "backend/core/relationship_export.py": "4491ecda79bb939bb01b6c7cd44c13c242c0897895b2272cd607c4ca9636dada",
+    "backend/core/reset.py": "868633b9dabacb1d804fb6fd5868b5fba60b692c19f84ad49dbe778a1cf682b4",
+    "backend/core/search.py": "3e4ae92e5a66a8c08ddc818f3b9449afc6ab9b5a68512c7c9567a52008b3de07",
+    "backend/core/session_turns.py": "676ab2e8531a011af97383b97d189f8a12961d76ce228a9c11d22fab72a3106b",
+    "backend/core/turn_context_gather.py": "7add8e5fc00045e814dcd37b6a0b196e7beb349fe4d5390e839e87d8699a4aa2",
+    "backend/maintenance/backup_manifest.py": "31665f714df71e34df2d6a9f7acb531da6209c02dd57705dd364108929a1800f",
+    "backend/maintenance/encrypted_backup.py": "e15a2a6e04d467648627bb0060774627b6794185042448ba71d2c1793356955b",
+    "backend/orchestration/post_turn_committer.py": "d3e0b2454c6248cbbc687d97fd507180d7edc853062ccb1396b4d1b57d07a164",
+    "backend/orchestration/turn_orchestrator.py": "f0d4c737026d74d49f977ae0ca0c1901703b5d7addfb4021d746195ca1c9bc3f",
+    "backend/orchestration/turn_preprocessor.py": "39f425004ec5580116be1cb538f53b43a40858a685d8928b57361c4d818d3b77",
+    "backend/repositories/memory_repo.py": "af54b89bee8404f0593a096d80884eb30f54857f3e3d31297ad5ddd6150291e0",
+    "backend/session/store.py": "13d6763c05dfea62c7de4e249e6d600c7ba157a3386a92fabd415a9ee9517065",
+    "backend/storage/db_gateway.py": "2bbad9a60ea4ca55e84d48c3e765e5ef6be3ab80bf736ccf71e9f60eeccd5232",
+    "backend/storage/db_reset.py": "7ff26c56d94efaee9accf7cae293d27a8308075c15b03a52b0da4099625e5de2",
+    "backend/storage/restore_guard.py": "cee3368c3450f6ef738d6b860c48a838ce8b23c6f2c234729b5252d3e7fcef45",
+    "frontend/src/api/__tests__/client.test.ts": "b1a587790ec7e6df722607163783fe9eae182de6315bf505fe7fe31a0a99314a",
+    "frontend/src/api/generated/openapi.json": "eac395a2f7aeb44171c773d19bc61dd601eca33cc982e391f74c891690b07413",
+    "frontend/src/api/generated/schema.d.ts": "127e60c76aa8224153d73585777113ef74423da296047415ba9854fcc4748783",
+    "frontend/src/api/sessions.ts": "e6edfdcc3fdcb5f4ce56547af4cae58bd3561e44bc7788851b927403ce976948",
+    "frontend/src/components/shell/ResetAccountModal.vue": "f8151194255ed675cf4bd47d859d17b0791e0970e6ce13ef9f3599fe80f9d5f9",
+    "frontend/src/stores/persona.ts": "f4d445d25b0aa3b416a04fd5b81c4522866632a1ccaf19ac85cbb7f3e4582e46",
+    "plugins/shared_lore/plugin.py": "36d784cdb7a75c669a5388a5fab1f44a563de17c6754ba114469b7ead0211da8",
+    "scripts/restore_backup.py": "4faa20003ad18af6efc200211278f72c2c2105955382c88de239ce003562bb5b",
+    "tests/test_encrypted_backup.py": "1a97c3d1c87e580974e4d303a7d1265830baea4c126699d813cd7aad43dd4332",
+    "tests/test_ephemeral_search.py": "d9d385f1e9be8a33b6f2a9bc630aba36c56c9eca24129b28efcec38a3926680c",
+    "tests/test_periodic_backup.py": "670f4a475f0a4820fdfc21d631a78cf567abfed4afbf7ce65826432144ff87bd",
+    "tests/test_reset_clear.py": "bff6d0f5472d3095d0b3e9d4317c683e7fd7689fc3e3c4a269d501839032a084",
+    "tests/test_reset_receipts.py": "ad4b6434310e7dca01d5b599f97fb45172811f0268bebd0c55dd6360695ca44a",
+    "tests/test_reset_shared.py": "e1b12397a87357fafcd5ea3cd66265280d2c2666bf427e7e0e37ddb20f4accfa",
+    "tests/test_restore_revocation.py": "91dfe01b0e919b54975cb8b149fcc816e19f4e4a7caa8a4d2b2879a69dc614e7",
+    "tests/test_restore_whitelist.py": "025037ac999d635292986d9c86d49bbeb1f20507ceec71deb3e58772ff7ff78a",
+    "tests/test_session_truncate.py": "86f93df2fa5ecd539b6ada6c92dc8a2e4eddcbba2b1dee5b522a9cc304240059",
+    "tests/test_session_turns.py": "95f2f84dba7082e92875a450ca6f417ee861de1881e3d2f76621f7b235fa275c",
+    "tests/test_shared_lore_plugin.py": "85022e3dfa26d638566705416d39f53660e12c8953adaedadae56e0c97e3af6f"
+  }
+}

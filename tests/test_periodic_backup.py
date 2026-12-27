@@ -41,7 +41,7 @@ def _fixture(tmp_path: Path) -> tuple[Path, Path, Path]:
     return data, backups, persona
 
 
-def suite_manifest_due_integrity_and_scope(tmp_path: Path) -> None:
+def test_manifest_due_integrity_and_scope(tmp_path: Path) -> None:
     data, backups, persona = _fixture(tmp_path)
     assert backup_due(backups, now=1000)
     folder = create_periodic_backup(data, backups, persona_file=persona, now=1000)
@@ -63,7 +63,7 @@ def suite_manifest_due_integrity_and_scope(tmp_path: Path) -> None:
         raise AssertionError("损坏文件必须校验失败")
 
 
-def suite_failure_leaves_no_success_snapshot(tmp_path: Path) -> None:
+def test_failure_leaves_no_success_snapshot(tmp_path: Path) -> None:
     data, backups, persona = _fixture(tmp_path)
     (data / "agent_tasks.db").unlink()
     try:
@@ -76,7 +76,7 @@ def suite_failure_leaves_no_success_snapshot(tmp_path: Path) -> None:
     assert not list(backups.glob(".partial-*"))
 
 
-def suite_rotation_ignores_schema_and_restore_is_dry_by_default(tmp_path: Path) -> None:
+def test_rotation_ignores_schema_and_restore_is_dry_by_default(tmp_path: Path) -> None:
     data, backups, persona = _fixture(tmp_path)
     schema = backups / "schema-bot-v1-to-v2-example"
     schema.mkdir(parents=True)
@@ -89,7 +89,7 @@ def suite_rotation_ignores_schema_and_restore_is_dry_by_default(tmp_path: Path) 
     target = tmp_path / "restored"
     plan = restore(latest, target, apply=False)
     assert plan and not target.exists()
-    restore(latest, target, apply=True)
+    restore(latest, target, apply=True, authority_dir=data)
     for name in ("bot.db", "sessions.db", "agent_tasks.db"):
         conn = sqlite3.connect(target / "data" / name)
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

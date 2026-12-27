@@ -617,3 +617,58 @@ def test_automatic_lore_cannot_return_when_source_was_revoked(shared_lore):
     assert [e["title"] for e in _entries(shared_lore)] == ["独立手写记录"]
     shared_lore.module._handle_turn(summary)
     assert [e["title"] for e in _entries(shared_lore)] == ["独立手写记录"]
+
+
+@pytest.mark.asyncio
+async def test_tool_record_inside_turn_has_revocable_origin(shared_lore):
+    from backend.core.current_user import current_message_id
+    from backend.core.fact_lifecycle import delete_fact_everywhere
+
+    mid = userdb.db.add_message(UID, "user", "合成样本每周六练琴")
+    token = current_message_id.set(mid)
+    try:
+        await shared_lore.module.lore_record("lore", "固定节目", "星期六弹钢琴")
+    finally:
+        current_message_id.reset(token)
+    [entry] = _entries(shared_lore)
+    assert entry["source_message_id"] == mid and not entry["manual"]
+    fid = userdb.db.add_fact(UID, "练琴时间为周六", source_message_ids=f"[{mid}]")
+    assert delete_fact_everywhere(UID, fid)
+    assert _entries(shared_lore) == []
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_unattributed_legacy_paraphrase_stays_out_of_prompt(shared_lore, offline):
+    from backend.core.fact_lifecycle import delete_fact_everywhere
+
+    _set_config(enabled=True, auto_extract=True)
+    mod, ctx = shared_lore.module, shared_lore.ctx
+    original = "合成甲每周六练琴"
+    entries = [
+        dict(id="independent", kind="lore", title="练琴", content="电影名称"),
+        dict(id="derived", kind="lore", title="固定节目", content="星期六弹钢琴"),
+        dict(id="direct", kind="lore", title="原文", content=original),
+        dict(id="manual", kind="lore", title="手写条目", content="独立内容", manual=True),
+    ]
+    for uid in (UID, OTHER_UID):
+        mod._save_entries(ctx, uid, entries)
+    assert "星期六弹钢琴" in shared_lore.provider.provide(UID, "固定节目")
+    fid = userdb.db.add_fact(UID, original, confidence=0.95)
+    try:
+        if offline:
+            mod._CTX = None
+        assert delete_fact_everywhere(UID, fid)
+    finally:
+        mod._CTX = ctx
+    userdb.db.close()
+    assert shared_lore.provider.provide(UID, "固定节目 练琴 原文") is None
+    assert "独立内容" in shared_lore.provider.provide(UID, "手写条目")
+    assert [e["id"] for e in _entries(shared_lore)] == ["manual"]
+    assert len(_entries(shared_lore, OTHER_UID)) == 4
+    stored = mod._load_entries(ctx, UID)
+    assert {e["id"] for e in stored if e.get("needs_review")} == {"independent", "derived"}
+    assert not any(e["id"] == "direct" for e in stored)
+    assert any("待确认" in item["meta"] for item in mod._panel_provider())
+    shared_lore.service.record_entry(UID, "lore", "练琴", "电影名称")
+    assert "电影名称" in shared_lore.provider.provide(UID, "练琴")
+    assert shared_lore.provider.provide(UID, "固定节目") is None

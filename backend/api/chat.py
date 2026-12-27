@@ -89,15 +89,19 @@ async def api_chat(
     if not session_id:
         session_id = CURRENT_SESSION_ID
 
+    if session_id != CURRENT_SESSION_ID:
+        return JSONResponse({"ok": False, "error": "会话不存在，请刷新页面"}, status_code=404)
+    from ..core.persona_profiles import session_storage_id
+    from ..core.session_turns import request_source
+
+    session_id = session_storage_id(session_id, profile_id=uid.partition("::persona::")[2] or "default")
     msgs = await get_messages(session_id)
     if msgs is None:
         return JSONResponse({"ok": False, "error": "会话不存在，请刷新页面"}, status_code=404)
 
     if regenerate:
         # 重发切片：必须站在一条 user 消息上重新生成（历史末条为 user）。
-        # 语义取「你把这句话又说了一遍」：pipeline 走完全正常路径（含记账与
-        # 记忆提取），本端点只跳过 sessions 侧的 user 重复落库；text 回填为
-        # 落库的那条 user 消息内容。
+        # 同一条用户消息沿用原始行，重试只重新生成回复。
         if not msgs or msgs[-1].get("role") != "user":
             return JSONResponse(
                 {"ok": False, "error": "最后一条不是你的消息，无法重新生成"}, status_code=400
@@ -105,9 +109,7 @@ async def api_chat(
         text = str(msgs[-1].get("content") or "").strip()
         if not text:
             return JSONResponse({"ok": False, "error": "原消息内容为空，无法重新生成"}, status_code=400)
-        # DF-8 节流：重发本身语义合法，但连点「重新生成」会以每轮一条的速度
-        # 向 long_memory 冲刷重复原文、并反复驱动情绪入账——60 秒内只放行一次。
-        uid = _user_id(session_id)
+        # 保留调用频率限制，避免连续点击产生额外模型费用。
         try:
             from ..core.userdb import kv_get, kv_set
 
@@ -183,6 +185,9 @@ async def api_chat(
         """后台生成任务：完成时自行持久化，不依赖 SSE 连接生命周期。"""
         # 设置当前会话的用户身份（工具/记忆/待办按此隔离）
         current_user_id.set(uid)
+        if not ephemeral:
+            source = msgs[-1] if regenerate else user_msg
+            request_source.set((uid, session_id, source["ts"]))
         # 设置当前会话的 SSE 推送器（供确认钩子把 confirm_request 推给前端）
         from ..tools.confirm import current_sse_push
 

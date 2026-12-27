@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.keyslots import master_key_id, write_local_slot
+from ..storage import restore_guard
 from ..storage.connect import connect_database, verify_encrypted_database
 from ..storage.file_container import ALLOWED_DOMAINS, MAGIC
 from ..storage.migration import _write_journal
@@ -230,6 +231,7 @@ def create_encrypted_periodic_backup(
     backup_root.mkdir(parents=True, exist_ok=True)
     try:
         partial.mkdir(parents=True)
+        restore_generation = restore_guard.begin_snapshot(data_dir)
         for name in DB_NAMES:
             src = data_dir / name
             if not src.is_file():
@@ -342,6 +344,7 @@ def create_encrypted_periodic_backup(
         completed = time.time() if now is None else started
         manifest = {
             "format_version": FORMAT_VERSION,
+            "restore_generation": restore_generation,
             "kind": BACKUP_KIND,
             "status": "success",
             "generation": generation,
@@ -365,6 +368,7 @@ def create_encrypted_periodic_backup(
         manifest_tmp = partial / "manifest.json.tmp"
         manifest_tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(manifest_tmp, partial / "manifest.json")
+        restore_guard.register(data_dir, manifest)
         os.replace(partial, final)
     except Exception:
         shutil.rmtree(partial, ignore_errors=True)
@@ -382,6 +386,7 @@ def restore_encrypted_backup(
     *,
     master_key: bytes,
     rebuild_local_slot: bool = False,
+    authority_dir: Path | None = None,
     apply: bool = False,
 ) -> dict[str, Any]:
     """校验并恢复到空 data root；apply=False 时只做 dry-run 与密钥校验。"""
@@ -425,15 +430,19 @@ def restore_encrypted_backup(
         raise EncryptedBackupError("恢复目标必须是目录")
     if target.exists() and any(target.iterdir()):
         raise EncryptedBackupError("恢复目标必须不存在或为空目录")
+    restore_guard.check_manifest(manifest, authority_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
     staging = target.parent / f".restore-{uuid.uuid4().hex}"
     try:
         staging.mkdir(parents=True)
+        item_by_path = {Path(item["path"]): item for item in manifest["files"]}
         for source, destination in plan:
             rel = destination.relative_to(target)
             staged = staging / rel
             staged.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, staged)
+            if _sha256(staged) != item_by_path[rel]["sha256"]:
+                raise EncryptedBackupError("恢复期间备份文件已变化")
         for item in manifest["files"]:
             if item.get("kind") != "sqlcipher":
                 continue
@@ -445,12 +454,13 @@ def restore_encrypted_backup(
             slot_root = staging / "keyslots"
             slot_root.mkdir(parents=True, exist_ok=True)
             write_local_slot(slot_root, master_key)
-        if target.exists():
-            try:
-                target.rmdir()
-            except OSError as exc:
-                raise EncryptedBackupError("恢复目标在切换前变为非空，拒绝覆盖") from exc
-        os.replace(staging, target)
+        with restore_guard.permitted(manifest, authority_dir):
+            if target.exists():
+                try:
+                    target.rmdir()
+                except OSError as exc:
+                    raise EncryptedBackupError("恢复目标在切换前变为非空，拒绝覆盖") from exc
+            os.replace(staging, target)
         _write_journal(
             target,
             {

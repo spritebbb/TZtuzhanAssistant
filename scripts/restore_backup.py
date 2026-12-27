@@ -20,12 +20,14 @@ import os
 import shutil
 import sqlite3
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backend.storage import restore_guard  # noqa: E402
 from backend.core.keyslots import KeySlotError, read_local_slot, read_recovery_slot  # noqa: E402
 from backend.maintenance.backup_manifest import DB_NAMES, load_manifest, valid_backups  # noqa: E402
 from backend.maintenance.encrypted_backup import (  # noqa: E402
@@ -125,6 +127,7 @@ def _encrypted_verify_or_restore(
     apply: bool,
     local_slot: Path | None,
     recovery_slot: Path | None,
+    authority_dir: Path | None = None,
 ) -> dict:
     manifest = load_encrypted_manifest(folder, verify_files=True)
     master_key = _unlock_master_key(
@@ -139,6 +142,7 @@ def _encrypted_verify_or_restore(
         target,
         master_key=master_key,
         rebuild_local_slot=bool(apply),
+        authority_dir=authority_dir,
         apply=apply,
     )
 
@@ -149,7 +153,8 @@ def _restore_destination(target: Path, rel: Path) -> Path:
     return target / "data" / rel
 
 
-def restore(folder: Path, target: Path, *, apply: bool = False) -> list[tuple[Path, Path]]:
+def restore(folder: Path, target: Path, *, apply: bool = False,
+            authority_dir: Path | None = None) -> list[tuple[Path, Path]]:
     manifest = load_manifest(folder, verify_files=True)
     plan = []
     for item in manifest["files"]:
@@ -159,19 +164,37 @@ def restore(folder: Path, target: Path, *, apply: bool = False) -> list[tuple[Pa
         return plan
     if target.exists() and any(target.iterdir()):
         raise ValueError("恢复目标必须不存在或为空目录")
-    target.mkdir(parents=True, exist_ok=True)
-    for source, destination in plan:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
-    for name in DB_NAMES:
-        restored = target / "data" / name
-        conn = sqlite3.connect(str(restored))
-        try:
-            row = conn.execute("PRAGMA integrity_check").fetchone()
-            if not row or str(row[0]).lower() != "ok":
-                raise sqlite3.DatabaseError(f"恢复后数据库校验失败：{name}")
-        finally:
-            conn.close()
+    restore_guard.check_manifest(manifest, authority_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=target.parent))
+    try:
+        for (source, destination), item in zip(plan, manifest["files"]):
+            staged = staging / destination.relative_to(target)
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, staged)
+            if _sha256_file(staged) != item["sha256"]:
+                raise ValueError("恢复期间备份文件已变化")
+        for name in DB_NAMES:
+            restored = staging / "data" / name
+            if not restored.is_file():
+                raise ValueError(f"恢复副本缺少数据库：{name}")
+            conn = sqlite3.connect(str(restored))
+            try:
+                row = conn.execute("PRAGMA integrity_check").fetchone()
+                if not row or str(row[0]).lower() != "ok":
+                    raise sqlite3.DatabaseError(f"恢复后数据库校验失败：{name}")
+            finally:
+                conn.close()
+        with restore_guard.permitted(manifest, authority_dir):
+            if target.exists():
+                try:
+                    target.rmdir()
+                except OSError as exc:
+                    raise ValueError("切换前恢复目标不再为空目录") from exc
+            os.replace(staging, target)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
     return plan
 
 
@@ -186,7 +209,8 @@ def _report_encrypted(args, folder: Path, local_slot: Path | None, recovery_slot
         return 0
     target = args.target.resolve()
     result = _encrypted_verify_or_restore(
-        folder, target, apply=args.apply, local_slot=local_slot, recovery_slot=recovery_slot
+        folder, target, apply=args.apply, local_slot=local_slot, recovery_slot=recovery_slot,
+        authority_dir=args.authority_dir,
     )
     mode = "RESTORED" if args.apply else "DRY-RUN"
     print(f"{mode} {folder} -> {target} (encrypted, {result['files']} files)")
@@ -208,6 +232,8 @@ def main(argv: list[str] | None = None) -> int:
     restore_parser.add_argument("snapshot", nargs="?")
     restore_parser.add_argument("--target", type=Path, required=True)
     restore_parser.add_argument("--apply", action="store_true")
+    restore_parser.add_argument("--authority-dir", type=Path,
+                                help="独立保管最新 restore-state.json 的目录，默认使用本机数据目录")
     restore_parser.add_argument("--local-slot", type=Path)
     restore_parser.add_argument("--recovery-slot", type=Path)
 
@@ -226,6 +252,9 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--local-slot 与 --recovery-slot 互斥，请只提供恢复材料其一")
 
         kind, folder = _choose(root, getattr(args, "snapshot", None))
+        if args.command == "restore":
+            manifest = (load_encrypted_manifest(folder) if kind == "encrypted" else load_manifest(folder))
+            restore_guard.check_manifest(manifest, args.authority_dir)
         if kind == "encrypted":
             return _report_encrypted(args, folder, local_slot, recovery_slot)
         if local_slot or recovery_slot:
@@ -235,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
             manifest = load_manifest(folder, verify_files=True)
             print(f"OK {folder} ({len(manifest['files'])} files)")
             return 0
-        plan = restore(folder, args.target.resolve(), apply=args.apply)
+        plan = restore(folder, args.target.resolve(), apply=args.apply, authority_dir=args.authority_dir)
         mode = "RESTORED" if args.apply else "DRY-RUN"
         print(f"{mode} {folder} -> {args.target.resolve()} ({len(plan)} files)")
         return 0

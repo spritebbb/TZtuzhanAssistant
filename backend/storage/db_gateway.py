@@ -36,6 +36,7 @@ from typing import Callable, Iterator
 from ..core.config import config
 from ..maintenance.schema_backup import create_pre_upgrade_backup
 from .connect import connect_database
+from .restore_guard import require_live_root, withdrawing
 from .migrations import SCHEMA_VERSION, apply_migrations, enable_wal
 
 __all__ = ["DatabaseGateway", "gateway"]
@@ -60,6 +61,7 @@ class DatabaseGateway:
         self._template_fast_open = False
         # 事务嵌套深度：0=无事务，1=最外层（提交/回滚由它负责）
         self._tx_depth = 0
+        self._withdrawals: set[str] = set()
         self._data_dir_provider: Callable[[], Path] = (
             data_dir_provider if data_dir_provider is not None else (lambda: config.data_dir)
         )
@@ -108,6 +110,7 @@ class DatabaseGateway:
                 raise RuntimeError("迁移闸门期：数据库连接暂不可用（稍后重试）")
             key = runtime.database_key_or_none()
             data_dir = self.data_dir
+            require_live_root(data_dir)
             data_dir.mkdir(parents=True, exist_ok=True)
             path = data_dir / "bot.db"
             # 先判断再连：connect_database 会顺手建出空库文件，连完再判断就永远
@@ -138,6 +141,13 @@ class DatabaseGateway:
             self._ensure_connected()
             yield self.conn
 
+    def withdraw_backups(self, user_id: str) -> None:
+        """Mark the current write. Nested repositories share the outer commit."""
+        with self._lock:
+            if not self._tx_depth:
+                raise RuntimeError("撤销备份必须在写事务内")
+            self._withdrawals.add(user_id)
+
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """写事务上下文：最外层退出时提交，异常时回滚；嵌套层不提交。
@@ -153,7 +163,11 @@ class DatabaseGateway:
             try:
                 yield conn
                 if self._tx_depth == 1:
-                    conn.commit()
+                    if self._withdrawals:
+                        with withdrawing(self.data_dir, self._withdrawals):
+                            conn.commit()
+                    else:
+                        conn.commit()
             except BaseException:
                 if self._tx_depth == 1:
                     try:
@@ -163,6 +177,8 @@ class DatabaseGateway:
                 raise
             finally:
                 self._tx_depth -= 1
+                if not self._tx_depth:
+                    self._withdrawals.clear()
 
     # ---- 生命周期 ----
     def close(self) -> None:

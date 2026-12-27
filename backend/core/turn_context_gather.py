@@ -106,7 +106,20 @@ async def gather_event_recall(user_id: str, text: str) -> tuple[dict, Failure]:
     return result or {"context": "", "sources": []}, None
 
 
-async def gather_search(text: str, *, mock: bool, needs_search: bool) -> tuple[dict, Failure]:
+async def gather_search(
+    text: str, *, mock: bool, needs_search: bool, ephemeral: bool = False,
+) -> tuple[dict, Failure]:
+    """独立调用也必须将临时模式带入天气和检索工作线程。"""
+    from .current_user import ephemeral_turn
+
+    token = ephemeral_turn.set(ephemeral or ephemeral_turn.get())
+    try:
+        return await _gather_search(text, mock=mock, needs_search=needs_search)
+    finally:
+        ephemeral_turn.reset(token)
+
+
+async def _gather_search(text: str, *, mock: bool, needs_search: bool) -> tuple[dict, Failure]:
     """联网搜索 / 天气。天气类先取句内城市，取不到才回落 MOOD_CITY。"""
     if mock or not needs_search:
         return {"hits": [], "report": None}, None
@@ -192,7 +205,7 @@ async def gather_all(
         await gather_knowledge(user_id, text, mock=mock),
         await gather_list_context(user_id, text, turn_id=turn_id, ephemeral=ephemeral),
         await gather_event_recall(user_id, text),
-        await gather_search(text, mock=mock, needs_search=needs_search),
+        await gather_search(text, mock=mock, needs_search=needs_search, ephemeral=ephemeral),
     ]
     (
         situation,

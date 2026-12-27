@@ -123,7 +123,7 @@ def test_encrypted_snapshot_is_consistent_and_restores_into_empty_dir(tmp_path: 
     conn.close()
 
     target = tmp_path / "restored-data"
-    result = restore_encrypted_backup(folder, target, master_key=KEY, apply=True)
+    result = restore_encrypted_backup(folder, target, master_key=KEY, apply=True, authority_dir=data)
     assert result["applied"] is True and result["files"] == len(manifest["files"])
     conn = connect_database(target / "bot.db", encrypted_key=KEY)
     rows = [row[0] for row in conn.execute("SELECT value FROM marker")]
@@ -146,6 +146,20 @@ def test_encrypted_snapshot_is_consistent_and_restores_into_empty_dir(tmp_path: 
         assert "为空目录" in str(exc)
     else:
         raise AssertionError("非空目标必须拒绝覆盖")
+
+
+def test_encrypted_restore_requires_current_external_receipt(tmp_path: Path) -> None:
+    import pytest
+    from backend.storage import restore_guard
+
+    data, backups, _slot = _fixture(tmp_path)
+    folder = create_encrypted_periodic_backup(data, backups, master_key=KEY)
+    target = tmp_path / "stale"
+    with restore_guard.withdrawing(data, {"synthetic-owner"}):
+        pass
+    with pytest.raises(restore_guard.RestoreBlocked):
+        restore_encrypted_backup(folder, target, master_key=KEY, apply=True, authority_dir=data)
+    assert not target.exists()
 
 
 def test_tampered_manifest_and_wrong_key_are_rejected(tmp_path: Path) -> None:
@@ -240,7 +254,7 @@ def test_recovery_slot_unlocks_and_rebuilds_local_slot(tmp_path: Path) -> None:
     # 正确恢复口令 + 空目标：--apply 语义下重建目标机本机槽
     with patch("scripts.restore_backup.getpass.getpass", return_value=PASSPHRASE):
         result = _encrypted_verify_or_restore(
-            folder, target, apply=True, local_slot=None, recovery_slot=recovery_slot
+            folder, target, apply=True, local_slot=None, recovery_slot=recovery_slot, authority_dir=data
         )
     assert result["rebuild_local_slot"] is True and result["applied"] is True
     assert read_local_slot(target / "keyslots") == KEY
@@ -307,7 +321,7 @@ def test_cli_lists_verifies_and_restores_both_families(tmp_path: Path) -> None:
     target = tmp_path / "cli-restored-data"
     out = _run([
         "--backup-root", str(backups), "restore", str(folder),
-        "--target", str(target), "--local-slot", str(local_slot),
+        "--target", str(target), "--local-slot", str(local_slot), "--authority-dir", str(data),
     ])
     assert "DRY-RUN" in out and not target.exists()
 
@@ -315,6 +329,7 @@ def test_cli_lists_verifies_and_restores_both_families(tmp_path: Path) -> None:
         out = _run([
             "--backup-root", str(backups), "restore", str(folder),
             "--target", str(target), "--apply", "--recovery-slot", str(recovery_slot),
+            "--authority-dir", str(data),
         ])
     assert "RESTORED" in out and (target / "bot.db").is_file()
     assert read_local_slot(target / "keyslots") == KEY
@@ -322,7 +337,7 @@ def test_cli_lists_verifies_and_restores_both_families(tmp_path: Path) -> None:
     plain_target = tmp_path / "cli-plain-target"
     out = _run([
         "--backup-root", str(backups), "restore", str(plain_backup),
-        "--target", str(plain_target), "--apply",
+        "--target", str(plain_target), "--apply", "--authority-dir", str(tmp_path / "plain-data"),
     ])
     assert "RESTORED" in out and (plain_target / "data" / "bot.db").is_file()
 

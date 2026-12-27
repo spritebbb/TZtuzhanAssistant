@@ -10,6 +10,10 @@ import contextvars
 current_user_id: contextvars.ContextVar[str] = contextvars.ContextVar(
     "current_user_id", default="assistant-main"
 )
+# 生成期间工具写入的自动条目必须有可撤销的来源。
+current_message_id: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "current_message_id", default=None
+)
 ephemeral_turn: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "ephemeral_turn", default=False
 )

@@ -85,6 +85,10 @@ export interface ResetStats {
   userdb_tables: number
   vector: number
   mem0: number
+  clear_shared?: boolean
+  voice_profiles?: number
+  voice_manifests?: number
+  cleanup?: Record<string, string>
   media: number
   archives: number
   backups: number
@@ -135,9 +139,11 @@ export async function archiveCurrent(): Promise<ArchiveInfo | null> {
 
 /** 彻底重置（失忆重开）：清空菟菚积累的记忆/好感/昵称/向量 + 当前会话气泡。
  *
- * deep=true 时后端额外删除当前人格的归档、本机全部备份与语音缓存。 */
-export async function resetUser(deep = false): Promise<ResetStats> {
-  const d = await apiPost<ResetEnvelope>(`/api/user/reset${deep ? '?deep=true' : ''}`)
+ * 深度重置只影响当前人格。共享文件清理需要单独确认。 */
+export async function resetUser(deep = false, clearShared = false): Promise<ResetStats> {
+  if (clearShared && !deep) throw new Error('请先确认深度重置')
+  const query = deep ? '?deep=true' + (clearShared ? '&clear_shared=true' : '') : ''
+  const d = await apiPost<ResetEnvelope>(`/api/user/reset${query}`)
     .catch(reraise('重置失败'))
   if (!d.ok) throw new Error(d.error || '重置失败')
   return d.reset ?? {

@@ -130,7 +130,7 @@ def test_deep_reset_clears_legacy_mem0_media_archives_backups() -> int:
     legacy = config.data_dir / "chroma_mem0"
     _write(legacy / "chroma.sqlite3", b"old")
 
-    stats = asyncio.run(reset_mod.reset_everything(deep=True))
+    stats = asyncio.run(reset_mod.reset_everything(deep=True, clear_shared=True))
 
     assert stats["ok"], f"重置应整体成功：{stats['failures']}"
     assert stats["mem0"] == 1, f"遗留 Mem0 目录文件应被计数清除（实际={stats['mem0']}）"

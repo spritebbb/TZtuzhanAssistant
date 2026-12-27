@@ -321,11 +321,22 @@ class PostTurnCommitter:
             stamp = fact_sources.epoch(user_id)
             if getattr(turn, "memory_epoch", None) is not None and turn.memory_epoch != stamp:
                 raise fact_sources.WithdrawnContext
+            first_acceptance = True
+            if getattr(turn, "session_key", None):
+                from ..core.session_turns import accept
+
+                first_acceptance = accept(conn, user_id, turn.session_key, turn.turn_id)
             answer_id = db.add_message(user_id, "assistant", reply)
             lm1_id = db.add_long_memory(user_id, f"用户说：{text}")
             lm2_id = db.add_long_memory(user_id, f"{turn.persona_name}说：{reply}")
             mid = turn.turn_id if type(turn.turn_id) is int and turn.turn_id > 0 else None
             fact_sources.link(conn, user_id, "turn", mid, [answer_id, lm1_id, lm2_id])
+        if not first_acceptance:
+            if not mock:
+                self.spawn_memory_task(
+                    _vectorize_memory_async(user_id, text, reply, lm1_id, lm2_id, [])
+                )
+            return reply
         # P1-02 语境生命周期：回复成功提交后才刷新 sticky/cooldown（幂等，同一轮
         # 不多扣；只续本轮话题真正命中的条目）。注册表关闭时 selection 为 None。
         if context_selection is not None and context_selection.fresh_entry_keys:

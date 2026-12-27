@@ -225,7 +225,7 @@ def _truncate_sync(session_id: str, keep_count: int) -> int | None:
         _ensure_session(conn, session_id)
         conn.commit()
         rows = conn.execute(
-            "SELECT id FROM messages WHERE session_id=? ORDER BY id ASC", (session_id,)
+            "SELECT id, role, ts FROM messages WHERE session_id=? ORDER BY id ASC", (session_id,)
         ).fetchall()
         if rows is None:
             return None
@@ -234,11 +234,17 @@ def _truncate_sync(session_id: str, keep_count: int) -> int | None:
             raise ValueError(f"keep_count={keep_count} 超过现有消息数 {total}")
         if keep_count == total:
             return 0
+        from ..core.persona_profiles import scoped_user_id
+        from ..core.session_turns import truncate
+
+        profile_id = session_id.partition("::persona::")[2] or "default"
+        truncate(scoped_user_id(profile_id=profile_id), rows, keep_count)
         cutoff = rows[keep_count]["id"]
         cur = conn.execute(
             "DELETE FROM messages WHERE session_id=? AND id >= ?", (session_id, cutoff)
         )
-        conn.commit()
+        if not keep_count:
+            conn.execute("UPDATE sessions SET title='新会话' WHERE id=?", (session_id,))
         conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (time.time(), session_id))
         conn.commit()
         return cur.rowcount

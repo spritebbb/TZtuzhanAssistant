@@ -1012,6 +1012,7 @@ class MemoryRepo:
             ids = [int(row["id"]) for row in rows]
             if not ids:
                 return []
+            self._gateway.withdraw_backups(user_id)
             placeholders = ",".join("?" for _ in ids)
             conn.execute(
                 f"DELETE FROM facts WHERE user_id = ? AND id IN ({placeholders})",
@@ -1038,6 +1039,7 @@ class MemoryRepo:
                 (clean, moment, int(fact_id), user_id),
             )
             if cur.rowcount:
+                self._gateway.withdraw_backups(user_id)
                 conn.execute(
                     "UPDATE facts SET status = 'rejected', verified_at = ? "
                     "WHERE user_id = ? AND conflicts_with_fact_id = ? "
@@ -1098,6 +1100,7 @@ class MemoryRepo:
             ).fetchone()
             if candidate is None:
                 return None
+            self._gateway.withdraw_backups(user_id)
             old_id = candidate["conflicts_with_fact_id"]
             moment = datetime.now().isoformat(timespec="seconds")
             if accept_new:

@@ -44,7 +44,7 @@ async def test_partial_cleanup_survives_reopen_and_retries_only_owned_files(monk
         col.get.return_value = {"ids": ["old"]}
         col.delete.side_effect = OSError("busy")
         m.setattr(vectors, "_collection", lambda kind: col)
-        stats = await reset.reset_everything(deep=True)
+        stats = await reset.reset_everything(deep=True, clear_shared=True)
     assert stats["ok"] is False
     assert all(stats["cleanup"][k] == "failed" for k in (
         "documents", "media", "tts_cache", "backups", "vector"
@@ -61,7 +61,7 @@ async def test_partial_cleanup_survives_reopen_and_retries_only_owned_files(monk
     # 同名替换和新增他人引用均不得被上一次失败的清理误删。
     replacement.write_bytes(b"new content")
     db.add_message("other", "user", "shared.png")
-    result = await api_user_reset(deep=True)
+    result = await api_user_reset(deep=True, clear_shared=True)
     assert result["ok"]
     assert all(not p.exists() for p in [*paths, img, original])
     assert replacement.read_bytes() == b"new content"

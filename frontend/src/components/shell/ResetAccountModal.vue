@@ -13,19 +13,26 @@ const shell = useShellStore()
 const persona = usePersonaStore()
 
 const deepReset = ref(false)
+const clearShared = ref(false)
 const open = computed(() => shell.activeDrawer === 'reset')
 const name = computed(() => persona.activePersona.name)
 const resetting = computed(() => persona.resetting)
 
 // 每次重新打开都从「不删归档」开始，避免上次勾选被继承成误删
-watch(open, (value) => { if (value) deepReset.value = false })
+watch(open, (value) => {
+  if (value) {
+    deepReset.value = false
+    clearShared.value = false
+  }
+})
+watch(deepReset, (value) => { if (!value) clearShared.value = false })
 
 function close(): void {
   if (!resetting.value) shell.closeDrawer()
 }
 
 function submitReset(): void {
-  void persona.resetAccount(deepReset.value)
+  void persona.resetAccount(deepReset.value, deepReset.value && clearShared.value)
 }
 </script>
 
@@ -44,17 +51,23 @@ function submitReset(): void {
       <li>{{ name }}的记忆、你告诉对方的事、共同回忆、向量库</li>
       <li>当前这段对话的气泡</li>
       <li>知识库文档和独占原件。其他人格仍在引用的文件会保留。</li>
-      <li>本机旧版 Mem0 向量目录（所有人格共用）</li>
     </ul>
     <label class="reset-deep">
       <input v-model="deepReset" type="checkbox" :disabled="resetting" />
       <span>
-        连同<b>归档对话</b>、<b>本机备份</b>与语音缓存一起删除
-        <small>会清除本机所有人格的备份、语音缓存和语音配置。另存的导出文件和外部副本仍可能保留。</small>
+        同时删除{{ name }}的<b>归档对话和语音配置</b>
+        <small>其他人格的归档、语音配置及共享的参考清单会保留。</small>
+      </span>
+    </label>
+    <label v-if="deepReset" class="reset-deep">
+      <input v-model="clearShared" type="checkbox" :disabled="resetting" />
+      <span>
+        额外清除<b>所有人格共用的本机文件</b>
+        <small>会删除整机备份、语音缓存和旧版 Mem0 目录。另存的导出和外部副本仍可能保留。</small>
       </span>
     </label>
     <p class="reset-note">
-      回到最开始的「初识」状态。此操作<b>不可撤销</b>（未勾选时已归档的对话仍保留，可在侧栏查看）。
+      此操作<b>不可撤销</b>。重置前的整库备份即使保留，也无法直接恢复。
     </p>
 
     <template #footer>

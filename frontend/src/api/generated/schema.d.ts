@@ -2042,7 +2042,7 @@ export interface paths {
          * Api User Reset
          * @description 让菟菚忘记当前用户积累的一切（好感/昵称/记忆/向量/当前会话气泡）。
          *
-         *     ``deep=true`` 额外清除当前人格的归档、本机全部备份与语音缓存。
+         *     深度重置额外清除当前人格的归档与语音配置。另选 clear_shared 才清理整机备份、语音缓存与旧版向量目录。
          *     返回清理统计。此操作不可撤销（默认不删除归档），前端调用前应二次确认。
          */
         post: operations["api_user_reset_api_user_reset_post"];
@@ -8402,6 +8402,7 @@ export interface operations {
         parameters: {
             query?: {
                 deep?: boolean;
+                clear_shared?: boolean;
             };
             header?: never;
             path?: never;

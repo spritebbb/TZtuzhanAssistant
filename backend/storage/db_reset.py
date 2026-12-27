@@ -31,6 +31,7 @@ from ..maintenance.schema_backup import mark_schema_current
 from . import runtime
 from .connect import connect_database
 from .db_gateway import DatabaseGateway
+from .restore_guard import withdrawing
 from .migrations import (
     SCHEMA_VERSION,
     enable_wal,
@@ -61,7 +62,7 @@ def reset_database(gw: DatabaseGateway,
 
     ``tables`` 不给时读 ``reset_registry``；给了就按给定列表清（测试夹具用）。
     """
-    with gw._lock:
+    with gw._lock, withdrawing(gw.data_dir):
         # 先确保库能打开（与惰性化之前的旧语义一致：reset 先碰一次连接，锁定/
         # 加密态由网关判定并抛错），再关连接准备重建。
         gw._ensure_connected()

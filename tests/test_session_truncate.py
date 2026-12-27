@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """NP-08 消息重发最小切片回归：截断端点 + regenerate 语义。
 
-语义（拍板）：「重新生成 = 你把那句话又说了一遍」——sessions 侧只截掉旧 bot
-回复，pipeline 走完全正常路径；被截断消息已提取的记忆不回滚。
+重新生成保留原用户行并替换旧回复，已提取的独立记忆不回滚。
+同一轮只记账一次，新发送的相同内容仍是不同轮。
 
 覆盖：truncate 边界（keep=0/全部/越界/负数）、regenerate 末条非 user 400、
 regenerate 不重复落 user 消息、regenerate 与 ephemeral/image 互斥。

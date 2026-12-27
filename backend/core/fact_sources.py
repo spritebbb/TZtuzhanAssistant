@@ -175,16 +175,24 @@ def _remove_lore(conn, uid, mids, text):
         if source:
             legacy.add(source[0])
 
-    def keep(entry):
-        if not isinstance(entry, dict) or entry.get("manual") is True:
-            return True
-        mid = entry.get("source_message_id")
-        if type(mid) is int:
-            return mid not in mids
-        return str(entry.get("content", "")).strip() not in legacy
-
-    remaining = [entry for entry in entries if keep(entry)]
-    if len(remaining) != len(entries):
+    normalized = {re.sub(r"\s+", "", value).casefold() for value in legacy if value}
+    remaining = []
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("manual") is not True:
+            mid = entry.get("source_message_id")
+            if type(mid) is int and mid > 0:
+                if mid in mids:
+                    continue
+                if not conn.execute("SELECT 1 FROM messages WHERE user_id=? AND id=? AND role='user'",
+                                    (uid, mid)).fetchone():
+                    entry = dict(entry, needs_review=True)
+            elif re.sub(r"\s+", "", str(entry.get("content", ""))).casefold() in normalized:
+                continue
+            else:
+                # 旧版没有来源，不能按同名关键词删，也不能证明改写与被撤销项无关。
+                entry = dict(entry, needs_review=True)
+        remaining.append(entry)
+    if remaining != entries:
         conn.execute("UPDATE kv_store SET value=? WHERE user_id=? AND key=?",
                      (json.dumps(remaining, ensure_ascii=False), uid, key))
 

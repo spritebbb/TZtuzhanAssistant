@@ -111,11 +111,11 @@ export const usePersonaStore = defineStore('persona', () => {
   }
 
   /** 彻底重置（失忆重开）：清空记忆/好感/昵称/向量 + 当前会话 */
-  async function resetAccount(deep = false): Promise<void> {
+  async function resetAccount(deep = false, clearShared = false): Promise<void> {
     if (resetting.value) return
     resetting.value = true
     try {
-      await resetUser(deep)
+      await resetUser(deep, clearShared)
       sessionListKey.value += 1
       chatReloadKey.value += 1
       currentSessionId.value = CURRENT_SESSION_ID

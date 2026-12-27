@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiGet, apiJson, apiPost } from '../client'
 import { deleteFact, updateFact } from '../memory'
 import { downloadRelationshipBundle } from '../relationship'
+import { resetUser } from '../sessions'
 
 const fetchMock = vi.fn()
 
@@ -36,6 +37,18 @@ describe('apiJson / apiGet / apiPost', () => {
   beforeEach(() => {
     fetchMock.mockReset()
     vi.stubGlobal('fetch', fetchMock)
+  })
+
+  it('requires a separate confirmation for device-wide files', async () => {
+    fetchMock.mockResolvedValue(reply(200, { ok: true, reset: {} }))
+    await resetUser()
+    expect(lastUrl()).toMatch(/\/api\/user\/reset$/)
+    await resetUser(true)
+    expect(lastUrl()).toMatch(/reset\?deep=true$/)
+    await resetUser(true, true)
+    expect(lastUrl()).toMatch(/reset\?deep=true&clear_shared=true$/)
+    await expect(resetUser(false, true)).rejects.toThrow('深度重置')
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
   it('apiJson 成功时返回解析后的 JSON', async () => {

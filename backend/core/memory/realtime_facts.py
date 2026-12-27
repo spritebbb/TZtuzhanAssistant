@@ -145,7 +145,9 @@ async def capture_realtime_facts(
         stamp = epoch(user_id)
         if expected_epoch is not None and stamp != expected_epoch:
             return []
-        active = [row for row in db.list_facts(user_id, 50) if row.get("status") == "active"]
+        candidates = db.list_facts(user_id, 50)
+        allowed = db.recallable_fact_ids(user_id, [row["id"] for row in candidates])
+        active = [row for row in candidates if row["id"] in allowed]
         payload = await _extract(user_text, active)
         replaced = await _apply_supersede(user_id, payload.get("supersede_ids"), active, stamp)
         added = await _apply_new_facts(user_id, payload.get("facts"), active, stamp, message_id)

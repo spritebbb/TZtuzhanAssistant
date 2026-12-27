@@ -19,7 +19,7 @@
 """
 from __future__ import annotations
 
-from ..core.current_user import ephemeral_turn
+from ..core.current_user import current_message_id, ephemeral_turn
 from ..core.log import logger
 from ..core.privacy import is_ephemeral_request
 from ..foundation.events import TurnStarted
@@ -91,13 +91,16 @@ class TurnOrchestrator:
                 return ""
 
             await self.assembler.assemble(turn)
+            check_context(turn)
+            source_token = current_message_id.set(None if turn.ephemeral else turn.turn_id or None)
             try:
-                check_context(turn)
                 result = await self.runner.run(turn)
-                check_context(turn)
-                return await self.committer.commit(turn, result)
-            except WithdrawnContext:
-                return "记忆刚刚发生了变化，请再发一次。"
+            finally:
+                current_message_id.reset(source_token)
+            check_context(turn)
+            return await self.committer.commit(turn, result)
+        except WithdrawnContext:
+            return "记忆刚刚发生了变化，请再发一次。"
         finally:
             ephemeral_turn.reset(token)
 

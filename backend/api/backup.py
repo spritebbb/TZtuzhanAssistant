@@ -78,6 +78,9 @@ async def api_backup_status():
             from ..maintenance.backup_manifest import load_manifest
 
             await asyncio.to_thread(load_manifest, folder, verify_files=True)
+        from ..storage.restore_guard import check_manifest
+
+        await asyncio.to_thread(check_manifest, manifest, config.data_dir)
     except Exception as exc:  # noqa: BLE001 - 校验失败正是演习要暴露的
         verify = "fail"
         verify_error = str(exc)

@@ -35,6 +35,7 @@ import httpx
 
 from .config import config
 from .log import logger
+from .current_user import ephemeral_turn
 
 web_search_last_error = ""
 
@@ -86,7 +87,7 @@ _SK_RE = re.compile(r"sk-[A-Za-z0-9._\-]{4,}")
 
 def last_error() -> str:
     """最近一次搜索失败的原因（供界面显示）。"""
-    return web_search_last_error
+    return "临时搜索未返回结果" if ephemeral_turn.get() else web_search_last_error
 
 
 def normalize_query(query: str) -> str:
@@ -124,30 +125,37 @@ def web_search(query: str, max_results: int = 5, *, force_refresh: bool = False)
     失败时返回 ``[]`` 并把原因写进 ``web_search_last_error``（绝不伪装成
     「没有相关内容」——那会让模型拿训练知识自信作答）。
     """
-    global web_search_last_error
-    web_search_last_error = ""
+    private = ephemeral_turn.get()
+
+    def record_error(reason: str) -> None:
+        # 不用「先写、再恢复」：并发的普通请求拥有自己的诊断。
+        global web_search_last_error
+        if not private:
+            web_search_last_error = reason
+
+    record_error("")
 
     text = str(query or "").strip()
     if not text:
-        web_search_last_error = "搜索词为空"
+        record_error("搜索词为空")
         return []
 
     if not config.search_enabled:
-        web_search_last_error = "搜索已关闭（SEARCH_ENABLED=0）"
+        record_error("搜索已关闭（SEARCH_ENABLED=0）")
         return []
 
     settings = _resolve_settings()
     if not settings["api_key"]:
-        web_search_last_error = _MISSING_KEY_MESSAGE
+        record_error(_MISSING_KEY_MESSAGE)
         return []
 
     invalid = _base_url_error(settings["base_url"])
     if invalid:
-        web_search_last_error = _redact(invalid, settings["api_key"])
+        record_error(_redact(invalid, settings["api_key"]))
         return []
 
     limit = _clamp_count(max_results)
-    if not force_refresh:
+    if not private and not force_refresh:
         cached = _cache_get(text)
         if cached is not None:
             return cached[:limit]
@@ -159,9 +167,9 @@ def web_search(query: str, max_results: int = 5, *, force_refresh: bool = False)
         results, error = _search_tools(normalized, limit, settings)
 
     if not results:
-        web_search_last_error = _redact(error or "DeepSeek 搜索未返回结果", settings["api_key"])
-        logger.warning("[搜索] DeepSeek 未返回结果：{}（query={!r}）",
-                       web_search_last_error, text[:60])
+        if not private:
+            record_error(_redact(error or "DeepSeek 搜索未返回结果", settings["api_key"]))
+            logger.warning("[搜索] DeepSeek 未返回结果")
         return []
 
     now = time.time()
@@ -169,7 +177,8 @@ def web_search(query: str, max_results: int = 5, *, force_refresh: bool = False)
         {**item, "provider": "deepseek", "cache_hit": False, "fetched_at": now}
         for item in results
     ]
-    _cache_put(text, rows)
+    if not private:
+        _cache_put(text, rows)
     return rows[:limit]
 
 

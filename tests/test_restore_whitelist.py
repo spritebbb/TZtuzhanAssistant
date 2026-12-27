@@ -43,7 +43,12 @@ def _no_search(monkeypatch, isolated_data_dir):
 
 
 def _base_bundle() -> dict:
+    from backend.core.relationship_export import export_bundle
+
+    proof = export_bundle("someone", ["milestones"])
     return {
+        "restore_generation": proof["restore_generation"],
+        "fact_epoch": proof.get("fact_epoch"),
         "kind": "tuzhan-relationship-bundle",
         "version": 1,
         "schema_version": _schema_version(),
@@ -68,6 +73,12 @@ def test_legitimate_bundle_passes_preview() -> None:
     preview = preview_restore(_base_bundle(), "fresh-target")
     assert preview["ok"] is True, preview
     print("[OK] 合法备份（白名单内表）预览通过")
+
+
+def test_missing_milestone_generation_rejected() -> None:
+    bundle = _base_bundle()
+    bundle.pop("restore_generation")
+    assert not preview_restore(bundle, "fresh-target")["ok"]
 
 
 def test_smuggled_system_table_rejected() -> None:

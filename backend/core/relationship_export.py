@@ -24,6 +24,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from ..storage.db_gateway import gateway
+from ..storage import restore_guard
 from . import fact_sources
 from .kv_registry import match_spec
 from .userdb import db
@@ -285,14 +286,26 @@ def _omit_revoked(data, counts, excluded):
             category[table] = len(data[table])
 
 
+_MEMORY_CATEGORIES = {"memory", "events", "conversations", "milestones"}
+
+
 def _stale_memory(bundle):
-    if not set(bundle.get("categories") or ()) & {"memory", "events", "conversations", "milestones"}:
+    if not set(bundle.get("categories") or ()) & _MEMORY_CATEGORIES:
         return False
     source = bundle.get("source_user_id")
     if not isinstance(source, str) or not source:
-        return False
+        return True
     current = fact_sources.epoch(source)
-    return bool(current and bundle.get("fact_epoch") != current)
+    if current and bundle.get("fact_epoch") != current:
+        return True
+    token = bundle.get("restore_generation")
+    # 仅有库内 epoch 不能证明没有恢复旧库。纪念日等派生记忆也必须核对。
+    if not isinstance(token, str) or not token:
+        return True
+    try:
+        return token != restore_guard.owner_generation(gateway.data_dir, source)
+    except (OSError, restore_guard.RestoreBlocked):
+        return True
 
 
 def export_bundle(user_id: str, categories: list[str] | None = None) -> dict:
@@ -305,6 +318,8 @@ def export_bundle(user_id: str, categories: list[str] | None = None) -> dict:
     counts: dict[str, dict[str, int]] = {}
     with gateway.read() as conn:
         snapshot = fact_sources.epoch(user_id)
+        generation = (restore_guard.owner_generation(gateway.data_dir, user_id, create=True)
+                      if _MEMORY_CATEGORIES.intersection(selected) else None)
         for category in selected:
             tables: dict[str, int] = {}
             for table in CATEGORIES[category]:
@@ -339,6 +354,7 @@ def export_bundle(user_id: str, categories: list[str] | None = None) -> dict:
         "exported_at": datetime.now().isoformat(timespec="seconds"),
         "source_user_id": user_id,
         "fact_epoch": snapshot,
+        "restore_generation": generation,
         "fact_links": fact_sources.bundle_links(data, kv_rows),
         "categories": selected,
         "counts": counts,
@@ -522,7 +538,7 @@ def _prepare_restore(bundle: dict, target_user_id: str) -> tuple[dict, dict[str,
     if not fact_sources.valid_links(data, bundle.get("fact_links", [])):
         errors.append("记忆来源关联不完整或消息角色不符")
     if selected and _stale_memory(bundle):
-        errors.append("此关系包早于本机的记忆撤销操作，请重新导出")
+        errors.append("此关系包的撤销记录已变化或无法独立核实。请在来源设备重新导出并核对最新撤销记录")
 
     occupied: dict[str, int] = {}
     with gateway.read() as conn:

@@ -10,6 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
+from ..storage import restore_guard
 from ..storage.connect import connect_database
 
 FORMAT_VERSION = 1
@@ -149,6 +150,7 @@ def create_periodic_backup(
     counts: dict[str, int] = {}
     try:
         partial.mkdir(parents=True)
+        restore_generation = restore_guard.begin_snapshot(data_dir)
         for name in DB_NAMES:
             src = data_dir / name
             if not src.is_file():
@@ -173,6 +175,7 @@ def create_periodic_backup(
         completed = time.time() if now is None else started
         manifest = {
             "format_version": FORMAT_VERSION,
+            "restore_generation": restore_generation,
             "status": "success",
             "started_at_epoch": started,
             "completed_at_epoch": completed,
@@ -190,6 +193,7 @@ def create_periodic_backup(
         manifest_tmp = partial / "manifest.json.tmp"
         manifest_tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(manifest_tmp, partial / "manifest.json")
+        restore_guard.register(data_dir, manifest)
         os.replace(partial, final)
     except Exception:
         shutil.rmtree(partial, ignore_errors=True)

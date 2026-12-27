@@ -38,7 +38,9 @@ def _connect_bot(*, row_factory: bool = False, timeout: float = 5.0):
     存量迁移静默不跑，rebuild 先删后灌失败时连正常向量也一并不复。
     """
     from ...storage import runtime
+    from ...storage.restore_guard import require_live_root
 
+    require_live_root(config.data_dir)
     return connect_database(
         config.data_dir / "bot.db",
         encrypted_key=runtime.database_key_or_none(),

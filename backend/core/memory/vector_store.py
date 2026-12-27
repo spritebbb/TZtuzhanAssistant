@@ -247,7 +247,10 @@ def rebuild_all(reason: str = "") -> int:
     竞态窗口导致刚写入的索引丢失。
     """
     import backend.core.memory.embedding as emb
+    from ...storage.restore_guard import require_live_root
+    from ..config import config
 
+    require_live_root(config.data_dir)
     if not enabled():
         logger.warning("[向量] Chroma 不可用，跳过重建")
         return -1

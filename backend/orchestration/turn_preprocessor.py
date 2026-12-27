@@ -110,6 +110,7 @@ class TurnContext:
     pref: str | None = None        # 当前生效称呼
     bad_address: str | None = None  # 本轮被拒的「过分称呼」候选
     # ---- 上下文 ----
+    session_key: str | None = None
     memory_epoch: str | None = None
     gathered: dict = field(default_factory=dict)
     compact_summary: str | None = None
@@ -191,6 +192,18 @@ class TurnPreProcessor:
         # 取存档前的最后一条消息时间戳：跨场判定必须基于「本轮之前」的消息，
         # 否则 add_message 后 last_message_ts 恒为 now，_long_gap 恒 False
         turn.prev_ts = db.last_message_ts(user_id)
+        if not ephemeral:
+            from ..core.session_turns import claim
+
+            source = claim(db, user_id, text)
+            if source is not None:
+                turn.session_key, turn.turn_id, retry = source
+                if retry:
+                    # 原轮已执行输入侧副作用，保留组装上下文所需的最小状态。
+                    turn.ledger = EffectLedger("turn")
+                    turn.effects_ledger = EffectLedger("turn_effects")
+                    turn.pref = user["nickname_pref"]
+                    return turn
 
         # 休息状态下保持输入可用，但前两条消息不调用模型；十分钟内第三条消息
         # 才把她吵醒。沉默轮只保存用户消息，不制造空助手消息或其它关系副作用。
@@ -207,7 +220,7 @@ class TurnPreProcessor:
             logger.exception("[orchestration] 休息唤醒门控失败（回退为正常回复）")
         turn.sleep_gate_state = sleep_gate_state
         if sleep_gate_state == "silent":
-            if not ephemeral:
+            if not ephemeral and not turn.session_key:
                 db.add_message(user_id, "user", text)
             turn.silent = True
             return turn
@@ -243,7 +256,8 @@ class TurnPreProcessor:
         # 失败重发时不至于重复计好感（assistant 消息在生成成功后补存）。
         # message id 即本轮 conversation turn id（P1-02 语境生命周期按它计数）。
         if not ephemeral:
-            turn.turn_id = db.add_message(user_id, "user", text)
+            if not turn.session_key:
+                turn.turn_id = db.add_message(user_id, "user", text)
             hooks.publish(
                 UserMessagePersisted(
                     user_id=user_id,

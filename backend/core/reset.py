@@ -7,15 +7,13 @@
   affection_log、mood_log、activities、activity_notes、tasks、user_meta、kv_store（含 greeting 的 web_last_seen、
   initiative 的 daily 标记等）→ 全部清空。
 - 向量库（memory v2）：按 user 前缀的语义向量 → 全清。
-- 历史遗留的 Mem0 向量库目录（data/chroma_mem0，独立目录）：整目录删除
-  （Phase 0 Slice 0.3 已删除 Mem0 通道，这里只做残留文件清扫，不再清条目）。
 - 当前会话（sessions.db 'current'）：气泡清空、标题复位为「新会话」。
 - 用户图片：本次删除行引用、且删除后不再被任何行引用的 imgs 文件 → 删除。
 - 物理层：两个库 checkpoint + VACUUM，避免旧内容留在空闲页/WAL 里。
 
 默认不动的数据：archives（用户主动存的会话档案保留，可由侧栏归档区查看/删除）。
-`deep=True` 时额外删除当前人格的全部归档、本机全部备份（data/backups）与语音缓存
-（data/tts_cache）；备份与缓存不按人格拆分，属于整机级删除。
+`deep=True` 额外删除当前人格归档、语音配置与独占的参考清单。
+整机备份、语音缓存和旧版 Mem0 目录仅在同时明确指定 clear_shared 时清理。
 
 实现走「按表 DELETE」而非删 bot.db 文件重建：避免删除动作与正在打开的连接/WAL
 冲突（reset() 的降级分支正是这个做法），且无需担心文件被占用。
@@ -71,7 +69,7 @@ _SCOPE_KEYED_GLOBAL_TABLES = frozenset({"job_runs"})
 
 
 def _reset_table_plan() -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """从注册表算出 (按 user_id 清的表, 整表清的表)。"""
+    """从注册表算出用户表和需要逐表判断归属的全局表。"""
     specs = reset_registry.specs()
     per_user = tuple(
         spec.name for spec in specs
@@ -399,12 +397,14 @@ async def _cleanup_step(stats: dict, key: str, label: str, fn, *args, **kwargs) 
         stats["cleanup"][key] = "cleared" if count else "empty"
 
 
-async def reset_everything(*, deep: bool = False) -> dict:
+async def reset_everything(*, deep: bool = False, clear_shared: bool = False) -> dict:
     """执行彻底失忆重置，返回逐步骤状态；任何失败都明确返回 ``ok=False``。
 
-    ``deep=True`` 额外删除当前人格的归档、本机全部备份与语音缓存（整机级）。
+    共享文件不归某个人格独占，必须明确选择 clear_shared 才允许整机文件清理。
     """
     global _resetting, _reset_epoch
+    if clear_shared and not deep:
+        raise ValueError("清理共享文件须同时确认深度重置")
 
     from .persona_profiles import active_id, scoped_user_id, session_storage_id
 
@@ -424,12 +424,16 @@ async def reset_everything(*, deep: bool = False) -> dict:
         stats: dict = {
             "ok": False,
             "deep": deep,
+            "clear_shared": clear_shared,
+            "voice_profiles": 0,
+            "voice_manifests": 0,
             "userdb_tables": 0,
             "vector": 0,
             "documents": 0,
             "cleanup": {
-                "backups": "pending" if deep else "retained",
-                "tts_cache": "pending" if deep else "retained",
+                "backups": "pending" if clear_shared else "retained",
+                "tts_cache": "pending" if clear_shared else "retained",
+                "mem0": "pending" if clear_shared else "retained",
             },
             "mem0": 0,
             "media": 0,
@@ -463,19 +467,29 @@ async def reset_everything(*, deep: bool = False) -> dict:
 
             # userdb 全部业务表用单事务清理，避免中途失败留下半张库。
             try:
-                per_user, global_tables = _reset_table_plan()
+                per_user, _ = _reset_table_plan()
                 # 走网关事务（不再裸连接）：写锁、迁移闸门、加密态都在网关里，
                 # 最外层退出自动提交、异常自动回滚。
                 with db_gateway.transaction() as conn:
                     # 文档行/分块走注册表，kb 向量走统一分区清理。先留可重试的
                     # 原件指纹，事务失败时不能已经删除磁盘原件。
                     plan = PendingFiles.collect(conn, uid, user_media, media_candidates)
+                    db_gateway.withdraw_backups(uid)
                     for table in per_user:
                         conn.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
                     plan.record(conn, uid)
                     if deep:
-                        for table in global_tables:
-                            conn.execute(f"DELETE FROM {table}")
+                        # 只清理本人格独占的引用。未归属、共享的清单均保留。
+                        stats["voice_manifests"] = conn.execute(
+                            "DELETE FROM voice_manifests WHERE id IN ("
+                            "SELECT reference_manifest_id FROM voice_profiles WHERE persona_id=?"
+                            ") AND NOT EXISTS (SELECT 1 FROM voice_profiles p "
+                            "WHERE p.reference_manifest_id=voice_manifests.id AND p.persona_id<>?)",
+                            (active_persona, active_persona),
+                        ).rowcount
+                        stats["voice_profiles"] = conn.execute(
+                            "DELETE FROM voice_profiles WHERE persona_id=?", (active_persona,),
+                        ).rowcount
                     # P1-04 任务认领记录按人格作用域清理（job_runs 无 user_id 列）
                     conn.execute(
                         "DELETE FROM job_runs WHERE scope_key=?",
@@ -514,16 +528,8 @@ async def reset_everything(*, deep: bool = False) -> dict:
                 stats["failures"].append("向量库清理未核验")
                 logger.warning("[重置] 向量库清空失败：{}", type(exc).__name__)
 
-            # Mem0 通道已删除（Slice 0.3），这里只清历史安装留下的独立向量库目录：
-            # 它不归 vector_store 管，漏掉就会把旧的「管理记忆」原文留在磁盘上。
-            # stats["mem0"] 语义随之改为「删除的遗留文件数」（前端只当数字展示）。
-            try:
-                stats["mem0"] = await asyncio.to_thread(_purge_legacy_mem0_dir)
-                if stats["mem0"]:
-                    logger.info("[重置] 遗留 Mem0 向量库目录已删除：{} 个文件", stats["mem0"])
-            except Exception as exc:
-                stats["failures"].append("旧版向量库目录清理失败")
-                logger.warning("[重置] 遗留 Mem0 向量库目录清理失败：{}", exc)
+            if clear_shared:
+                await _cleanup_step(stats, "mem0", "旧版向量库目录", _purge_legacy_mem0_dir)
 
             try:
                 from ..session import store as _store
@@ -552,6 +558,7 @@ async def reset_everything(*, deep: bool = False) -> dict:
                     stats["failures"].append("归档清空失败")
                     logger.warning("[重置] 归档清空失败：{}", exc)
 
+            if clear_shared:
                 await _cleanup_step(stats, "tts_cache", "语音缓存", _clear_directory, "tts_cache")
                 await _cleanup_step(stats, "backups", "备份", _clear_directory, "backups", recursive=True)
 
@@ -577,7 +584,7 @@ async def reset_everything(*, deep: bool = False) -> dict:
                 stats["failures"].append("数据库空间回收未完成")
 
             try:
-                event_bus.publish(UserResetRequested(user_id=uid, scope="all" if deep else "user"))
+                event_bus.publish(UserResetRequested(user_id=uid, scope="user"))
             except Exception as exc:
                 logger.warning("[重置] 发布重置事件失败：{}", exc)
             stats["ok"] = not stats["failures"]

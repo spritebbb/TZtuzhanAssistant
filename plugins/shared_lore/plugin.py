@@ -41,7 +41,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from backend.core.current_user import current_user_id
+from backend.core.current_user import current_message_id, current_user_id
 from backend.core.log import logger
 from backend.foundation.events import FactMutated, UserResetRequested
 from backend.storage.runtime import DatabaseLockedError
@@ -274,6 +274,7 @@ def _normalize_entry(raw: object) -> dict | None:
         "created_at": created,
         "source_message_id": raw.get("source_message_id"),
         "manual": raw.get("manual") is True,
+        "needs_review": raw.get("needs_review") is True,
         "updated_at": updated,
     }
 
@@ -362,8 +363,8 @@ def _record_entry(ctx, user_id: str, kind: str, title: str, content: str,
                 break
 
         if target is not None:
-            if automatic and target.get("manual"):
-                return None, "保留已有的手写条目"
+            if automatic and (target.get("manual") or target.get("needs_review")):
+                return None, "保留已有的手写或待确认条目"
             target["content"] = content
             if fresh_triggers:  # 没给新触发词就保留旧的：更新内容不该顺手清空唤起条件
                 target["triggers"] = fresh_triggers
@@ -383,6 +384,7 @@ def _record_entry(ctx, user_id: str, kind: str, title: str, content: str,
 
         entry["source_message_id"] = source_message_id
         entry["manual"] = not automatic
+        entry["needs_review"] = False
         _evict(entries, _cfg(ctx)["max_entries"])
         _save_entries(ctx, user_id, entries)
         return entry, ""
@@ -440,6 +442,8 @@ def _match_entries(entries: list[dict], text: str, limit: int) -> list[dict]:
         return []
     scored: list[tuple[int, dict]] = []
     for entry in entries:
+        if entry.get("needs_review"):
+            continue
         score = 0
         for trigger in entry.get("triggers") or []:
             if trigger and trigger in needle:
@@ -606,7 +610,7 @@ class SharedLoreService:
         wanted = str(kind or "").strip().lower()
         if wanted:
             entries = [entry for entry in entries if entry["kind"] == wanted]
-        return [dict(entry) for entry in entries]
+        return [dict(entry) for entry in entries if not entry.get("needs_review")]
 
     def record_entry(self, user_id: str, kind: str, title: str, content: str,
                      triggers: object = None) -> dict:
@@ -641,7 +645,11 @@ class SharedLoreService:
 
 async def lore_record(kind: str, title: str, content: str, triggers="") -> str:
     """记下一条共同梗 / 小约定 / 磨合避雷（同 kind + 同标题是更新）。"""
-    entry, error = _record_entry(_CTX, current_user_id.get(), kind, title, content, triggers)
+    mid = current_message_id.get()
+    entry, error = _record_entry(
+        _CTX, current_user_id.get(), kind, title, content, triggers,
+        source_message_id=mid, automatic=mid is not None,
+    )
     if entry is None:
         return tool_failure(f"（{error}）")
     label = _KIND_LABEL.get(entry["kind"], entry["kind"])
@@ -681,7 +689,8 @@ def _panel_provider() -> list[dict]:
         {
             "title": f"[{_KIND_LABEL.get(entry['kind'], entry['kind'])}] {entry['title']}",
             "subtitle": entry["content"],
-            "meta": str(entry.get("updated_at") or "")[:10],
+            "meta": ("待确认 · 已暂停召回" if entry.get("needs_review")
+                     else str(entry.get("updated_at") or "")[:10]),
         }
         for entry in entries
     ]
@@ -700,12 +709,15 @@ def _on_fact_mutated(event) -> None:
         with _STORAGE_LOCK, ctx.storage.edit(uid):
             entries = _load_entries(ctx, uid, strict=True)
             # 新条目由来源行精确撤销。旧条目只有正文一致才能归因，关键词不能证明归属。
-            kept = [
-                entry for entry in entries
-                if entry.get("manual") or entry.get("source_message_id")
-                or re.sub(r"\s+", "", entry["content"]).lower() != norm_deleted
-            ]
-            if len(kept) != len(entries):
+            kept = []
+            for entry in entries:
+                mid = entry.get("source_message_id")
+                if not entry.get("manual") and not (type(mid) is int and mid > 0):
+                    if re.sub(r"\s+", "", entry["content"]).lower() == norm_deleted:
+                        continue
+                    entry = dict(entry, needs_review=True)
+                kept.append(entry)
+            if kept != entries:
                 _save_entries(ctx, uid, kept)
     except Exception:
         logger.debug("[共同梗] 同步事实删除失败（跳过）")
