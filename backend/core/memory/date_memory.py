@@ -9,6 +9,8 @@ from datetime import date, datetime
 
 from ..llm import chat
 from ..log import logger
+from ...storage.db_gateway import gateway
+from .. import fact_sources
 from ..userdb import save_important_date
 
 DETECT_PROMPT = """你是「菟菚」的记忆助手。判断下面这句用户的话，是不是【明确告知或约定了一个值得记住的日子】：
@@ -66,10 +68,35 @@ def _parse_dates(resp: str) -> list[dict]:
     return out
 
 
+def _store_dates(uid, dates, stamp, rows):
+    saved = []
+    with gateway.transaction() as conn:
+        if fact_sources.epoch(uid) != stamp:
+            return []
+        for item in dates:
+            day, label = item["date"], item["label"]
+            if not save_important_date(uid, day, label, item["kind"], item["year"]):
+                continue  # 重复项可能由用户创建，不能认作自动产物
+            row = conn.execute("SELECT id FROM important_dates WHERE user_id=? AND date=? AND label=?",
+                               (uid, day, label)).fetchone()
+            if row:
+                sources = fact_sources.evidence(label, rows)
+                if len(rows) == 1 and rows[0]["role"] == "user" and "id" in rows[0].keys():
+                    sources = [rows[0]["id"]]
+                fact_sources.link(conn, uid, "date", row[0], sources)
+            saved.append(item)
+    return saved
+
+
 async def extract_from_message(user_id: str, text: str, *, mock: bool = False) -> list[dict]:
     """从一句用户消息里识别特殊日子并入库；返回新存的记录（可能为空）。"""
     if mock or not text.strip():
         return []
+    stamp = fact_sources.epoch(user_id)
+    with gateway.read() as conn:
+        rows = conn.execute("SELECT id,role,content FROM messages WHERE user_id=? "
+                            "AND role='user' AND content=? ORDER BY id DESC LIMIT 1",
+                            (user_id, text)).fetchall()
     today = date.today().strftime("%Y年%m月%d日")
     try:
         from ..persona_profiles import persona_name_for_user_id
@@ -88,12 +115,7 @@ async def extract_from_message(user_id: str, text: str, *, mock: bool = False) -
     except Exception:
         logger.warning("[日子记忆] 单句识别失败：{}", text)
         return []
-    saved = []
-    for d in dates:
-        # save_important_date 返回「是否新增」；已存在（去重）不算新存，不返回
-        if save_important_date(user_id, d["date"], d["label"], d["kind"], d["year"]):
-            saved.append(d)
-    return saved
+    return _store_dates(user_id, dates, stamp, rows)
 
 
 REVIEW_PROMPT = """你是「菟菚」的记忆助手。看下面这段对话，找出**用户明确告知或约定过的、值得记住的日子**（生日、纪念日、约定哪天见面/去哪儿、重要事情的日子）。
@@ -102,10 +124,17 @@ REVIEW_PROMPT = """你是「菟菚」的记忆助手。看下面这段对话，�
 - 最多 3 个，不要臆测，只收明确说出来的"""
 
 
-async def extract_from_transcript(user_id: str, transcript: str, *, mock: bool = False) -> list[dict]:
+async def extract_from_transcript(
+    user_id: str, transcript: str, *, mock: bool = False, source_rows=(), expected_epoch=None
+) -> list[dict]:
     """从一段对话记录里识别特殊日子并入库（每日复盘兜底）。"""
     if mock or not transcript.strip():
         return []
+    stamp = fact_sources.epoch(user_id)
+    if expected_epoch is not None and stamp != expected_epoch:
+        return []
+    # 使用调用方实际读取的行，不能把聊天正文里的伪编号当成证据。
+    rows = source_rows
     today = date.today().strftime("%Y年%m月%d日")
     try:
         from ..persona_profiles import persona_name_for_user_id
@@ -124,9 +153,4 @@ async def extract_from_transcript(user_id: str, transcript: str, *, mock: bool =
     except Exception:
         logger.warning("[日子记忆] 复盘识别失败")
         return []
-    saved = []
-    for d in dates:
-        # save_important_date 返回「是否新增」；已存在（去重）不算新存，不返回
-        if save_important_date(user_id, d["date"], d["label"], d["kind"], d["year"]):
-            saved.append(d)
-    return saved
+    return _store_dates(user_id, dates, stamp, rows)

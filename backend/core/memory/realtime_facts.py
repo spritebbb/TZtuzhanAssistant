@@ -1,20 +1,13 @@
-# -*- coding: utf-8 -*-
-"""单轮实时事实写入：用户这轮明确说出的个人事实当场落库，并顶掉矛盾的旧事实。
-
-原来唯一的事实入口是批量记忆提炼：用户今天说「以后叫我小陆」，可能要等到下一轮
-批量任务才进库，这段时间她还在叫旧称呼。这里补一条极短路径——确定性门控 → 一次
-轻量 LLM 抽取 → 新事实落库 + 旧事实置 ``superseded``，跑在轮后后台协程里。
-
-三条硬约束：先门控再花钱（纯闲聊/短句/问句一次 LLM 都不发）；不信 LLM 给的一切
-（supersede id 必须是当前活跃事实、单轮 ≤3 条；新事实 ≤2 条且去重）；绝不抛给调用方。
-"""
+"""轮后提炼有明确信号的用户事实。仅处理当前活跃冲突，不阻塞聊天。"""
 from __future__ import annotations
 
 import asyncio
 import json
 import re
 
+from ...storage.db_gateway import gateway
 from ..config import config
+from ..fact_sources import epoch
 from ..llm import chat
 from ..log import logger
 from ..userdb import db
@@ -57,11 +50,6 @@ def _strip_fence(raw: str) -> str:
     return cleaned[4:].strip() if cleaned.lower().startswith("json") else cleaned
 
 
-def _active_facts(user_id: str) -> list[dict]:
-    """当前活跃事实（待确认的不算：那些还没被认定为真）。"""
-    return [r for r in db.list_facts(user_id, 50) if str(r.get("status")) == "active"]
-
-
 async def _extract(user_text: str, active: list[dict]) -> dict:
     """一次轻量 LLM 抽取：只吐 {"facts": [...], "supersede_ids": [...]}。"""
     listing = "\n".join(f"- id={int(r['id'])}: {r['content']}" for r in active) or "（暂无）"
@@ -86,7 +74,7 @@ async def _extract(user_text: str, active: list[dict]) -> dict:
     return data
 
 
-async def _apply_supersede(user_id: str, raw_ids, active: list[dict]) -> int:
+async def _apply_supersede(user_id: str, raw_ids, active: list[dict], stamp: str) -> int:
     """把合法的 supersede id 置为 superseded，并清理对应向量（尽力而为）。"""
     allowed = {int(row["id"]) for row in active}
     replaced = 0
@@ -98,8 +86,11 @@ async def _apply_supersede(user_id: str, raw_ids, active: list[dict]) -> int:
         if fact_id not in allowed:
             continue  # 幻觉 id / 已不在活跃集：一律不认
         try:
-            if not db.supersede_fact(user_id, fact_id):
-                continue
+            with gateway.transaction():
+                if epoch(user_id) != stamp:
+                    break
+                if not db.supersede_fact(user_id, fact_id):
+                    continue
         except Exception as e:  # noqa: BLE001 - 单条失败不影响其余写入
             logger.warning("[记忆] 覆盖旧事实失败 id={}：{}", fact_id, str(e)[:100])
             continue
@@ -111,7 +102,8 @@ async def _apply_supersede(user_id: str, raw_ids, active: list[dict]) -> int:
     return replaced
 
 
-async def _apply_new_facts(user_id: str, raw_facts, active: list[dict]) -> list[int]:
+async def _apply_new_facts(user_id: str, raw_facts, active: list[dict],
+                           stamp: str, message_id: int | None) -> list[int]:
     """落库新事实（去重、限 2 条），memory_v2 下顺带建向量索引。"""
     existing = {str(row["content"]).strip() for row in active}
     added: list[int] = []
@@ -122,7 +114,11 @@ async def _apply_new_facts(user_id: str, raw_facts, active: list[dict]) -> list[
         if not clean or clean in existing:
             continue
         try:
-            fact_id = db.add_fact(user_id, clean)
+            with gateway.transaction():
+                if epoch(user_id) != stamp:
+                    break
+                origin = {"source_message_ids": json.dumps([message_id])} if message_id else {}
+                fact_id = db.add_fact(user_id, clean, **origin)
         except Exception as e:  # noqa: BLE001 - 单条失败不影响其余写入
             logger.warning("[记忆] 实时事实落库失败：{}", str(e)[:100])
             continue
@@ -139,19 +135,20 @@ async def _apply_new_facts(user_id: str, raw_facts, active: list[dict]) -> list[
 
 
 async def capture_realtime_facts(
-    user_id: str, user_text: str, *, mock: bool = False
+    user_id: str, user_text: str, *, mock: bool = False,
+    message_id: int | None = None, expected_epoch: str | None = None,
 ) -> list[int]:
-    """本轮实时事实写入入口：返回新落库的事实 id 列表（没写入就是空列表）。
-
-    mock=True 不做任何事；整段异常都在函数内吃掉——记忆写失败不影响已返回的回复。
-    """
+    """只在输入快照仍有效时落库；失败返回空列表。"""
     if mock or not has_fact_signal(user_text):
         return []
     try:
-        active = _active_facts(user_id)
+        stamp = epoch(user_id)
+        if expected_epoch is not None and stamp != expected_epoch:
+            return []
+        active = [row for row in db.list_facts(user_id, 50) if row.get("status") == "active"]
         payload = await _extract(user_text, active)
-        replaced = await _apply_supersede(user_id, payload.get("supersede_ids"), active)
-        added = await _apply_new_facts(user_id, payload.get("facts"), active)
+        replaced = await _apply_supersede(user_id, payload.get("supersede_ids"), active, stamp)
+        added = await _apply_new_facts(user_id, payload.get("facts"), active, stamp, message_id)
         if added or replaced:
             logger.info("[记忆] 实时事实：新增 {} 条、覆盖 {} 条旧事实", len(added), replaced)
         return added

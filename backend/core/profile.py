@@ -39,7 +39,8 @@ _PROFILE_PROMPT = """你是记忆整理员。根据下面的对话，把关于**
 1. 只提炼**长期稳定**的信息，别把一次性话题记进去（如"今天吃了饺子"不算习惯，除非反复出现）
 2. 每条短句，以「用户」开头，不超过 20 字
 3. 不确定的信息不要编造；没有该分类的信息就省略该键
-4. 只输出 JSON：{"basic": [...], "likes": [...], "dislikes": [...], "habits": [...], "personality": [...], "other": [...]}
+4. 每条用 {"content":"用户…","source_message_ids":[编号]}，只列直接支持画像的 user 消息。
+5. 只输出 JSON：{"basic": [...], "likes": [...], "dislikes": [...], "habits": [...], "personality": [...], "other": [...]}
 没有值得记录的画像就输出 {"basic": [], "likes": [], "dislikes": [], "habits": [], "personality": [], "other": []}
 """
 
@@ -110,8 +111,11 @@ async def extract_profile(user_id: str, day=None, *, rows=None, done=0) -> bool:
 
     返回是否成功。失败静默（不阻塞对话）。
     """
+    from ..storage.db_gateway import gateway
+    from . import fact_sources
     from .llm import chat
 
+    stamp = fact_sources.epoch(user_id)
     if rows is None:
         last_id = db.get_last_profile_msg_id(user_id)
         if day is not None:
@@ -128,7 +132,10 @@ async def extract_profile(user_id: str, day=None, *, rows=None, done=0) -> bool:
             done = rows[-1]["id"]
     if not rows:
         return False
-    transcript = "\n".join(f"{r['role']}: {r['content']}" for r in rows)
+    transcript = "\n".join(
+        (f"[{r['id']}] " if "id" in r.keys() else "") + f"{r['role']}: {r['content']}"
+        for r in rows
+    )
 
     try:
         resp = await chat(
@@ -153,18 +160,22 @@ async def extract_profile(user_id: str, day=None, *, rows=None, done=0) -> bool:
     # 岗位二·演变留痕：先收集全部候选，再一次批量判定「哪些候选是旧条目的
     # 真实演变」（replace：旧归档+新顶替+写演变日志），其余走普通新增。
     # 判定集只含 source=llm 的现有条目——manual（用户手写）绝不替代。
-    candidates: list[tuple[str, str]] = []  # (category, content)
+    candidates: list[tuple[str, str, list[int]]] = []
+    require_source = fact_sources.needs_evidence(user_id, rows)
     for cat in ("basic", "likes", "dislikes", "habits", "personality", "other"):
         items = data.get(cat)
         if not isinstance(items, list):
             continue
         for item in items:
-            if not isinstance(item, str):
-                continue
-            text = item.strip()[:80]
-            if text:
-                candidates.append((cat, text))
+            raw = item.get("content") if isinstance(item, dict) else item
+            supplied = item.get("source_message_ids") if isinstance(item, dict) else None
+            if isinstance(raw, str) and (text := raw.strip()[:80]):
+                mids = fact_sources.evidence(text, rows, supplied)
+                if mids or not require_source:
+                    candidates.append((cat, text, mids))
     replace_plan: dict[int, dict] = {}  # candidate_idx -> {"old_id", "reason"}
+    if fact_sources.epoch(user_id) != stamp:
+        return False
     if candidates:
         try:
             from .consistency_judge import judge_profile_evolution
@@ -178,24 +189,26 @@ async def extract_profile(user_id: str, day=None, *, rows=None, done=0) -> bool:
             replace_plan = {}  # fail-open：全按普通新增（与旧行为一致）
 
     replaced = added = 0
-    for idx, (cat, text) in enumerate(candidates):
-        plan = replace_plan.get(idx)
-        if plan is not None:
-            old = next((r for r in db.get_profile(user_id, include_archived=True)
-                        if r["id"] == plan["old_id"]), None)
+    with gateway.transaction() as conn:
+        if fact_sources.epoch(user_id) != stamp:
+            return False
+        for idx, (cat, text, mids) in enumerate(candidates):
             new_id = db.add_profile(user_id, cat, text, "llm")
-            if old is not None and new_id is not None:
-                db.archive_profile(user_id, old["id"])
-                db.log_profile_evolution(user_id, cat, old["id"], old["content"],
-                                         new_id, text, "replace", plan["reason"])
-                replaced += 1
+            if new_id is None:
                 continue
-            # 执行失败（旧条目已不在/新条目被 bigram 去重挡下——演变的新说法与
-            # 旧条目重叠 ≥50% 时会被挡）：按普通新增计，不写日志（行为与旧版
-            # 该候选被去重时一致，无半状态）。
-        if db.add_profile(user_id, cat, text, "llm") is not None:
+            fact_sources.link(conn, user_id, "profile", new_id, mids)
+            plan = replace_plan.get(idx)
+            if plan:
+                old = next((r for r in db.get_profile(user_id)
+                            if r["id"] == plan["old_id"] and r["source"] == "llm"), None)
+                if old is not None:
+                    db.archive_profile(user_id, old["id"])
+                    db.log_profile_evolution(user_id, cat, old["id"], old["content"],
+                                             new_id, text, "replace", plan["reason"])
+                    replaced += 1
+                    continue
             added += 1
-    db.set_last_profile_msg_id(user_id, done)
+        db.set_last_profile_msg_id(user_id, done)
     if added or replaced:
         logger.info("[画像] {} 新增 {} 条、演变 {} 条", user_id, added, replaced)
     return True

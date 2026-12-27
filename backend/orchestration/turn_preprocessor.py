@@ -110,6 +110,7 @@ class TurnContext:
     pref: str | None = None        # 当前生效称呼
     bad_address: str | None = None  # 本轮被拒的「过分称呼」候选
     # ---- 上下文 ----
+    memory_epoch: str | None = None
     gathered: dict = field(default_factory=dict)
     compact_summary: str | None = None
     conversation: list = field(default_factory=list)  # 短期消息（含压缩后的）

@@ -81,14 +81,20 @@ class UnifiedContextAssembler:
         ledger = turn.ledger
 
         # 3) 记忆与上下文：全部只读检索，任一路失败都降级成「这一轮少一点背景」。
-        gathered, gather_failures = await gather_all(
-            user_id,
-            text,
-            mock=mock,
-            ephemeral=ephemeral,
-            turn_id=turn.turn_id,
-            needs_search=_needs_search(text),
-        )
+        from ..core.fact_sources import epoch
+
+        # 检索期间若发生撤销，丢弃已读出的整份上下文。最多重读一次，
+        # 不重复触发联网搜索；再次变化由发送前的检查拦住。
+        for attempt in range(2):
+            turn.memory_epoch = epoch(user_id)
+            gathered, gather_failures = await gather_all(
+                user_id, text, mock=mock, ephemeral=ephemeral, turn_id=turn.turn_id,
+                needs_search=not attempt and _needs_search(text),
+            )
+            if turn.memory_epoch == epoch(user_id):
+                break
+        else:
+            return turn
         for effect_name, effect_exc in gather_failures:
             ledger.fail(effect_name, effect_exc)
         turn.gathered = gathered

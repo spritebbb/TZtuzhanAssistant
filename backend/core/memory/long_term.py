@@ -182,19 +182,36 @@ def rerank_docs(query: str, docs: list[str], top_k: int) -> list[str]:
         return docs[:top_k]
 
 
-def _gate_lm_hits(user_id: str, hits: list) -> tuple[list, list[int]]:
-    """lm 向量命中的 SQLite 权威闸门（P3-29）：返回 (存活 hits, 孤儿 record_ids)。
+def verified_hits(user_id: str, kind: str, hits: list) -> tuple[list, list[int]]:
+    """向量仅用于排序。按人格和分区回表读取当前正文，旧缓存即使同 ID 也不能直接返回。"""
+    from copy import copy
+    from ...storage.db_gateway import gateway
 
-    删除失败留下的孤儿向量在向量库里仍有原文，不挡会在召回里「复活」已删对话。
-    查库异常时 fail-open（沿用 mem 闸门取舍：闸门只防孤儿，不阻断召回）。
-    """
+    if not hits or kind not in ("facts", "lm"):
+        return [], []
+    ids = [h.record_id for h in hits]
+    table = "facts" if kind == "facts" else "long_memory"
     try:
-        alive_ids = db.recallable_long_memory_ids(user_id, [h.record_id for h in hits])
+        with gateway.read() as conn:
+            allowed = (db.recallable_fact_ids(user_id, ids) if kind == "facts"
+                       else db.recallable_long_memory_ids(user_id, ids))
+            if not allowed:
+                return [], ids
+            marks = ",".join("?" for _ in allowed)
+            current = dict(conn.execute(
+                f"SELECT id,content FROM {table} WHERE user_id=? AND id IN ({marks})",
+                (user_id, *allowed),
+            ))
     except Exception:
-        return list(hits), []
-    alive = [h for h in hits if h.record_id in alive_ids]
-    orphans = [h.record_id for h in hits if h.record_id not in alive_ids]
-    return alive, orphans
+        # 数据库不可读时既不能放行索引正文，也不能据此判定孤儿并清空索引。
+        return [], []
+    result = []
+    for hit in hits:
+        if hit.record_id in current:
+            safe = copy(hit)
+            safe.text = current[hit.record_id]
+            result.append(safe)
+    return result, [rid for rid in ids if rid not in current]
 
 
 def _cleanup_orphans(user_id: str, kind: str, orphans: list[int]) -> None:
@@ -219,6 +236,8 @@ async def _with_expansion(
     mock: bool = False,
 ) -> list[str]:
     """三路融合检索的实现（kind: 'lm' 长记忆原文 / 'facts' 事实）。"""
+    from ..fact_sources import epoch
+    stamp = epoch(user_id)
     terms = await expand_query(user_id, query, mock=mock)
     # 原句始终参与检索：扩展词可能抽不准（含虚词/未命中实体），原句 bigram 是可靠兜底
     if query.strip() and query.strip() not in terms:
@@ -247,12 +266,8 @@ async def _with_expansion(
 
             vector_limit = LONG_TERM_TOP_K * 4 if kind == "facts" else LONG_TERM_TOP_K
             hits = await asyncio.to_thread(vec.search, user_id, query, vector_limit, kind)
-            if kind == "facts":
-                allowed_fact_ids = db.recallable_fact_ids(user_id, [h.record_id for h in hits])
-                alive = [h for h in hits if h.record_id in allowed_fact_ids]
-            else:
-                alive, orphans = _gate_lm_hits(user_id, hits)
-                _cleanup_orphans(user_id, "lm", orphans)
+            alive, orphans = verified_hits(user_id, kind, hits)
+            _cleanup_orphans(user_id, kind, orphans)
             for h in alive:
                 if h.text and h.text not in vec_docs:
                     vec_docs.append(h.text)
@@ -269,7 +284,7 @@ async def _with_expansion(
     # ④ 可选在线重排（未配置时是纯切片，行为与旧版一致）；mock 轮不联网
     if not mock:
         fused = await asyncio.to_thread(rerank_docs, query, fused, LONG_TERM_TOP_K)
-    return fused[:LONG_TERM_TOP_K]
+    return fused[:LONG_TERM_TOP_K] if stamp == epoch(user_id) else []
 
 
 async def recall(user_id: str, query: str, *, mock: bool = False) -> list[str]:
@@ -277,13 +292,15 @@ async def recall(user_id: str, query: str, *, mock: bool = False) -> list[str]:
     if looks_like_recall(query):
         return await _with_expansion(user_id, query, kind="lm", mock=mock)
     # 非疑似回忆：先 TF-IDF 快查，再补向量
+    from ..fact_sources import epoch
+    stamp = epoch(user_id)
     base = [h["content"] for h in db.search_long_memory(user_id, query, LONG_TERM_TOP_K)]
     if config.memory_v2:
         try:
             import backend.core.memory.vector_store as vec
 
             hits = await asyncio.to_thread(vec.search, user_id, query, LONG_TERM_TOP_K, "lm")
-            alive, orphans = _gate_lm_hits(user_id, hits)
+            alive, orphans = verified_hits(user_id, "lm", hits)
             _cleanup_orphans(user_id, "lm", orphans)
             for h in alive:
                 if h.text and h.text not in base:
@@ -292,13 +309,15 @@ async def recall(user_id: str, query: str, *, mock: bool = False) -> list[str]:
             pass
     if not mock:
         base = await asyncio.to_thread(rerank_docs, query, base, LONG_TERM_TOP_K)
-    return base[:LONG_TERM_TOP_K]
+    return base[:LONG_TERM_TOP_K] if stamp == epoch(user_id) else []
 
 
 async def recall_facts(user_id: str, query: str, *, mock: bool = False) -> list[str]:
     """检索 LLM 提炼的长期事实（用户喜好/约定等）。"""
     if looks_like_recall(query):
         return await _with_expansion(user_id, query, kind="facts", mock=mock)
+    from ..fact_sources import epoch
+    stamp = epoch(user_id)
     base = [h["content"] for h in db.search_facts(user_id, query, LONG_TERM_TOP_K)]
     if config.memory_v2:
         try:
@@ -307,14 +326,12 @@ async def recall_facts(user_id: str, query: str, *, mock: bool = False) -> list[
             hits = await asyncio.to_thread(
                 vec.search, user_id, query, LONG_TERM_TOP_K * 4, "facts"
             )
-            allowed_fact_ids = db.recallable_fact_ids(user_id, [h.record_id for h in hits])
-            for h in hits:
-                if h.record_id not in allowed_fact_ids:
-                    continue
+            alive, _ = verified_hits(user_id, "facts", hits)
+            for h in alive:
                 if h.text and h.text not in base:
                     base.append(h.text)
         except Exception:
             pass
     if not mock:
         base = await asyncio.to_thread(rerank_docs, query, base, LONG_TERM_TOP_K)
-    return base[:LONG_TERM_TOP_K]
+    return base[:LONG_TERM_TOP_K] if stamp == epoch(user_id) else []

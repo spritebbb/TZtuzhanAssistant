@@ -194,6 +194,8 @@ def active_events(
             payload = json.loads(row["payload_json"] or "{}")
         except json.JSONDecodeError:
             payload = {}
+        if row["event_type"] == "memory_corrected" and isinstance(payload, dict):
+            payload.pop("old", None)
         events.append({
             "id": int(row["id"]),
             "event_type": row["event_type"],
@@ -228,6 +230,14 @@ def invalidate_for_source(
                 "AND source_type = ? AND source_id = ?)",
                 (user_id, user_id, source_type, int(source_id)),
             )
+        if source_type in {"fact", "important_date"}:
+            # 保留事件的编号及时间线，但不让事件或心事再次暴露已撤销的正文。
+            conn.execute("UPDATE relationship_events SET object='',payload_json='{}' "
+                         "WHERE user_id=? AND source_type=? AND source_id=?",
+                         (user_id, source_type, source_id))
+            conn.execute("UPDATE pending_thoughts SET content='',status='dismissed' "
+                         "WHERE user_id=? AND source_type=? AND source_id=?",
+                         (user_id, source_type, source_id))
         cur = conn.execute(
             "UPDATE relationship_events SET status = 'forgotten' "
             "WHERE user_id = ? AND source_type = ? AND source_id = ? AND status = 'active'",

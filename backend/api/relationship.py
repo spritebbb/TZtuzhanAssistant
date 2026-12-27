@@ -30,18 +30,21 @@ def _error(exc: BundleError, status_code: int = 400) -> JSONResponse:
 @router.get("/export", response_class=Response, response_model=None)
 async def api_export_relationship(categories: str | None = None):
     """导出当前人格的关系数据（JSON 下载）。categories 为逗号分隔类别。"""
-    selected = [item.strip() for item in categories.split(",")] if categories else None
+    # 只有省略参数才是完整备份。显式的空选择必须返回 400。
+    selected = [item.strip() for item in categories.split(",")] if categories is not None else None
+    uid = active_user_id()
     try:
-        bundle = await asyncio.to_thread(
-            relationship_export.export_bundle, active_user_id(), selected
-        )
+        raw = await asyncio.to_thread(relationship_export.export_bundle_json, uid, selected)
     except BundleError as exc:
         return _error(exc)
-    filename = quote(f"tuzhan-relationship-{active_user_id()}.json")
+    filename = quote(f"tuzhan-relationship-{uid}.json")
     return Response(
-        relationship_export.bundle_to_json(bundle),
+        raw,
         media_type="application/json; charset=utf-8",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+            "Cache-Control": "no-store",
+        },
     )
 
 

@@ -10,6 +10,7 @@ export interface BundlePreview {
   documents_without_originals?: number
   total: number
   kv_exported: number
+  kv_skipped?: number
   target_user_id: string
   source_user_id: string | null
 }
@@ -21,9 +22,10 @@ export function exportRelationshipUrl(): string {
 export async function downloadRelationshipBundle(
   categories?: string,
 ): Promise<{ blob: Blob; filename: string }> {
-  const path = categories
-    ? `/api/relationship/export?categories=${encodeURIComponent(categories)}`
-    : '/api/relationship/export'
+  if (categories !== undefined && !categories.trim()) throw new Error('请至少选择一个导出类别')
+  const path = categories === undefined
+    ? exportRelationshipUrl()
+    : `${exportRelationshipUrl()}?categories=${encodeURIComponent(categories)}`
   const res = await apiFetch(path)
   if (!res.ok) {
     let message = `导出失败（HTTP ${res.status}）`

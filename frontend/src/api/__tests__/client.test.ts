@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, apiGet, apiJson, apiPost } from '../client'
 import { deleteFact, updateFact } from '../memory'
+import { downloadRelationshipBundle } from '../relationship'
 
 const fetchMock = vi.fn()
 
@@ -53,6 +54,16 @@ describe('apiJson / apiGet / apiPost', () => {
     await expect(deleteFact(7, 'v2')).rejects.toThrow('记忆已变化，请刷新后再删')
     expect(lastInit().method).toBe('DELETE')
     expect(lastUrl()).toContain('/api/memory/facts/7?expected_version=v2')
+  })
+
+  it('选择性导出保留类别参数，空选择不发完整导出请求', async () => {
+    await expect(downloadRelationshipBundle('')).rejects.toThrow('至少选择')
+    expect(fetchMock).not.toHaveBeenCalled()
+    fetchMock.mockImplementation(async () => new Response('{}'))
+    await downloadRelationshipBundle('events,memory')
+    expect(lastUrl()).toContain('/api/relationship/export?categories=events%2Cmemory')
+    await downloadRelationshipBundle()
+    expect(lastUrl()).toMatch(/\/api\/relationship\/export$/)
   })
 
   it('apiGet 用 GET，apiPost 带 JSON body 与 Content-Type', async () => {

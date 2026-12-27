@@ -593,3 +593,27 @@ def test_unload_removes_every_capability_but_keeps_user_data() -> None:
 
 if __name__ == "__main__":  # pragma: no cover - 手工单跑入口
     print("请用 pytest 运行：python -m pytest tests/test_shared_lore_plugin.py -q")
+
+def test_automatic_lore_cannot_return_when_source_was_revoked(shared_lore):
+    """插件离线时也应撤销同源自动条目。已经排队的旧钩子不能在稍后补写。"""
+    from backend.core.fact_lifecycle import delete_fact_everywhere
+
+    _set_config(enabled=True, auto_extract=True)
+    service = shared_lore.service
+    mid = userdb.db.add_message(UID, "user", AGREEMENT_TEXT)
+    summary = plugctx.TurnSummary(user_id=UID, turn_id=str(mid), text=AGREEMENT_TEXT,
+                                  reply="好", persona_name="测试", committed_at="2026-04-01T12:00:00")
+    shared_lore.module._handle_turn(summary)
+    assert len(_entries(shared_lore)) == 1
+    service.record_entry(UID, "lore", "独立手写记录", "阿菟是故事里的角色", ["阿菟"])
+    fid = userdb.db.add_fact(UID, "用户的昵称为阿菟", source_message_ids=f"[{mid}]")
+    # 关闭事件监听路径，不能仅靠在线插件的模糊关键词匹配。
+    original = shared_lore.module._CTX
+    try:
+        shared_lore.module._CTX = None
+        assert delete_fact_everywhere(UID, fid)
+    finally:
+        shared_lore.module._CTX = original
+    assert [e["title"] for e in _entries(shared_lore)] == ["独立手写记录"]
+    shared_lore.module._handle_turn(summary)
+    assert [e["title"] for e in _entries(shared_lore)] == ["独立手写记录"]

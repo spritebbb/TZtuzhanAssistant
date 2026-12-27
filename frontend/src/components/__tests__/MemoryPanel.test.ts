@@ -241,6 +241,46 @@ describe('MemoryPanel', () => {
     expect(wrapper.text()).not.toContain('等你确认')
   })
 
+  it('keeps category selection separate from full backup and blocks empty selection', async () => {
+    const { downloadRelationshipBundle } = await import('../../api/relationship')
+    const download = vi.mocked(downloadRelationshipBundle)
+    download.mockClear()
+    const wrapper = mount(MemoryPanel, { props: { show: true } })
+    await flushPromises()
+    await openTab(wrapper, '带走')
+    const button = wrapper.get<HTMLButtonElement>('button.export-link')
+    expect(button.text()).toContain('完整备份')
+    expect(wrapper.text()).toContain('情绪记忆')
+    await wrapper.get('input[value="selected"]').setValue()
+    const choices = wrapper.findAll('input[type="checkbox"]')
+    expect(choices).toHaveLength(9)
+    expect(button.element.disabled).toBe(true)
+    await button.trigger('click')
+    expect(download).not.toHaveBeenCalled()
+
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    try {
+      await wrapper.get('input[value="memory"]').setValue(true)
+      await wrapper.get('input[value="events"]').setValue(true)
+      await button.trigger('click')
+      await flushPromises()
+      expect(download).toHaveBeenLastCalledWith('memory,events')
+      expect(click).toHaveBeenCalledOnce()
+      for (const choice of choices) await choice.setValue(true)
+      await button.trigger('click')
+      await flushPromises()
+      expect(download.mock.lastCall?.[0]?.split(',').sort()).toEqual([
+        'activities', 'conversations', 'events', 'identity', 'knowledge', 'life', 'memory', 'milestones', 'tasks',
+      ])
+      await wrapper.get('input[value="full"]').setValue()
+      await button.trigger('click')
+      await flushPromises()
+      expect(download).toHaveBeenLastCalledWith(undefined)
+    } finally {
+      click.mockRestore()
+    }
+  })
+
   it('shows the backup tab with export link and preview-then-restore flow', async () => {
     const { previewRestore, restoreRelationship } = await import('../../api/relationship')
     vi.mocked(previewRestore).mockResolvedValue({
@@ -250,6 +290,7 @@ describe('MemoryPanel', () => {
       documents_without_originals: 1,
       total: 3,
       kv_exported: 1,
+      kv_skipped: 2,
       target_user_id: 'assistant-main-bak',
       source_user_id: 'assistant-main',
     })
@@ -273,6 +314,7 @@ describe('MemoryPanel', () => {
     await flushPromises()
     expect(previewRestore).toHaveBeenCalledWith(bundle, 'assistant-main-bak')
     expect(wrapper.text()).toContain('将写入 3 条记录')
+    expect(wrapper.text()).toContain('将跳过 2 项不在恢复范围内的状态')
     expect(wrapper.text()).toContain('1 份知识库文档仅恢复文档信息和文本分块')
 
     // NP-09：确认改走 ConfirmDialog 组件（原生 confirm 已移除）
@@ -280,6 +322,7 @@ describe('MemoryPanel', () => {
     const restoreCard = wrapper.findAll('article.profile-card')
       .find((card) => card.find('input[type="file"]').exists())!
     await restoreCard.get('.reset-btn').trigger('click')
+    expect(wrapper.text()).toContain('另有 2 项状态会跳过')
     await wrapper.get('.cd-btn.danger').trigger('click')
     await flushPromises()
     expect(restoreRelationship).toHaveBeenCalledWith(bundle, 'assistant-main-bak')

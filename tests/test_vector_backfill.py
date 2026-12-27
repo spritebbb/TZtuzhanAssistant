@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -88,22 +89,19 @@ def test_no_gap_and_not_ready() -> int:
     uid = "backfill-test-user2"
     db.add_long_memory(uid, "又一条", pinned=False)
     calls: list = []
-    orig_add = vs.add
-    vs.enabled = lambda: True
-    vs._embedding_ready_for_write = lambda: True
-    vs._rebuilding = False
-    vs.missing_ids = lambda u, k, r: []
-    vs.add = lambda *a, **k: calls.append(1) or True
-    try:
+    # 桩仅在本例内有效。后续重置必须能读到向量库的实际可用性。
+    with patch.multiple(
+        vs,
+        enabled=lambda: True,
+        _embedding_ready_for_write=lambda: True,
+        _rebuilding=False,
+        missing_ids=lambda u, k, r: [],
+        add=lambda *a, **k: calls.append(1) or True,
+    ):
         assert vb.backfill_user(uid) == 0 and not calls
-    finally:
-        vs.add = orig_add
-    # embedding 未就绪 → 前置短路零调用
-    vs._embedding_ready_for_write = lambda: False
-    try:
+        # embedding 未就绪 → 前置短路零调用
+        vs._embedding_ready_for_write = lambda: False
         assert vb.backfill_user(uid) == 0 and not calls
-    finally:
-        pass
     print("[OK] 无缺口零动作；embedding 未就绪前置跳过")
     return 0
 

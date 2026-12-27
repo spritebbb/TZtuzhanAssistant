@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..core.fact_sources import WithdrawnContext, epoch
 from ..core.llm import chat as _chat
 from ..core.llm import chat_native, chat_native_stream
 from ..core.llm import chat_stream as _chat_stream
@@ -30,6 +31,12 @@ from .turn_preprocessor import TurnContext
 # 重复回复重写标记：流式模式下推送该特殊标记，assistant.py 转发为 {"reset": true}，
 # 前端收到后清空当前气泡重新累积。
 _RESET_MARK = "\x00RESET\x00"
+
+
+def check_context(turn: TurnContext) -> None:
+    stamp = getattr(turn, "memory_epoch", None)
+    if stamp is not None and stamp != epoch(turn.user_id):
+        raise WithdrawnContext
 
 
 @dataclass
@@ -68,8 +75,21 @@ class GenerationRunner:
         messages = turn.messages
         user_id = turn.user_id
         # 打桩点：默认用 LLM 客户端入口，但每次调用前重新解析（见模块 docstring 第 4 条）
-        chat = hooks.resolve("chat", _chat)
-        chat_stream = hooks.resolve("chat_stream", _chat_stream)
+        send = hooks.resolve("chat", _chat)
+        stream = hooks.resolve("chat_stream", _chat_stream)
+
+        async def chat(*args, **kwargs):
+            check_context(turn)
+            answer = await send(*args, **kwargs)
+            check_context(turn)
+            return answer
+
+        async def chat_stream(*args, **kwargs):
+            check_context(turn)
+            async for piece in stream(*args, **kwargs):
+                check_context(turn)
+                yield piece
+            check_context(turn)
 
         if turn.use_tool_loop:
             from ..tools.service import run_tool_round
@@ -81,6 +101,12 @@ class GenerationRunner:
                 final_instruction.append({"role": "system", "content": turn.topic_block})
             if turn.drawn_note:
                 final_instruction.append({"role": "system", "content": turn.drawn_note})
+
+            async def _native(ms, tools):
+                check_context(turn)
+                answer = await chat_native(ms, tools, mock=mock)
+                check_context(turn)
+                return answer
 
             async def _tool_final_stream(ms):
                 async for piece in chat_stream(ms, model=reply_model, task=reply_task):
@@ -103,6 +129,7 @@ class GenerationRunner:
                 buf = {"text": ""}
 
                 async def screened(piece: str) -> None:
+                    check_context(turn)
                     buf["text"] += piece
                     while True:
                         end = _complete_unit_end(buf["text"])
@@ -114,14 +141,17 @@ class GenerationRunner:
                             continue  # 命中不可展示标记：丢弃该句段，不外推
                         await emit(unit)
 
-                return await chat_native_stream(ms, tools, on_text=screened, mock=mock)
+                check_context(turn)
+                answer = await chat_native_stream(ms, tools, on_text=screened, mock=mock)
+                check_context(turn)
+                return answer
 
             tool_stream_on = stream_cb is not None and not mock
 
             raw = await run_tool_round(
                 messages,
                 chat=lambda ms: chat(ms, mock=mock),
-                chat_native=lambda ms, tools: chat_native(ms, tools, mock=mock),
+                chat_native=_native,
                 chat_final_stream=_tool_final_stream if tool_stream_on else None,
                 chat_native_stream=_tool_native_stream if tool_stream_on else None,
                 max_loops=2,
@@ -145,6 +175,7 @@ class GenerationRunner:
         else:
             raw = await _generate_blocking(chat, messages, mock=mock, model=reply_model, task=reply_task)
 
+        check_context(turn)
         reply = _postprocess_reply(turn.text, raw)
         rewrite_used = False
 
@@ -198,6 +229,8 @@ class GenerationRunner:
                     reply2 = _postprocess_reply(turn.text, raw2)
                     if reply2.strip():
                         reply = reply2
+            except WithdrawnContext:
+                raise
             except Exception:
                 logger.exception("[orchestration] 重复回复检测失败（不影响回复）")
 
@@ -281,6 +314,7 @@ class GenerationRunner:
 
         # 最终候选用于对齐已显示正文；之后的持久化、解释等都消费同一个 reply。
         if turn.hygiene_stream is not None:
+            check_context(turn)
             await turn.hygiene_stream.finish(reply)
         return reply, rewrite_used
 

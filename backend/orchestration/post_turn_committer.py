@@ -314,7 +314,18 @@ class PostTurnCommitter:
         context_selection = gathered["context_selection"]
         ledger = turn.ledger
 
-        db.add_message(user_id, "assistant", reply)
+        from ..core import fact_sources
+        from ..storage.db_gateway import gateway
+
+        with gateway.transaction() as conn:
+            stamp = fact_sources.epoch(user_id)
+            if getattr(turn, "memory_epoch", None) is not None and turn.memory_epoch != stamp:
+                raise fact_sources.WithdrawnContext
+            answer_id = db.add_message(user_id, "assistant", reply)
+            lm1_id = db.add_long_memory(user_id, f"用户说：{text}")
+            lm2_id = db.add_long_memory(user_id, f"{turn.persona_name}说：{reply}")
+            mid = turn.turn_id if type(turn.turn_id) is int and turn.turn_id > 0 else None
+            fact_sources.link(conn, user_id, "turn", mid, [answer_id, lm1_id, lm2_id])
         # P1-02 语境生命周期：回复成功提交后才刷新 sticky/cooldown（幂等，同一轮
         # 不多扣；只续本轮话题真正命中的条目）。注册表关闭时 selection 为 None。
         if context_selection is not None and context_selection.fresh_entry_keys:
@@ -324,8 +335,6 @@ class PostTurnCommitter:
                 commit_context_turn(user_id, turn.turn_id, context_selection.fresh_entry_keys)
             except Exception:
                 logger.exception("[orchestration] 语境生命周期提交失败（不影响回复）")
-        lm1_id = db.add_long_memory(user_id, f"用户说：{text}")
-        lm2_id = db.add_long_memory(user_id, f"{turn.persona_name}说：{reply}")
         db.set_first_chat_done(user_id)
 
         # 6.1) 容量上限：超过 _LM_MAX_ROWS 时清理最旧 SQLite 记录（本地毫秒级）。
@@ -354,7 +363,9 @@ class PostTurnCommitter:
             try:
                 from ..core.memory.realtime_facts import capture_realtime_facts
 
-                self.spawn_memory_task(capture_realtime_facts(user_id, text, mock=mock))
+                self.spawn_memory_task(capture_realtime_facts(
+                    user_id, text, mock=mock, message_id=mid, expected_epoch=stamp
+                ))
             except Exception:
                 logger.exception("[orchestration] 实时事实后台任务启动失败")
 

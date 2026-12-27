@@ -3,7 +3,7 @@
 
 回归锚点（docs/BUG-HUNT-2026-09-25.md P3-29 + 第二轮跨分区 id 碰撞）：
 - 删除失败留下的孤儿向量被召回（已删对话原文/文档片段「复活」）→ 闸门丢弃并惰性清理；
-- 闸门查库异常 fail-open（沿 mem 闸门取舍：只防孤儿，不阻断召回）；
+- lm/facts 查库异常时禁止返回未经核实的向量正文，保留索引待下次验证；
 - memory_search 跨分区 id 碰撞回错表 → 按 kind 分池，各查各的权威表；
 - facts 分区既有闸门（recallable_fact_ids）回归不破坏。
 
@@ -110,7 +110,7 @@ def test_lm_orphan_gate() -> int:
     return 0
 
 
-def test_lm_gate_fail_open() -> int:
+def test_unverified_hits_do_not_disclose_or_evict() -> int:
     uid = "p329-failopen"
     db.ensure_user(uid)
     _reset([SearchHit(record_id=201, distance=0.2, text="闸门故障时仍可召回的原文", meta={"kind": "lm"})])
@@ -120,9 +120,9 @@ def test_lm_gate_fail_open() -> int:
         got = asyncio.run(lt.recall(uid, "任意"))
     finally:
         userdb.UserDB.recallable_long_memory_ids = orig
-    assert any("仍可召回" in t for t in got), "fail-open：闸门故障不得阻断召回"
-    assert _DELETED == [], "fail-open 时不得误判清理"
-    print("[OK] lm 闸门 fail-open：查库异常放行且不清理")
+    assert not got, "SQLite 不可核实时，旧向量正文必须被拦截"
+    assert _DELETED == [], "核验失败时不得误判清理"
+    print("[OK] lm 闸门查库异常时既不放行也不清理")
     return 0
 
 
@@ -207,7 +207,7 @@ def test_facts_gate_regression() -> int:
 def main() -> int:
     failed = (
         test_lm_orphan_gate()
-        + test_lm_gate_fail_open()
+        + test_unverified_hits_do_not_disclose_or_evict()
         + test_kb_orphan_gate()
         + test_memory_search_pool_split()
         + test_facts_gate_regression()

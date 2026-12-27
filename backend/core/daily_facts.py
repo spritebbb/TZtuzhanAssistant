@@ -4,10 +4,10 @@
 - day 非空：提炼该日全部对话（每日模式），游标用 max(rows[-1].id, last_id) 防回退；
 - day 为空：提炼 last_fact_msg_id 之后的新消息（惰性模式），不足 8 条直接跳过。
 
-⚠️ 以下都是**搬移前的既有行为**，本次为纯重构，逐条保留，不要顺手修正：
+提炼与游标约定：
 1. JSON 解析失败会被当成"合法空结果"并推进游标（parse 返回 {} → facts 为空 → 仍执行 set_last_fact_msg_id）。
 2. 只有每日模式有 max 防回退；增量模式的 done 直接取 rows[-1].id，并发时理论上可能回退。
-3. transcript 与证据白名单用 rows[-60:]，而写库的 source_message_ids 用全部 rows。
+3. 优先保存有效的用户消息编号；只有无法归因的旧格式才记录输入窗口。
 4. 每日模式 done 里的 "if rows else last_id" 是冗余分支（上方已排除空 rows），保留不动。
 5. observe_fact 不在内层 try 内，它抛异常会导致游标不提交（已入库但下次重放）；
    向量索引失败被吞掉，不影响游标推进。
@@ -30,7 +30,7 @@ FACT_PROMPT = """你是记忆提取员。根据下面的对话，提取两样东
 2) style：对「用户说话风格」的简要描述（1-2 句），包括：句子长短、是否爱用语气词/表情、常用口头禅、语气是直接还是委婉、爱不爱开玩笑等。
 
 输出格式（不要任何其他内容）：
-{"facts": [{"content":"用户喜欢下雨天","confidence":0.9,"conflicts_with_fact_id":null,"retention_days":null}, {"content":"用户最近在准备考试","confidence":0.9,"conflicts_with_fact_id":12,"retention_days":30}], "style": "对方说话简短直接，常用'啊'和'哈'，喜欢发短句和表情。"}
+{"facts": [{"content":"用户喜欢下雨天","source_message_ids":[2],"confidence":0.9,"conflicts_with_fact_id":null,"retention_days":null}, {"content":"用户最近在准备考试","source_message_ids":[7],"confidence":0.9,"conflicts_with_fact_id":12,"retention_days":30}], "style": "对方说话简短直接，常用'啊'和'哈'，喜欢发短句和表情。"}
 没有值得记的事实就输出 {"facts": [], "style": "..."}
 """
 
@@ -46,6 +46,10 @@ async def extract_facts(
     chat = _default_chat if chat_fn is None else chat_fn
     parse = parse_llm_json if parse_fn is None else parse_fn
 
+    from ..storage.db_gateway import gateway
+    from .fact_sources import epoch, evidence, needs_evidence
+
+    start = epoch(user_id)
     last_id = db.get_last_fact_msg_id(user_id)
 
     if day is not None:
@@ -105,22 +109,22 @@ async def extract_facts(
         facts = data if isinstance(data, list) else []
         style = ""
     if isinstance(facts, list):
+        require_source = needs_evidence(user_id, rows[-60:]) if facts else False
         for f in facts:
             evidence_ids = []
             if isinstance(f, dict):
                 content = str(f.get("content") or "").strip()[:100]
-                allowed_ids = {int(r["id"]) for r in rows[-60:] if r["role"] == "user"}
-                supplied_ids = f.get("source_message_ids")
-                if isinstance(supplied_ids, list):
-                    evidence_ids = [i for i in supplied_ids
-                                    if type(i) is int and i in allowed_ids]
+                evidence_ids = evidence(content, rows[-60:], f.get("source_message_ids"))
                 existing_id = f.get("existing_fact_id")
                 if type(existing_id) is int and existing_id in active_fact_ids:
                     matching = next((old for old in existing
                                      if int(old["id"]) == existing_id and old["content"] == content), None)
                     if matching is not None:
                         from .memory_salience import observe_fact
-                        observe_fact(user_id, existing_id, evidence_ids)
+                        with gateway.transaction():
+                            if epoch(user_id) != start:
+                                return
+                            observe_fact(user_id, existing_id, evidence_ids)
                         continue
                 try:
                     confidence = float(f.get("confidence", 0.7))
@@ -140,23 +144,31 @@ async def extract_facts(
                     conflict_id = None
             else:  # 兼容旧模型/旧测试仍返回字符串数组
                 content = str(f).strip()[:100]
+                evidence_ids = evidence(content, rows[-60:])
                 confidence = 0.7
                 conflict_id = None
                 retention_days = None
+            if require_source and not evidence_ids:
+                continue
             expires_at = (
                 (datetime.now() + timedelta(days=retention_days)).isoformat(timespec="seconds")
                 if retention_days is not None else None
             )
-            source_ids = json.dumps([int(r["id"]) for r in rows], separators=(",", ":"))
-            fid = db.add_fact(
-                user_id,
-                content,
-                source_type="conversation_inference",
-                source_message_ids=source_ids,
-                confidence=confidence,
-                expires_at=expires_at,
-                conflicts_with_fact_id=conflict_id,
-            )
+            # 旧模型没有精确来源时仅保留可审计的实际输入窗口，不把整窗当作策略证据。
+            sources = evidence_ids or [int(r["id"]) for r in rows[-60:]]
+            source_ids = json.dumps(sources, separators=(",", ":"))
+            with gateway.transaction():
+                if epoch(user_id) != start:
+                    return
+                fid = db.add_fact(
+                    user_id,
+                    content,
+                    source_type="conversation_inference",
+                    source_message_ids=source_ids,
+                    confidence=confidence,
+                    expires_at=expires_at,
+                    conflicts_with_fact_id=conflict_id,
+                )
             # 给新事实建稠密向量索引（失败静默）
             if fid is not None and conflict_id is None:
                 from .memory_salience import observe_fact
@@ -168,14 +180,17 @@ async def extract_facts(
                     await _asyncio.to_thread(vec_index, user_id, fid, content, "facts")
                 except Exception:
                     pass
-    if style:
-        db.set_style(user_id, style[:200])  # 逐渐学习对方说话风格
-    db.set_last_fact_msg_id(user_id, done)
+    with gateway.transaction():
+        if epoch(user_id) != start:
+            return
+        if style:
+            db.set_style(user_id, style[:200])
+        db.set_last_fact_msg_id(user_id, done)
 
     # 复盘识别特殊日子（每天兜底：从这段对话里补录用户明确说过的日子）
     try:
         from .memory.date_memory import extract_from_transcript
 
-        await extract_from_transcript(user_id, transcript)
+        await extract_from_transcript(user_id, transcript, source_rows=rows[-60:], expected_epoch=start)
     except Exception:
         logger.exception("[日子记忆] {} 复盘识别失败", user_id)

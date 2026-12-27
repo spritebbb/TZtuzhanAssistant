@@ -109,6 +109,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from contextlib import contextmanager
 from typing import Any, Callable, Literal
 
 from ..core.config import config
@@ -601,6 +602,19 @@ class PluginStorage:
             return json.loads(raw)
         except (TypeError, ValueError):
             return raw
+
+    @contextmanager
+    def edit(self, user_id: str, *, source_message_id: int | None = None):
+        """原子读改写插件条目。轮后任务须用返回值确认原消息仍归该用户所有。"""
+        from ..storage.db_gateway import gateway
+
+        with gateway.transaction() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            yield source_message_id is None or bool(conn.execute(
+                "SELECT 1 FROM messages WHERE user_id=? AND id=? AND role='user'",
+                (user_id, source_message_id),
+            ).fetchone())
 
     def set(self, user_id: str, key: str, value: Any) -> None:
         """写（覆盖）。非 JSON 可序列化对象退化为 ``str(value)``，不抛给插件。"""

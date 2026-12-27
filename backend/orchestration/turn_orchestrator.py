@@ -25,7 +25,8 @@ from ..core.privacy import is_ephemeral_request
 from ..foundation.events import TurnStarted
 from . import hooks
 from .context_assembler import UnifiedContextAssembler
-from .generation_runner import GenerationRunner
+from ..core.fact_sources import WithdrawnContext
+from .generation_runner import GenerationRunner, check_context
 from .post_turn_committer import PostTurnCommitter
 from .turn_preprocessor import TurnPreProcessor
 
@@ -90,8 +91,13 @@ class TurnOrchestrator:
                 return ""
 
             await self.assembler.assemble(turn)
-            result = await self.runner.run(turn)
-            return await self.committer.commit(turn, result)
+            try:
+                check_context(turn)
+                result = await self.runner.run(turn)
+                check_context(turn)
+                return await self.committer.commit(turn, result)
+            except WithdrawnContext:
+                return "记忆刚刚发生了变化，请再发一次。"
         finally:
             ephemeral_turn.reset(token)
 

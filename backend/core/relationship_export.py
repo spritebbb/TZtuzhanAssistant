@@ -3,8 +3,8 @@
 
 设计约束（TECH-PLAN M1 退出标准：导出→新临时数据目录恢复→关键计数与引用一致）：
 - 选择性导出：按类别（identity/memory/milestones/life/tasks/activities/
-  events/knowledge/conversations）选择；kv_store 按登记表（kv_registry）枚举，
-  只导出标记 export=True 的持久关系状态。
+  events/knowledge/conversations）选择。仅未指定类别的完整备份携带
+  kv_registry 标记 export=True 的持久关系状态。
 - 恢复预览：先校验格式、schema 版本、引用完整性（含跨类别引用），再展示
   将写入的计数；不做静默覆盖。
 - 恢复写入当前 bot.db 的目标命名空间：要求目标命名空间为空；主键一律重新
@@ -24,6 +24,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from ..storage.db_gateway import gateway
+from . import fact_sources
 from .kv_registry import match_spec
 from .userdb import db
 
@@ -216,17 +217,94 @@ def _current_schema_version() -> int:
     return int(_SCHEMA_VERSION)
 
 
+def _checked_categories(categories: object) -> list[str]:
+    """空选择、未知类别和重复项都不能扩大备份范围。"""
+    if not isinstance(categories, list) or not categories:
+        raise BundleError("请至少选择一个导出类别")
+    if any(not isinstance(name, str) or name not in CATEGORIES for name in categories):
+        raise BundleError("未知的数据类别")
+    if len(set(categories)) != len(categories):
+        raise BundleError("导出类别重复")
+    return list(categories)
+
+
+def _portable_correction(row: dict) -> None:
+    """纠正审计的前值仅留在本机。旧包有时还会把前值放在 object。"""
+    if row.get("event_type") != "memory_corrected":
+        return
+    try:
+        payload = json.loads(row.get("payload_json") or "{}")
+    except (TypeError, ValueError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    old = payload.pop("old", None)
+    if old and row.get("object") == old:
+        row["object"] = payload.get("new") or ""
+    row["payload_json"] = json.dumps(payload, ensure_ascii=False)
+
+
+def _orphan_fact_rows(conn, user_id, data):
+    """删除后仍可能有迟到的事件。仅导出事件时也要核对来源，不将事实正文加进包。"""
+    excluded = set()
+    for table in ("relationship_events", "pending_thoughts"):
+        if not data.get(table):
+            continue
+        rows = conn.execute(
+            f"SELECT r.id FROM {table} r WHERE r.user_id=? AND r.source_type='fact' "
+            "AND r.source_id>0 AND NOT EXISTS "
+            "(SELECT 1 FROM facts f WHERE f.user_id=r.user_id AND f.id=r.source_id)",
+            (user_id,),
+        )
+        excluded.update((table, row["id"]) for row in rows)
+    return excluded
+
+
+def _omit_revoked(data, counts, excluded):
+    """不导出已撤销的审计占位行及仅依赖它们的二级记录。其他引用仍须完整校验。"""
+    for row in data.get("relationship_events", []):
+        if row["status"] == "forgotten":
+            excluded.add(("relationship_events", row["id"]))
+        else:
+            _portable_correction(row)
+    for row in data.get("pending_thoughts", []):
+        if row["status"] == "dismissed" and not row["content"]:
+            excluded.add(("pending_thoughts", row["id"]))
+    if not excluded:
+        return
+    previous = 0
+    while previous != len(excluded):
+        previous = len(excluded)
+        for table, ref, _ in _REFERENCE_RULES:
+            for row in data.get(table, []):
+                if row.get("id") is not None and ref(row) in excluded:
+                    excluded.add((table, row["id"]))
+    for category in counts.values():
+        for table in category:
+            data[table] = [r for r in data[table] if (table, r.get("id")) not in excluded]
+            category[table] = len(data[table])
+
+
+def _stale_memory(bundle):
+    if not set(bundle.get("categories") or ()) & {"memory", "events", "conversations", "milestones"}:
+        return False
+    source = bundle.get("source_user_id")
+    if not isinstance(source, str) or not source:
+        return False
+    current = fact_sources.epoch(source)
+    return bool(current and bundle.get("fact_epoch") != current)
+
+
 def export_bundle(user_id: str, categories: list[str] | None = None) -> dict:
     """导出一个人格命名空间的全部（或选定类别的）关系数据。"""
     known = _table_names()
-    selected = list(CATEGORIES) if not categories else list(categories)
-    unknown = [name for name in selected if name not in CATEGORIES]
-    if unknown:
-        raise BundleError(f"未知的数据类别：{'、'.join(unknown)}")
+    include_state = categories is None
+    selected = list(CATEGORIES) if include_state else _checked_categories(categories)
 
     data: dict[str, list[dict]] = {}
     counts: dict[str, dict[str, int]] = {}
     with gateway.read() as conn:
+        snapshot = fact_sources.epoch(user_id)
         for category in selected:
             tables: dict[str, int] = {}
             for table in CATEGORIES[category]:
@@ -243,30 +321,56 @@ def export_bundle(user_id: str, categories: list[str] | None = None) -> dict:
                 tables[table] = len(data[table])
             counts[category] = tables
 
-    # kv_store：按登记表枚举，只带走标记 export=True 的持久关系状态。
-    with gateway.read() as conn:
-        kv_rows = conn.execute(
-            "SELECT key, value FROM kv_store WHERE user_id = ?", (user_id,)
-        ).fetchall()
-    kv_export: dict[str, str] = {}
-    kv_skipped = 0
-    for row in kv_rows:
-        spec = match_spec(str(row["key"]))
-        if spec is not None and spec.export:
-            kv_export[str(row["key"])] = str(row["value"])
-        else:
-            kv_skipped += 1
+        excluded = _orphan_fact_rows(conn, user_id, data)
+        # 选择性导出从 KV 仅读取来源映射。映射与各表共用一次读锁。
+        kv_rows = []
+        if include_state or "messages" in data:
+            query = "SELECT key, value FROM kv_store WHERE user_id = ?"
+            if not include_state:
+                query += " AND key GLOB 'facts:origin:*'"
+            kv_rows = conn.execute(query, (user_id,)).fetchall()
 
-    return {
+    _omit_revoked(data, counts, excluded)
+    kv_export = _portable_state({row["key"]: row["value"] for row in kv_rows}) if include_state else {}
+    bundle = {
         "kind": BUNDLE_KIND,
         "version": BUNDLE_VERSION,
         "schema_version": _current_schema_version(),
         "exported_at": datetime.now().isoformat(timespec="seconds"),
         "source_user_id": user_id,
+        "fact_epoch": snapshot,
+        "fact_links": fact_sources.bundle_links(data, kv_rows),
         "categories": selected,
         "counts": counts,
-        "kv": {"exported": kv_export, "skipped_by_registry": kv_skipped},
+        "kv": {
+            "included": include_state,
+            "exported": kv_export,
+            "skipped_by_registry": len(kv_rows) - len(kv_export) if include_state else 0,
+        },
         "data": data,
+    }
+    _check_export_epoch(bundle)
+    return bundle
+
+
+def _check_export_epoch(bundle: dict) -> None:
+    if _stale_memory(bundle):
+        raise BundleError("导出期间记忆已变更，请重新导出")
+
+
+def export_bundle_json(user_id: str, categories: list[str] | None = None) -> str:
+    """下载前再次核对撤销版本，覆盖大包序列化期间发生的删除。"""
+    bundle = export_bundle(user_id, categories)
+    raw = bundle_to_json(bundle)
+    _check_export_epoch(bundle)
+    return raw
+
+
+def _portable_state(entries: dict) -> dict[str, str]:
+    return {
+        key: value for key, value in entries.items()
+        if isinstance(key, str) and isinstance(value, str)
+        and (spec := match_spec(key)) is not None and spec.export
     }
 
 
@@ -358,7 +462,12 @@ def _column_label(table: str, ref_fn: Callable) -> str:
 
 
 def preview_restore(bundle: dict, target_user_id: str) -> dict:
-    """恢复预览：格式/版本/引用校验 + 目标命名空间占用检查，不写任何数据。"""
+    """恢复预览与正式写入使用同一份校验和状态筛选逻辑。"""
+    preview, _ = _prepare_restore(bundle, target_user_id)
+    return preview
+
+
+def _prepare_restore(bundle: dict, target_user_id: str) -> tuple[dict, dict[str, str]]:
     errors: list[str] = []
     if not isinstance(bundle, dict) or bundle.get("kind") != BUNDLE_KIND:
         raise BundleError("这不是本助手导出的关系备份文件")
@@ -376,17 +485,44 @@ def preview_restore(bundle: dict, target_user_id: str) -> dict:
         errors.append("备份里没有可恢复的数据")
         data = {}
 
-    # P3-44：恢复白名单——只接受导出器会写出的表（CATEGORIES 全集）。
-    # 此前仅校验表存在于 sqlite_master（应用版本检查），恶意构造的备份可借
-    # 恢复路径写任意表（kv_store/users 等系统状态）。
-    allowed_tables = {t for tables in CATEGORIES.values() for t in tables}
+    try:
+        selected = _checked_categories(bundle.get("categories"))
+    except BundleError as exc:
+        errors.append(str(exc))
+        selected = []
+    allowed_tables = {t for category in selected for t in CATEGORIES[category]}
     smuggled = sorted(t for t in data if t not in allowed_tables)
     if smuggled:
-        errors.append(f"备份包含不属于关系包的表：{'、'.join(smuggled[:5])}")
+        errors.append(f"备份包含不属于关系包所选类别的表：{'、'.join(smuggled[:5])}")
+        # 未通过白名单的表名不参与后续引用或数据库查询。
+        data = {t: rows for t, rows in data.items() if t in allowed_tables}
+
+    if any(not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows)
+           for rows in data.values()):
+        errors.append("备份的数据行格式无效")
+        data = {}
+
+    # v1 旧包没有 included。用类别和实际表双重核对，旧选择包中多带的状态只计数。
+    kv = bundle.get("kv", {})
+    entries = kv.get("exported", {}) if isinstance(kv, dict) else None
+    if not isinstance(entries, dict) or not isinstance(kv.get("included", True), bool):
+        errors.append("备份的关系状态格式无效")
+        entries, kv = {}, {}
+    full = (
+        set(selected) == set(CATEGORIES) and set(data) == allowed_tables
+        and kv.get("included", True)
+    )
+    kv_export = _portable_state(entries) if full else {}
+    if any(row.get("status") == "forgotten" for row in data.get("relationship_events", [])):
+        errors.append("备份包含已撤销的事件，请使用清理后的备份")
 
     known = _table_names()
     counts = {table: len(rows) for table, rows in data.items()}
     errors.extend(_validate_references(data))
+    if not fact_sources.valid_links(data, bundle.get("fact_links", [])):
+        errors.append("记忆来源关联不完整或消息角色不符")
+    if selected and _stale_memory(bundle):
+        errors.append("此关系包早于本机的记忆撤销操作，请重新导出")
 
     occupied: dict[str, int] = {}
     with gateway.read() as conn:
@@ -399,6 +535,11 @@ def preview_restore(bundle: dict, target_user_id: str) -> dict:
             ).fetchone()[0])
             if n:
                 occupied[table] = n
+        if kv_export:
+            keys = conn.execute("SELECT key FROM kv_store WHERE user_id = ?", (target_user_id,))
+            conflicts = sum(1 for row in keys if row["key"] in kv_export)
+            if conflicts:
+                occupied["kv_store"] = conflicts
     if occupied:
         errors.append(
             "目标命名空间已有数据，恢复会污染现有关系；只允许恢复到空命名空间："
@@ -411,13 +552,11 @@ def preview_restore(bundle: dict, target_user_id: str) -> dict:
         "counts": counts,
         "total": sum(counts.values()),
         "documents_without_originals": counts.get("kb_documents", 0),
-        "kv_exported": sum(
-            1 for key in ((bundle.get("kv") or {}).get("exported") or {})
-            if (spec := match_spec(key)) is not None and spec.export
-        ),
+        "kv_exported": len(kv_export),
+        "kv_skipped": len(entries) - len(kv_export),
         "target_user_id": target_user_id,
         "source_user_id": bundle.get("source_user_id"),
-    }
+    }, kv_export
 
 
 def _topo_order(tables: list[str], rows_of: dict[str, list[dict]]) -> list[str]:
@@ -460,14 +599,13 @@ def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) 
     id：按 AUTOINCREMENT 重新分配，引用列按新旧映射重建（拓扑序保证被引用
     表先插入；自引用列在全部插入完成后二阶段回填）。
     """
-    preview = preview_restore(bundle, target_user_id)
+    preview, kv_export = _prepare_restore(bundle, target_user_id)
     if not preview["ok"]:
         raise BundleError("；".join(preview["errors"]))
     if dry_run:
         return preview
 
     data: dict[str, list[dict]] = bundle["data"]
-    kv_export: dict[str, str] = (bundle.get("kv") or {}).get("exported") or {}
     # 主键映射：整数主键 old_int → new_int；文本主键（tavern_sessions 的 uuid）
     # old_str → new_str。两者都重新分配，见模块 docstring 的恢复契约。
     id_maps: dict[str, dict] = defaultdict(dict)
@@ -475,6 +613,8 @@ def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) 
     restored: dict[str, int] = {}
 
     with gateway.transaction() as conn:
+        if _stale_memory(bundle):
+            raise BundleError("此关系包早于本机的记忆撤销操作，请重新导出")
         for table in _topo_order(list(data), data):
             rows = data[table]
             rules = [
@@ -487,11 +627,13 @@ def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) 
                     key: (target_user_id if key == "user_id" else row[key])
                     for key in row.keys()
                 }
+                if table == "relationship_events":
+                    _portable_correction(values)
                 if table == "kb_documents":
                     # 兼容旧包，也不信任外部包提供的文件路径。空串表示无原件。
                     values["stored_path"] = ""
                 if table == "memory_policy":
-                    # messages 不属于关系包；旧编号不可指向目标库中的无关消息。
+                    # 先清空，恢复完成后仅按实际插入的消息重建引用。
                     values["source_message_ids"] = "[]"
                 if table == "learning_candidates":
                     # 同上：学习候选的来源消息不在包内，清空编号。
@@ -517,8 +659,7 @@ def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) 
                     values["last_fact_msg_id"] = 0
                     values["last_profile_msg_id"] = 0
                 if table == "facts":
-                    # P3-45：与 memory_policy 同口径——来源消息不在包内，
-                    # 旧编号会让锚点时间反查错配。
+                    # 同上。部分恢复缺少会话时不能引用旧库的消息编号。
                     values["source_message_ids"] = "[]"
                 # 导入的是历史，不得让旧重逢弧在新命名空间继续等待回应。
                 if table == "reunion_arcs":
@@ -583,6 +724,7 @@ def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) 
                 f"UPDATE {table} SET {column} = ? WHERE id = ? AND user_id = ?",
                 (ref_new_id, row_new_id, target_user_id),
             )
+        fact_sources.restore_links(conn, target_user_id, bundle, id_maps)
         _remap_snapshot_manifests(data, id_maps, target_user_id)
         if "resource_grants" in data:
             # L16：导入默认全部收紧为私有——授权撤销待用户重新分享。
@@ -592,17 +734,14 @@ def restore_bundle(bundle: dict, target_user_id: str, *, dry_run: bool = False) 
                 (datetime.now().isoformat(timespec="seconds"), target_user_id),
             )
         for key, value in kv_export.items():
-            spec = match_spec(key)
-            if spec is None or not spec.export:
-                # P3-44 同族补口（DF-1）：导出侧只收登记键（kv_registry），
-                # 恢复侧同样只接受登记键——恶意备份不得借 kv 通道写任意
-                # 键（state:rest / proactive:done:* 等运行态状态机）。
-                continue
-            conn.execute(
+            # 预览后出现同名状态也不覆盖。发生冲突时回滚本次恢复的所有行。
+            inserted = conn.execute(
                 "INSERT INTO kv_store (user_id, key, value) VALUES (?, ?, ?) "
-                "ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
+                "ON CONFLICT(user_id, key) DO NOTHING",
                 (target_user_id, key, value),
             )
+            if not inserted.rowcount:
+                raise BundleError("目标人格的关系状态已变化，请重新预览")
         if "users" not in data:
             # 备份未包含 identity 类别时，补一行默认用户，避免关联查询悬空。
             conn.execute(

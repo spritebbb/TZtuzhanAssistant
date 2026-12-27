@@ -24,24 +24,17 @@ def _pool_gated_hits(uid: str, hits: list) -> list:
     """跨分区向量命中按 kind 分池回查权威表（P3-29）。
 
     薄壳版 search 丢 kind，小整数 record_id 跨分区碰撞时会回错表（facts 命中
-    被当成 long_memory 内容返回）。lm/facts 池闸门故障 fail-open；其余分区
+    被当成 long_memory 内容返回）。lm/facts 池只采用回表验证后的正文；其余分区
     （topic/diary/…）无本工具的权威映射，宁少勿错直接跳过。
     """
     pools: dict[str, list] = {}
     for h in hits:
         pools.setdefault(str(h.meta.get("kind") or ""), []).append(h)
     gated: list = []
+    from ...core.memory.long_term import verified_hits
     for kind, khits in pools.items():
-        try:
-            if kind == "lm":
-                alive = userdb.db.recallable_long_memory_ids(uid, [h.record_id for h in khits])
-            elif kind == "facts":
-                alive = userdb.db.recallable_fact_ids(uid, [h.record_id for h in khits])
-            else:
-                continue
-        except Exception:
-            alive = {h.record_id for h in khits}
-        gated.extend(h for h in khits if h.record_id in alive)
+        rows, _ = verified_hits(uid, kind, khits)
+        gated.extend(rows)
     return gated
 
 

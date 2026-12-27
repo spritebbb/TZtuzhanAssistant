@@ -7,7 +7,7 @@ from datetime import datetime
 from ..foundation.events import FactMutated, event_bus
 from ..repositories.memory_repo import memory_repo
 from ..storage.db_gateway import gateway
-from . import memory_salience
+from . import fact_sources, memory_salience
 from .features import memory_expiry_gate
 from .log import logger
 from .userdb import delete_fact_cascade, resolve_fact_conflict, update_fact
@@ -97,19 +97,22 @@ def delete_fact_everywhere(
         ):
             return False
         old_content = row["content"]
+        # 过期清理只处理到期事实，不把自然衰减当成用户主动撤销对话。
+        targets = set()
+        if expired_at is None:
+            pending = conn.execute(
+                "SELECT * FROM facts WHERE user_id=? AND conflicts_with_fact_id=? "
+                "AND status='pending_confirmation'", (user_id, fact_id)
+            ).fetchall()
+            targets = fact_sources.retract(conn, user_id, [row, *pending])
         deleted_ids = delete_fact_cascade(user_id, fact_id)
+        for deleted_id in deleted_ids:
+            invalidate_for_source(user_id, "fact", deleted_id, commit=False)
     # 提交后才清理派生索引、发布事件；冲突路径无副作用。
     if not deleted_ids:
         return False
+    fact_sources.purge_vectors(user_id, targets)
     for deleted_id in deleted_ids:
-        try:
-            invalidate_for_source(user_id, "fact", deleted_id)
-        except Exception:
-            # DF-9：事实行已提交删除，事件作废失败不得让整个删除操作以异常
-            # 收场——那样只会留下「事件仍指向已删事实」更久的幽灵。
-            logger.exception(
-                "[记忆生命周期] 事件作废失败（事实已删，事件残留）：fact_id={}", deleted_id
-            )
         try:
             from .pending_thoughts import forget_thoughts_for_source
 
@@ -136,6 +139,21 @@ def update_fact_everywhere(
         if row is None or not update_fact(user_id, fact_id, content):
             return False
         old_content = row["content"]
+        targets = set()
+        if old_content != content:
+            targets = fact_sources.retract(conn, user_id, [row])
+            # 纠正保留本地审计记录，但只允许最新值参与后续推理。
+            conn.execute("UPDATE relationship_events SET object=?, payload_json='{}' "
+                         "WHERE user_id=? AND source_type='fact' AND source_id=?",
+                         (content, user_id, fact_id))
+            conn.execute("UPDATE pending_thoughts SET status='dismissed', content='' "
+                         "WHERE user_id=? AND source_type='fact' AND source_id=?",
+                         (user_id, fact_id))
+            conn.execute("UPDATE facts SET source_message_ids='[]' WHERE id=? AND user_id=?",
+                         (fact_id, user_id))
+            conn.execute("UPDATE memory_policy SET source_message_ids='[]' WHERE fact_id=? AND user_id=?",
+                         (fact_id, user_id))
+    fact_sources.purge_vectors(user_id, targets)
     _record_correction_event(
         user_id, fact_id,
         action="rewrite", old_content=old_content, new_content=content,

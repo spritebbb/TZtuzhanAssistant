@@ -272,6 +272,8 @@ def _normalize_entry(raw: object) -> dict | None:
         "content": content,
         "triggers": _norm_triggers(raw.get("triggers")),
         "created_at": created,
+        "source_message_id": raw.get("source_message_id"),
+        "manual": raw.get("manual") is True,
         "updated_at": updated,
     }
 
@@ -322,7 +324,8 @@ def _evict(entries: list[dict], limit: int) -> list[dict]:
 
 
 def _record_entry(ctx, user_id: str, kind: str, title: str, content: str,
-                  triggers: object = None) -> tuple[dict | None, str]:
+                  triggers: object = None, *, source_message_id: int | None = None,
+                  automatic: bool = False) -> tuple[dict | None, str]:
     """新增或更新一条沉淀，返回 ``(entry, "")`` 或 ``(None, 失败原因)``。
 
     去重键是 ``(kind, 标题小写)``：同一类、同一标题视为**更新**——保留原 ``id``
@@ -344,7 +347,9 @@ def _record_entry(ctx, user_id: str, kind: str, title: str, content: str,
     if not content:
         return None, "content 不能为空（写清具体是什么）"
 
-    with _STORAGE_LOCK:
+    with _STORAGE_LOCK, ctx.storage.edit(user_id, source_message_id=source_message_id) as live:
+        if not live:
+            return None, "消息已撤销"
         entries = _load_entries(ctx, user_id, strict=True)
         now_iso = _now().isoformat(timespec="seconds")
         fresh_triggers = _norm_triggers(triggers)
@@ -357,6 +362,8 @@ def _record_entry(ctx, user_id: str, kind: str, title: str, content: str,
                 break
 
         if target is not None:
+            if automatic and target.get("manual"):
+                return None, "保留已有的手写条目"
             target["content"] = content
             if fresh_triggers:  # 没给新触发词就保留旧的：更新内容不该顺手清空唤起条件
                 target["triggers"] = fresh_triggers
@@ -374,6 +381,8 @@ def _record_entry(ctx, user_id: str, kind: str, title: str, content: str,
             }
             entries.append(entry)
 
+        entry["source_message_id"] = source_message_id
+        entry["manual"] = not automatic
         _evict(entries, _cfg(ctx)["max_entries"])
         _save_entries(ctx, user_id, entries)
         return entry, ""
@@ -395,7 +404,7 @@ def _forget_entry(ctx, user_id: str, entry_id: str = "",
     title = str(title or "").strip()
     if not entry_id and not title:
         return None, "请至少给出 entry_id 或 title"
-    with _STORAGE_LOCK:
+    with _STORAGE_LOCK, ctx.storage.edit(user_id):
         entries = _load_entries(ctx, user_id, strict=True)
         if not entries:
             return None, "还没有任何沉淀条目"
@@ -513,10 +522,12 @@ def _handle_turn(summary) -> None:
         summary_text = _summary_text(str(getattr(summary, "text", "") or ""))
         if not summary_text:
             return
+        turn_id = str(getattr(summary, "turn_id", ""))
+        mid = int(turn_id) if turn_id.isdecimal() else None
         for kind, cues in detected:
             entry, error = _record_entry(
                 ctx, user_id, kind, summary_text[:_TITLE_MAX], summary_text,
-                list(cues) + _keywords(summary_text),
+                list(cues) + _keywords(summary_text), source_message_id=mid, automatic=True,
             )
             if entry is None:
                 logger.debug("[共同梗] 自动沉淀跳过（{}）：{}", kind, error)
@@ -685,25 +696,15 @@ def _on_fact_mutated(event) -> None:
     if not uid or not deleted_text:
         return
     norm_deleted = re.sub(r"\s+", "", deleted_text).lower()
-    deleted_kw = set(_keywords(deleted_text))
     try:
-        with _STORAGE_LOCK:
+        with _STORAGE_LOCK, ctx.storage.edit(uid):
             entries = _load_entries(ctx, uid, strict=True)
-            if not entries:
-                return
-            kept: list[dict] = []
-            for entry in entries:
-                norm_title = re.sub(r"\s+", "", str(entry.get("title") or "")).lower()
-                norm_content = re.sub(r"\s+", "", str(entry.get("content") or "")).lower()
-                same_text = (
-                    (norm_title and (norm_title in norm_deleted or norm_deleted in norm_title))
-                    or (norm_content and (norm_content in norm_deleted or norm_deleted in norm_content))
-                )
-                entry_kw = set(_keywords(str(entry.get("title") or "") + " " + str(entry.get("content") or "")))
-                shared_kw = len(deleted_kw & entry_kw) >= 2 if deleted_kw and entry_kw else False
-                if same_text or shared_kw:
-                    continue
-                kept.append(entry)
+            # 新条目由来源行精确撤销。旧条目只有正文一致才能归因，关键词不能证明归属。
+            kept = [
+                entry for entry in entries
+                if entry.get("manual") or entry.get("source_message_id")
+                or re.sub(r"\s+", "", entry["content"]).lower() != norm_deleted
+            ]
             if len(kept) != len(entries):
                 _save_entries(ctx, uid, kept)
     except Exception:

@@ -134,6 +134,9 @@ async def compact_context(user_id: str, *, mock: bool = False) -> tuple[str, lis
     成功后把摘要持久化到 kv_store + Chroma 向量库（跨会话滚动继承）。
     """
     try:
+        from ..fact_sources import epoch
+
+        stamp = epoch(user_id)
         total = message_count(user_id)
         if total < COMPACT_TOTAL_TRIGGER or _in_cooldown(user_id):
             return None
@@ -214,17 +217,20 @@ async def compact_context(user_id: str, *, mock: bool = False) -> tuple[str, lis
 
                 _compact_fail_ts[user_id] = _time.monotonic()
                 logger.warning("[记忆] 压缩摘要解析失败，{}s 内不再重试", int(_COMPACT_FAIL_COOLDOWN))
-        if summary:
-            saved = save_compact_summary(user_id, summary)
-        else:
-            saved = False
-        if saved and old_rows:
-            try:
-                from ..userdb import kv_set as _kv_set
+        with gateway.transaction():
+            if epoch(user_id) != stamp:
+                return None
+            if summary:
+                saved = save_compact_summary(user_id, summary)
+            else:
+                saved = False
+            if saved and old_rows:
+                try:
+                    from ..userdb import kv_set as _kv_set
 
-                _kv_set(user_id, _COMPACT_CURSOR_KEY, str(old_rows[-1]["id"]))
-            except Exception:
-                logger.warning("[记忆] 压缩游标推进失败（下次可能重复处理旧消息）")
+                    _kv_set(user_id, _COMPACT_CURSOR_KEY, str(old_rows[-1]["id"]))
+                except Exception:
+                    logger.warning("[记忆] 压缩游标推进失败（下次可能重复处理旧消息）")
         # 把摘要也写入 Chroma 向量库（summary kind），跨会话检索可用
         if summary:
             try:
