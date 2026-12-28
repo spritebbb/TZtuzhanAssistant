@@ -5,8 +5,8 @@ import type { MessageExplanation } from './sessions'
 
 export interface ChatCallbacks {
   onPiece?: (piece: string) => void
-  onDone?: (text: string) => void
-  onError?: (err: string) => void
+  onDone?: (text: string, replyId?: number) => void
+  onError?: (err: string, replyId?: number) => void
   onReset?: () => void
   onImageStart?: () => void
   onImageUrl?: (url: string) => void
@@ -33,14 +33,17 @@ export async function streamChat(
   requestId?: string,
   ephemeral = false,
   regenerate = false,
+  replaceReplyId?: number,
 ): Promise<void> {
   const body = new URLSearchParams()
   body.set('text', text)
   if (sessionId) body.set('session_id', sessionId)
   if (image) body.set('image', image)
-  if (requestId) body.set('request_id', requestId)
+  // A transport retry reuses this body. A deliberate new send gets a fresh ID.
+  body.set('request_id', requestId || crypto.randomUUID())
   if (ephemeral) body.set('ephemeral', 'true')
   if (regenerate) body.set('regenerate', 'true')
+  if (replaceReplyId) body.set('replace_reply_id', String(replaceReplyId))
 
   // SSE：必须拿原始 Response 读流，不能走 apiJson（它会整体吞掉响应体）
   const res = await apiFetch('/api/chat', {
@@ -49,11 +52,16 @@ export async function streamChat(
     body: body.toString(),
     signal,
   })
-  if (!res.ok || !res.body) throw new Error('HTTP ' + res.status)
+  if (!res.ok || !res.body) {
+    if (res.status === 429 && regenerate) throw new Error('刚刚已重新生成，请稍后再试')
+    if (res.status === 409) throw new Error('请求处理中或会话已更新，请刷新会话')
+    throw new Error('HTTP ' + res.status)
+  }
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
+  let finished = false
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
@@ -71,12 +79,18 @@ export async function streamChat(
         else if (obj.tool) cb.onTool?.(obj.tool)
         else if (obj.explanation) cb.onExplanation?.(obj.explanation)
         else if (obj.piece !== undefined) cb.onPiece?.(obj.piece)
-        else if (obj.done !== undefined) cb.onDone?.(obj.done)
-        else if (obj.reset) cb.onReset?.()
-        else if (obj.error) cb.onError?.(obj.error)
+        else if (obj.done !== undefined) {
+          finished = true
+          cb.onDone?.(obj.done, obj.reply_id)
+        } else if (obj.reset) cb.onReset?.()
+        else if (obj.error) {
+          finished = true
+          cb.onError?.(obj.error, obj.reply_id)
+        }
       } catch { /* ignore malformed chunk */ }
     }
   }
+  if (!finished) throw new TypeError('连接已中断，尚未收到最终结果')
 }
 
 // 识图：返回描述 + 落盘后的图片 URL（图片已由后端存到 data/imgs/，前端可持久化展示）

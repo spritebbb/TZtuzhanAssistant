@@ -58,16 +58,18 @@ class TurnOrchestrator:
         ephemeral = is_ephemeral_request(text, explicit=ephemeral)
         token = ephemeral_turn.set(ephemeral)
         try:
-            # 对话开始：此刻尚未落库任何消息，turn_id 还是空的（用户消息落库后才有着落）。
-            if not ephemeral:
+            from ..core.session_turns import previous_input
+
+            # A regenerated answer belongs to the initial, already transformed input.
+            original = None if ephemeral else previous_input(user_id)
+            if original is not None:
+                text = original
+            elif not ephemeral:
                 hooks.publish(
                     TurnStarted(user_id=user_id, turn_id="", started_at=hooks.now().isoformat())
                 )
 
-            # 插件消息钩子（v2）：用户消息入口改写（异常已在 context 层过滤）。
-            # 导入刻意留在函数内：用例用 ``patch("backend.plugins.context.apply_user_message")``
-            # 观察「临时轮不该过插件」，导入期绑定会让该 patch 失效。
-            if not ephemeral:
+                # 只在首次输入时调用改写插件。
                 try:
                     from ..plugins.context import apply_user_message
 
@@ -100,6 +102,10 @@ class TurnOrchestrator:
             check_context(turn)
             return await self.committer.commit(turn, result)
         except WithdrawnContext:
+            from ..core.session_turns import regenerating
+
+            if regenerating():
+                raise
             return "记忆刚刚发生了变化，请再发一次。"
         finally:
             ephemeral_turn.reset(token)

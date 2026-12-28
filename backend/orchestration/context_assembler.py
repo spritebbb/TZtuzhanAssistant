@@ -82,14 +82,16 @@ class UnifiedContextAssembler:
 
         # 3) 记忆与上下文：全部只读检索，任一路失败都降级成「这一轮少一点背景」。
         from ..core.fact_sources import epoch
+        from ..core.session_turns import regenerating, replacing
 
+        retry = regenerating()
         # 检索期间若发生撤销，丢弃已读出的整份上下文。最多重读一次，
         # 不重复触发联网搜索；再次变化由发送前的检查拦住。
         for attempt in range(2):
             turn.memory_epoch = epoch(user_id)
             gathered, gather_failures = await gather_all(
                 user_id, text, mock=mock, ephemeral=ephemeral, turn_id=turn.turn_id,
-                needs_search=not attempt and _needs_search(text),
+                needs_search=not retry and not attempt and _needs_search(text),
             )
             if turn.memory_epoch == epoch(user_id):
                 break
@@ -102,7 +104,11 @@ class UnifiedContextAssembler:
         # 3.1) 长会话压缩：总消息超阈值时，把旧消息摘要成一段记忆，只保留最近的完整消息
         conversation = short_term_messages(user_id)
         compact_summary = None
-        if not ephemeral:
+        if replacing():
+            # 保留原回复直至新稿成功。组装重生成上下文时不带入原稿或压缩摘要。
+            if conversation and conversation[-1].get("role") == "assistant":
+                conversation = conversation[:-1]
+        elif not ephemeral:
             try:
                 from ..core.memory import compact_context
 
@@ -128,7 +134,8 @@ class UnifiedContextAssembler:
         turn.is_chitchat = is_chitchat
 
         # 4.0.1) 生图
-        await self._maybe_draw(turn)
+        if not retry:
+            await self._maybe_draw(turn)
 
         # 捕获“这条回复真正看到的状态”，同时交给 persona 和解释快照，避免 UI
         # 事后读取当前状态而与当轮 prompt 不一致。
@@ -354,7 +361,11 @@ class UnifiedContextAssembler:
         # 放在这里而不是更后面：它和 list_ctx 同属「这一轮该知道的背景」，
         # 而后面那批注入（了解/约束/行程/搜索/技能）各有一票否决式的强语义。
         self._inject_plugin_provider_context(turn)
-        turn.pending_unlock = inject_pending_unlock(messages, user_id, ephemeral=ephemeral)
+        from ..core.session_turns import regenerating
+
+        retry = regenerating()
+        if not retry:
+            turn.pending_unlock = inject_pending_unlock(messages, user_id, ephemeral=ephemeral)
 
         # 4.2 / 4.2b / 杂项：对对方的了解、硬约束、行程、唤醒、搜索求证
         inject_understanding(messages, user_id, is_chitchat=is_chitchat)
@@ -382,7 +393,8 @@ class UnifiedContextAssembler:
         turn.skill_texts = skill_texts or []
 
         # 5.2) 工具调用循环：有明确工具需求时启用；临时对话禁用，避免旁路写入。
-        turn.use_tool_loop = _tool_loop_enabled(
+        # A new version of the wording must never reissue the original action.
+        turn.use_tool_loop = not retry and _tool_loop_enabled(
             text, turn.intent, matched_skills, ephemeral=ephemeral, mock=mock
         )
 

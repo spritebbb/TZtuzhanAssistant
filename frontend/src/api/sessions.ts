@@ -3,6 +3,9 @@ import { apiGet, apiPost, reraise, type ApiEnvelope } from './client'
 import { getApiUrl } from './index'
 
 export interface Message {
+  id?: number | null
+  /** 仅本机界面保留的未确认发送，供手动重试复用原请求号。 */
+  retryRequestId?: string
   role: 'user' | 'bot'
   content: string
   image?: string | null

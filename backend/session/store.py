@@ -131,8 +131,11 @@ def _init() -> None:
 
 # ---- 数据访问（内部同步实现，外部经 async 包装）----
 
-def _get_messages_sync(session_id: str) -> list[dict] | None:
-    session_id = session_storage_id(session_id)
+def _get_messages_sync(session_id: str, *, with_ids: bool = False,
+                       resolved: bool = False, request_rows: tuple[int, int] | None = None,
+                       tail_only: bool = False) -> list[dict] | None:
+    if not resolved:
+        session_id = session_storage_id(session_id)
     conn = _connect()
     try:
         _ensure_session(conn, session_id)
@@ -140,11 +143,13 @@ def _get_messages_sync(session_id: str) -> list[dict] | None:
         exists = conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone()
         if exists is None:
             return None
-        rows = conn.execute(
-            "SELECT role, content, image, explanation_json, ts FROM messages"
-            " WHERE session_id=? ORDER BY id ASC",
-            (session_id,),
-        ).fetchall()
+        query = "SELECT id, role, content, image, explanation_json, ts FROM messages WHERE session_id=?"
+        if request_rows is not None:
+            rows = conn.execute(query + " AND id IN (?,?) ORDER BY id", (session_id, *request_rows))
+        elif tail_only:
+            rows = reversed(conn.execute(query + " ORDER BY id DESC LIMIT 2", (session_id,)).fetchall())
+        else:
+            rows = conn.execute(query + " ORDER BY id", (session_id,))
         result = []
         for r in rows:
             try:
@@ -152,6 +157,7 @@ def _get_messages_sync(session_id: str) -> list[dict] | None:
             except (json.JSONDecodeError, TypeError):
                 explanation = None
             result.append({
+                **({"id": r["id"]} if with_ids else {}),
                 "role": r["role"], "content": r["content"], "image": r["image"],
                 "explanation": explanation, "ts": r["ts"],
             })
@@ -176,15 +182,28 @@ def _message_count_sync(session_id: str) -> int:
 
 
 def _append_sync(session_id: str, messages: list[dict]) -> bool:
-    session_id = session_storage_id(session_id)
+    return _write_rows(session_storage_id(session_id), messages) is not None
+
+
+def _write_rows(session_id: str, messages: list[dict], replace_id: int = 0) -> int | None:
+    """Write to the already resolved session. A failed replacement leaves the old row intact."""
     conn = _connect()
     try:
         _ensure_session(conn, session_id)
         row = conn.execute("SELECT title FROM sessions WHERE id=?", (session_id,)).fetchone()
         if row is None:
-            return False
+            return None
+        if replace_id:
+            deleted = conn.execute(
+                "DELETE FROM messages WHERE id=? AND session_id=? AND role='bot' "
+                "AND id=(SELECT max(id) FROM messages WHERE session_id=?)",
+                (replace_id, session_id, session_id),
+            )
+            if deleted.rowcount != 1:
+                return None
+        last_id = 0
         for m in messages:
-            conn.execute(
+            cursor = conn.execute(
                 "INSERT INTO messages (session_id, role, content, image, explanation_json, ts) VALUES (?,?,?,?,?,?)",
                 (
                     session_id, m.get("role", ""), m.get("content", ""), m.get("image"),
@@ -192,6 +211,7 @@ def _append_sync(session_id: str, messages: list[dict]) -> bool:
                     m.get("ts", time.time()),
                 ),
             )
+            last_id = cursor.lastrowid
         # 标题：取第一条用户消息前 20 字
         if row["title"] == "新会话":
             for m in messages:
@@ -204,7 +224,7 @@ def _append_sync(session_id: str, messages: list[dict]) -> bool:
         else:
             conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (time.time(), session_id))
         conn.commit()
-        return True
+        return last_id
     finally:
         conn.close()
 
@@ -465,9 +485,21 @@ def _preview_for(messages_json: str, q: str) -> str:
 
 # ---- 异步对外接口 ----
 
-async def get_messages(session_id: str) -> list[dict] | None:
+async def get_messages(session_id: str, *, with_ids: bool = False,
+                       resolved: bool = False, request_rows: tuple[int, int] | None = None,
+                       tail_only: bool = False) -> list[dict] | None:
     async with _lock:
-        return await asyncio.to_thread(_get_messages_sync, session_id)
+        return await asyncio.to_thread(_get_messages_sync, session_id, with_ids=with_ids, resolved=resolved,
+                                       request_rows=request_rows, tail_only=tail_only)
+
+
+async def save_chat_message(session_id: str, message: dict, *, replace_id: int = 0) -> int:
+    """Return the exact row ID without racing a subsequent append."""
+    async with _lock:
+        row_id = await asyncio.to_thread(_write_rows, session_id, [message], replace_id)
+    if not row_id:
+        raise ValueError("会话已变化，请刷新会话")
+    return row_id
 
 
 async def message_count(session_id: str) -> int:

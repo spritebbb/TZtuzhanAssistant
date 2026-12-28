@@ -127,7 +127,7 @@ async def api_sessions_rename(session_id: str, payload: RenamePayload):
 
 @router.get("/{session_id}", response_model=list[SessionMessage])
 async def api_sessions_get(session_id: str):
-    msgs = await get_messages(session_id)
+    msgs = await get_messages(session_id, with_ids=True)
     if msgs is None:
         return JSONResponse({"ok": False, "error": "会话不存在"}, status_code=404)
     return msgs

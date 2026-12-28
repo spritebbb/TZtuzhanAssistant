@@ -12,6 +12,7 @@ vi.mock('../../api/chat', () => ({
 vi.mock('../../api/sessions', () => ({
   CURRENT_SESSION_ID: 'current',
   getMessages: vi.fn(async () => []),
+  truncateSession: vi.fn(),
   openInitiativeStream: vi.fn(() => ({ close: () => {} })),
 }))
 vi.mock('../../api', () => ({
@@ -19,6 +20,7 @@ vi.mock('../../api', () => ({
   getApiUrl: (p: string) => p,
   apiFetch: vi.fn(async () => ({ json: async () => ({}) })),
 }))
+import { getMessages, truncateSession } from '../../api/sessions'
 import { streamChat, uploadVision } from '../../api/chat'
 import ChatInput from '../ChatInput.vue'
 import ChatView from '../ChatView.vue'
@@ -26,9 +28,9 @@ import ChatView from '../ChatView.vue'
 const mockUpload = vi.mocked(uploadVision)
 const mockStream = vi.mocked(streamChat)
 
-function mountView() {
+function mountView(sessionId: string | null = null) {
   return mount(ChatView, {
-    props: { sessionId: null },
+    props: { sessionId },
     global: {
       stubs: {
         ToolBar: true,
@@ -124,6 +126,109 @@ describe('ChatView image upload', () => {
     // 失败提示进 bot 气泡，占位 user 气泡保持原文
     expect(wrapper.text()).toContain('识图失败')
     expect(wrapper.text()).toContain('（发送了一张图片）')
+    wrapper.unmount()
+  })
+})
+
+describe('ChatView regeneration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(getMessages).mockResolvedValueOnce([
+      { id: 10, role: 'user', content: '合成输入', ts: 1 },
+      { id: 11, role: 'bot', content: '旧回复第一行\n旧回复第二行', ts: 2 },
+    ])
+  })
+
+  it('replaces only on success and keeps all lines after a rate limit', async () => {
+    const wrapper = mountView('current')
+    await flushPromises()
+    mockStream.mockImplementationOnce(async (_t, _s, _signal, cb) => {
+      cb.onDone?.('新回复第一行\n新回复第二行', 12)
+    })
+    await wrapper.get('.msg-action').trigger('click')
+    await flushPromises()
+    expect(mockStream.mock.calls[0].slice(7)).toEqual([true, 11])
+    expect(wrapper.text()).not.toContain('旧回复')
+    mockStream.mockRejectedValueOnce(new Error('刚刚已重新生成，请稍后再试'))
+    await wrapper.get('.msg-action').trigger('click')
+    await flushPromises()
+    expect(mockStream.mock.calls[1].slice(7)).toEqual([true, 12])
+    expect(wrapper.text()).toContain('新回复第一行')
+    expect(wrapper.text()).toContain('新回复第二行')
+    expect(wrapper.get('.msg-action-error').text()).toContain('稍后再试')
+    expect(truncateSession).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('replays a dropped regeneration acknowledgement with the same key and target', async () => {
+    const wrapper = mountView('current')
+    await flushPromises()
+    mockStream.mockRejectedValueOnce(new TypeError('连接已中断'))
+    await wrapper.get('.msg-action').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('旧回复第二行')
+    expect(wrapper.get('.msg-action').text()).toContain('重试原请求')
+    mockStream.mockImplementationOnce(async (_t, _s, _signal, cb) => cb.onDone?.('新回复', 12))
+    await wrapper.get('.msg-action').trigger('click')
+    await flushPromises()
+    const [a, b] = mockStream.mock.calls
+    expect(a[5]).toBeTruthy()
+    expect(b[5]).toBe(a[5])
+    expect(b.slice(7)).toEqual([true, 11])
+    expect(wrapper.text()).not.toContain('旧回复')
+    expect(wrapper.text()).toContain('新回复')
+    expect(wrapper.findAll('.msg.bot')).toHaveLength(1)
+    expect(truncateSession).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('discards unfinished preview bubbles on stream failure', async () => {
+    const wrapper = mountView('current')
+    await flushPromises()
+    mockStream.mockImplementationOnce(async (_t, _s, _signal, cb) => {
+      cb.onPiece?.('临时草稿第一行\n临时草稿第二行')
+      cb.onError?.('未生成成功')
+    })
+    await wrapper.get('.msg-action').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('旧回复第一行')
+    expect(wrapper.text()).toContain('旧回复第二行')
+    expect(wrapper.text()).not.toContain('临时草稿')
+    expect(wrapper.get('.msg-action-error').text()).toContain('未生成成功')
+    expect(truncateSession).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
+
+describe('ChatView transport retry', () => {
+  it('keeps one user bubble and reuses the same key only on manual retry', async () => {
+    vi.clearAllMocks()
+    mockStream.mockRejectedValueOnce(new TypeError('连接已中断'))
+    const wrapper = mountView()
+    await flushPromises()
+    const input = wrapper.getComponent(ChatInput)
+    input.vm.$emit('update:input', '同一句话')
+    await wrapper.vm.$nextTick()
+    input.vm.$emit('send')
+    await flushPromises()
+    expect(mockStream).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.msg-action').text()).toContain('重试原请求')
+    mockStream.mockImplementation(async (_t, _s, _signal, cb) => cb.onDone?.('收到了', 7))
+    await wrapper.get('.msg-action').trigger('click')
+    await flushPromises()
+    const original = mockStream.mock.calls[0]
+    expect(mockStream.mock.calls[1][0]).toBe('同一句话')
+    expect(mockStream.mock.calls[1][5]).toBe(original[5])
+    expect(mockStream.mock.calls[1][7]).toBe(false)
+    expect(wrapper.findAll('.msg.user')).toHaveLength(1)
+    expect(wrapper.findAll('.msg.bot')).toHaveLength(1)
+    expect(wrapper.get('.msg-action').text()).toContain('重新生成')
+    input.vm.$emit('update:input', '同一句话')
+    await wrapper.vm.$nextTick()
+    input.vm.$emit('send')
+    await flushPromises()
+    expect(mockStream.mock.calls[2][5]).not.toBe(original[5])
+    expect(wrapper.findAll('.msg.user')).toHaveLength(2)
     wrapper.unmount()
   })
 })

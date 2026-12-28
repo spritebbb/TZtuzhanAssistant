@@ -80,6 +80,7 @@ class ChatFeedbackResponse(ApiBase):
 class SessionMessage(ApiBase):
     """单条会话消息（sessions 库 messages 表 → store._get_messages_sync）。"""
 
+    id: int | None = None
     role: str = ""
     content: str | None = None
     image: str | None = None

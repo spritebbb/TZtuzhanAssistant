@@ -322,15 +322,22 @@ class PostTurnCommitter:
             if getattr(turn, "memory_epoch", None) is not None and turn.memory_epoch != stamp:
                 raise fact_sources.WithdrawnContext
             first_acceptance = True
+            retired = set()
             if getattr(turn, "session_key", None):
-                from ..core.session_turns import accept
+                from ..core.session_turns import accept, replace_answer, replacing
 
+                if replacing() and not reply.strip():
+                    raise fact_sources.WithdrawnContext
+                retired = replace_answer(conn, user_id, turn.turn_id)
                 first_acceptance = accept(conn, user_id, turn.session_key, turn.turn_id)
+                stamp = fact_sources.epoch(user_id)
             answer_id = db.add_message(user_id, "assistant", reply)
             lm1_id = db.add_long_memory(user_id, f"用户说：{text}")
             lm2_id = db.add_long_memory(user_id, f"{turn.persona_name}说：{reply}")
             mid = turn.turn_id if type(turn.turn_id) is int and turn.turn_id > 0 else None
             fact_sources.link(conn, user_id, "turn", mid, [answer_id, lm1_id, lm2_id])
+        if retired:
+            fact_sources.purge_vectors(user_id, retired)
         if not first_acceptance:
             if not mock:
                 self.spawn_memory_task(

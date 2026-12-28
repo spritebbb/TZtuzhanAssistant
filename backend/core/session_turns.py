@@ -7,15 +7,70 @@ from __future__ import annotations
 
 import json
 from contextvars import ContextVar
+from typing import NamedTuple
 from uuid import uuid4
 
 from ..storage.db_gateway import gateway
 from . import fact_sources
 
+
+class Source(NamedTuple):
+    uid: str
+    session: str
+    ts: float
+    row_id: int = 0
+    replace_id: int = 0
+    regenerate: bool = False
+
+
 # A stream must resolve its own source even when another request has appended.
-request_source: ContextVar[tuple[str, str, float] | None] = ContextVar(
+request_source: ContextVar[Source | tuple[str, str, float] | None] = ContextVar(
     "request_source", default=None
 )
+
+
+def current_source() -> Source | None:
+    raw = request_source.get()
+    return Source(*raw) if raw else None
+
+
+def replacing() -> bool:
+    source = current_source()
+    return bool(source and source.replace_id)
+
+
+def regenerating() -> bool:
+    source = current_source()
+    return bool(source and source.regenerate)
+
+
+def previous_input(uid: str) -> str | None:
+    """Read the exact input after the original plugin pass, if the turn started."""
+    source = current_source()
+    if not source or not source.regenerate:
+        return None
+    if uid != source.uid:
+        raise fact_sources.WithdrawnContext
+    with gateway.read() as conn:
+        turn = lookup(conn, uid, {"id": source.row_id, "ts": source.ts})
+        if not turn:
+            return None
+        row = conn.execute(
+            "SELECT content FROM messages WHERE user_id=? AND id=? AND role='user'",
+            (uid, turn["id"]),
+        ).fetchone()
+        if not row:
+            raise fact_sources.WithdrawnContext
+        return row[0]
+
+
+def _check_tail(sessions, source: Source) -> None:
+    rows = sessions.execute(
+        "SELECT id,role FROM messages WHERE session_id=? ORDER BY id DESC LIMIT 2",
+        (source.session,),
+    ).fetchall()
+    if [(r["id"], r["role"]) for r in rows] != [(source.replace_id, "bot"), (source.row_id, "user")]:
+        raise fact_sources.WithdrawnContext
 
 
 def _key(row) -> str:
@@ -28,6 +83,10 @@ def _state(conn, uid, key):
     return json.loads(row[0]) if row else None
 
 
+def lookup(conn, uid, source_row):
+    return _state(conn, uid, _key(source_row))
+
+
 def _put(conn, uid, key, value):
     conn.execute("INSERT OR REPLACE INTO kv_store(user_id,key,value) VALUES(?,?,?)",
                  (uid, key, json.dumps(value)))
@@ -37,14 +96,14 @@ def claim(db, uid: str, text: str) -> tuple[str, int, bool] | None:
     from ..session import store
     from .persona_profiles import active_user_id, session_storage_id
 
-    source = request_source.get()
+    source = current_source()
     if source is None:
         if not store._DB.is_file() or uid != active_user_id():
             return None
         session = session_storage_id(store.CURRENT_SESSION_ID)
     else:
-        owner, session, ts = source
-        if uid != owner:
+        session, ts = source.session, source.ts
+        if uid != source.uid:
             raise fact_sources.WithdrawnContext
 
     with gateway.transaction() as conn:
@@ -58,9 +117,12 @@ def claim(db, uid: str, text: str) -> tuple[str, int, bool] | None:
                 if not row or row["role"] != "user" or row["content"] != text:
                     return None
             else:
+                if source.replace_id:
+                    _check_tail(sessions, source)
                 rows = sessions.execute(
-                    "SELECT id,ts FROM messages WHERE session_id=? AND role='user' AND ts=?",
-                    (session, ts),
+                    "SELECT id,ts FROM messages WHERE session_id=? AND role='user' AND ts=? "
+                    "AND (?=0 OR id=?)",
+                    (session, ts, source.row_id, source.row_id),
                 ).fetchall()
                 if len(rows) != 1:
                     raise fact_sources.WithdrawnContext
@@ -93,6 +155,47 @@ def accept(conn, uid, key, mid):
     return True
 
 
+def _drop_answer(conn, uid, mid, targets):
+    refs = fact_sources._refs(conn, uid, "turn", mid)
+    if refs:
+        answer, first, second = refs
+        conn.execute("DELETE FROM messages WHERE user_id=? AND id=? AND role='assistant'",
+                     (uid, answer))
+        conn.execute("DELETE FROM long_memory WHERE user_id=? AND id IN (?,?)",
+                     (uid, first, second))
+        targets.update({("lm", first), ("lm", second)})
+        fact_sources._unlink(conn, uid, "turn", mid)
+
+
+def _invalidate_context(conn, uid, targets):
+    conn.execute("INSERT OR REPLACE INTO kv_store(user_id,key,value) VALUES(?,?,?)",
+                 (uid, fact_sources._EPOCH, uuid4().hex))
+    if conn.execute("DELETE FROM kv_store WHERE user_id=? AND key IN "
+                    "('compact_summary','compact_cursor')", (uid,)).rowcount:
+        targets.add(("summary", 0))
+
+
+def replace_answer(conn, uid, mid):
+    """Only retire the old answer inside the transaction inserting its successor."""
+    from ..session import store
+
+    source = current_source()
+    if not source or not source.replace_id:
+        return set()
+    if uid != source.uid:
+        raise fact_sources.WithdrawnContext
+    sessions = store._connect()
+    try:
+        _check_tail(sessions, source)
+    finally:
+        sessions.close()
+    targets = set()
+    gateway.withdraw_backups(uid)
+    _drop_answer(conn, uid, mid, targets)
+    _invalidate_context(conn, uid, targets)
+    return targets
+
+
 def truncate(uid: str, rows, keep: int) -> None:
     """Remove only linked raw copies. Keep independently curated facts (v1)."""
     sources = [(_key(r), True) for r in rows[keep:] if r["role"] == "user"]
@@ -106,23 +209,11 @@ def truncate(uid: str, rows, keep: int) -> None:
             if not state:
                 continue  # No guessing from identical strings in legacy sessions.
             mid = state["id"]
-            refs = fact_sources._refs(conn, uid, "turn", mid)
-            if refs:
-                answer, first, second = refs
-                conn.execute("DELETE FROM messages WHERE user_id=? AND id=? AND role='assistant'",
-                             (uid, answer))
-                conn.execute("DELETE FROM long_memory WHERE user_id=? AND id IN (?,?)",
-                             (uid, first, second))
-                targets.update({("lm", first), ("lm", second)})
-                fact_sources._unlink(conn, uid, "turn", mid)
+            _drop_answer(conn, uid, mid, targets)
             if drop_user:
                 conn.execute("DELETE FROM messages WHERE user_id=? AND id=? AND role='user'",
                              (uid, mid))
                 fact_sources._unlink(conn, uid, "review", mid)
                 conn.execute("DELETE FROM kv_store WHERE user_id=? AND key=?", (uid, key))
-        conn.execute("INSERT OR REPLACE INTO kv_store(user_id,key,value) VALUES(?,?,?)",
-                     (uid, fact_sources._EPOCH, uuid4().hex))
-        if conn.execute("DELETE FROM kv_store WHERE user_id=? AND key IN "
-                        "('compact_summary','compact_cursor')", (uid,)).rowcount:
-            targets.add(("summary", 0))
+        _invalidate_context(conn, uid, targets)
     fact_sources.purge_vectors(uid, targets)

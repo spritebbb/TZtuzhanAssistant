@@ -71,6 +71,8 @@ KV_KEY_SPECS: tuple[KvKeySpec, ...] = (
     KvKeySpec("cost:skipped_batch:{day}", "cost_guard", "D10 daily 批处理被熔断跳过的 journal 记录", "runtime"),
     KvKeySpec("compact_summary", "memory.compress", "长会话压缩滚动摘要", "runtime"),
     KvKeySpec("compact_cursor", "memory.compress", "长会话压缩消息游标 id", "runtime"),
+    KvKeySpec("chat:request:{key}", "chat", "请求回执，仅保存行号和请求类型", "runtime"),
+    KvKeySpec("session:turn:{key}", "chat", "会话行到模型轮次的映射", "runtime"),
     KvKeySpec("chat:regen_last_at", "chat", "DF-8 重发 60s 节流窗口锚点", "runtime"),
     KvKeySpec("state:emo_hit_seen", "emotion_state", "DF-8 情绪事件当日去重指纹桶（跨天自重置）", "daily"),
     # Phase 1 Slice 1.4：插件私有 kv（PluginContext v3 ``ctx.storage``）。

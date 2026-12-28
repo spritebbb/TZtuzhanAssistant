@@ -261,8 +261,7 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
   // truncate keep_count 必须按数据库真实条数算，否则拆行后会把历史多截掉。
   const dataMessageCount = (): number => messages.value.filter(message => !message.continuation).length
 
-  // 末组完整文本：续行 join('\n') 拼回组尾——regenerate 要把整段原话「再说一遍」，
-  // 不是只重说拆行后的最后一截。
+  // 多行气泡在检查重复主动消息时按整组比较。
   function lastGroupText(): string {
     const arr = messages.value
     if (!arr.length) return ''
@@ -274,20 +273,20 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
     return parts.join('\n')
   }
 
-  // 移除末组（组头到组尾）：regenerate 截断后前端同步清掉整组气泡
-  function popLastGroup(): void {
-    while (messages.value.length && messages.value[messages.value.length - 1].continuation) {
-      messages.value.pop()
-    }
-    messages.value.pop()
+  // Regeneration targets a persisted reply. Keep the entire displayed group
+  // until the server has committed a replacement.
+  function lastReplyStart(): number {
+    let index = messages.value.length - 1
+    while (index > 0 && messages.value[index - 1].continuation) index--
+    return index
   }
 
-  // NP-08 重发切片：仅当最后一条是 bot（且非临时）时可重新生成。
-  // DF-15：带图消息不参与重发——regenerate 只回填文字描述，图片本体丢失，语义变质。
   const canRegenerate = computed(() => {
     const last = messages.value[messages.value.length - 1]
-    return !busy.value && !initializing.value && !!last
+    const source = messages.value[lastReplyStart() - 1]
+    return !busy.value && !initializing.value && !!(last?.id || last?.retryRequestId)
       && last.role === 'bot' && !last.ephemeral && !last.image
+      && source?.role === 'user' && !source.image && !source.ephemeral
   })
   const canEditLastUser = computed(() => {
     const last = messages.value[messages.value.length - 1]
@@ -310,10 +309,13 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
   }
 
   /** 追加 bot 占位并流式生成（send 与 regenerateLast 共用的骨架）。 */
-  async function runBotStream(text: string, opts: { ephemeral: boolean; regenerate?: boolean }): Promise<boolean> {
+  async function runBotStream(text: string, opts: { ephemeral: boolean; replaceId?: number; retryId?: string }): Promise<boolean> {
     const sendEphemeral = opts.ephemeral
     const seq = loadSeq
     let streamFailed = false
+    let replaced = false
+    const previousStart = opts.replaceId ? lastReplyStart() : -1
+    actionError.value = ''
     const botMsg: Message = { role: 'bot', content: '', ephemeral: sendEphemeral, ts: Date.now() / 1000 }
     messages.value.push(botMsg)
 
@@ -321,7 +323,7 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
     currentStream.value = ''
     toolStatus.value = ''
     const ctrl = new AbortController()
-    const requestId = crypto.randomUUID()
+    const requestId = opts.retryId || crypto.randomUUID()
     controller = ctrl
     currentRequestId = requestId
     streaming.value = true
@@ -384,9 +386,10 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
           scrollToBottom()
         },
         onTool: ev => handleToolEvent(ev, bubble, resetGroup),
-        onDone: (done) => {
+        onDone: (done, replyId) => {
           const b = bubble()
           if (!b) return
+          if (replyId) b.id = replyId
           if (!done && !b.image) {
             messages.value.splice(botIndex, messages.value.length - botIndex)
             currentStream.value = ''
@@ -395,14 +398,20 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
             return
           }
           rebuildGroup(done)
+          if (opts.replaceId && !streamFailed && seq === loadSeq) {
+            messages.value.splice(previousStart, botIndex - previousStart)
+            replaced = true
+          }
           currentStream.value = done
           streaming.value = false
           scrollToBottom()
         },
-        onError: (err) => {
+        onError: (err, replyId) => {
           streamFailed = true
+          if (opts.replaceId && seq === loadSeq) actionError.value = err
           const b = bubble()
           if (!b) return
+          if (replyId) b.id = replyId
           b.content = '⚠️ ' + err
           streaming.value = false
         },
@@ -428,13 +437,28 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
           if (b) b.explanation = value
         },
         onConfirmRequest: (req) => { pendingConfirm.value.push(req) },
-      }, null, requestId, sendEphemeral, opts.regenerate === true)
+      }, null, requestId, sendEphemeral, !!opts.replaceId, opts.replaceId)
     } catch (e: unknown) {
       streamFailed = true
+      if (opts.replaceId && seq === loadSeq) {
+        actionError.value = (e as Error).name === 'AbortError' ? '已停止重新生成' : (e as Error).message
+      }
       const b = bubble()
       if ((e as Error).name === 'AbortError' && b && !b.content) b.content = '（已停止）'
       else if ((e as Error).name !== 'AbortError' && b) b.content = '（网络错误：' + (e as Error).message + '）'
+      if (b && e instanceof TypeError && !sendEphemeral && seq === loadSeq) {
+        // A lost replacement acknowledgement must replay the same operation,
+        // including its original target, even if the server already committed it.
+        const retryBubble = opts.replaceId ? messages.value[botIndex - 1] : b
+        if (retryBubble) retryBubble.retryRequestId = requestId
+      }
     } finally {
+      if (opts.replaceId && !replaced && seq === loadSeq) {
+        messages.value.splice(botIndex)
+        currentStream.value = ''
+        actionError.value ||= '未收到新回复，请刷新会话确认'
+        streamFailed = true
+      }
       busy.value = false
       streaming.value = false
       toolStatus.value = ''
@@ -495,18 +519,20 @@ export function createChatSession(options: ChatSessionOptions = {}): ChatSession
 
   async function regenerateLast(): Promise<void> {
     if (!canRegenerate.value) return
-    const original = lastGroupText()
-    busy.value = true
-    actionError.value = ''
-    // 只截掉最后那条 bot 回复（保留 user 消息）；连点由后端 60s 节流挡住（DF-8）。
-    const removed = await truncateSession(dataMessageCount() - 1)
-    if (removed === null) {
-      busy.value = false
-      actionError.value = '重新生成失败：截断没有成功，稍后再试'
-      return
+    const last = messages.value[messages.value.length - 1]
+    if (last.retryRequestId && !last.id) {
+      // Only discard the local, unconfirmed preview. The user row stays in place.
+      const start = lastReplyStart()
+      const text = messages.value[start - 1].content
+      messages.value.splice(start)
+      busy.value = true
+      await runBotStream(text, { ephemeral: false, retryId: last.retryRequestId })
+    } else if (last.id) {
+      busy.value = true
+      const retryId = last.retryRequestId
+      delete last.retryRequestId
+      await runBotStream('', { ephemeral: false, replaceId: last.id, retryId })
     }
-    popLastGroup()
-    await runBotStream(original, { ephemeral: false, regenerate: true })
   }
 
   function editLastUser(): void {

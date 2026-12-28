@@ -73,12 +73,13 @@ async def _chat_cancel_check() -> None:
     from backend.api import chat as chat_api
 
     task = asyncio.create_task(asyncio.sleep(60))
-    chat_api._bg_by_request["cancel-me"] = task
+    key = (chat_api._user_id(""), "cancel-me")
+    chat_api._bg_by_request[key] = task
     response = await chat_api.api_chat_cancel("cancel-me")
     assert response == {"ok": True}
     await asyncio.gather(task, return_exceptions=True)
     assert task.cancelled()
-    chat_api._bg_by_request.pop("cancel-me", None)
+    chat_api._bg_by_request.pop(key, None)
 
 
 def _http_checks() -> None:

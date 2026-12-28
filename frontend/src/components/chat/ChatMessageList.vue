@@ -87,7 +87,9 @@ const showStreamRow = computed(() => (
 
     <!-- NP-08 重发切片：只对最后一条消息出的操作条（临时消息不显示） -->
     <div v-if="canRegenerate || canEditLastUser" class="msg-actions">
-      <button v-if="canRegenerate" class="msg-action" @click="emit('regenerate')">↻ 重新生成</button>
+      <button v-if="canRegenerate" class="msg-action" @click="emit('regenerate')">
+        ↻ {{ messages[lastIndex]?.retryRequestId ? '重试原请求' : '重新生成' }}
+      </button>
       <button v-if="canEditLastUser" class="msg-action" @click="emit('edit-last')">✎ 编辑重发</button>
     </div>
     <div v-if="actionError" class="msg-action-error" role="alert">{{ actionError }}</div>

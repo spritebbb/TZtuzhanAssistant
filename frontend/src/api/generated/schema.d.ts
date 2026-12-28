@@ -285,8 +285,9 @@ export interface paths {
          *     ephemeral=true 或文本明确表达“陪我说完但别记住”时，本轮只通过 SSE 暂时展示，
          *     不写 sessions、对话记忆、画像、日记或关系状态。
          *
-         *     regenerate=true（NP-08 重发切片）：不追加新的用户消息，直接基于现有历史
-         *     重新生成最后一条回复；要求历史末条是 user，否则 400。与 ephemeral 互斥。
+         *     同一次传输重试沿用 request_id。重复请求取回已保存结果，处理未完成时返回 409。
+         *     regenerate=true 使用新的 request_id 和末条回复的 replace_reply_id，成功后才替换原回复。
+         *     兼容末条为 user 的旧请求。与 ephemeral 互斥。
          *
          *     可选 image：识图等场景下 user 消息附带的图片 URL（已落盘的 /api/images/...），
          *     会随 user 消息一起持久化，保证刷新/归档后仍能看到原图。
@@ -2638,6 +2639,11 @@ export interface components {
              */
             regenerate: boolean;
             /**
+             * Replace Reply Id
+             * @default 0
+             */
+            replace_reply_id: number;
+            /**
              * Request Id
              * @default
              */
@@ -4802,6 +4808,8 @@ export interface components {
             content?: string | null;
             /** Explanation */
             explanation?: unknown;
+            /** Id */
+            id?: number | null;
             /** Image */
             image?: string | null;
             /**
